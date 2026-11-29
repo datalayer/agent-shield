@@ -370,6 +370,18 @@ def test_each_control_is_machine_readable_with_its_evidence_links_crosswalks_and
     json.dumps(data)
 
 
+def test_the_assessment_names_its_domains_and_frameworks_from_the_catalogue():
+    data = assess(AIUC, full_inputs()).to_json()
+    assert data["domains"] == [{"id": d.id, "name": d.name} for d in AIUC.domains]
+    assert data["domains"][0] == {"id": "A", "name": "Data & Privacy"}
+    assert {c["domain"] for c in data["controls"]} <= {d["id"] for d in data["domains"]}
+    assert data["frameworks"] == AIUC.frameworks and data["frameworks"]["eu-ai-act"] == "EU AI Act"
+    assert all(f in data["frameworks"] for c in data["controls"] for f in c["crosswalks"])
+    report = build_report(AIUC, full_inputs(), scope="deployment", name="Desk", uid="d1").to_json()
+    assert report["assessment"]["domains"] == data["domains"]
+    assert report["assessment"]["frameworks"] == data["frameworks"]
+
+
 # ---------------------------------------------------------------------------
 # The report and the assessor's export
 # ---------------------------------------------------------------------------
@@ -447,6 +459,7 @@ def test_an_organizations_report_takes_the_weakest_answer_across_its_deployments
     assert merged.control("B006").status == "partly"
     assert merged.control("B006").reason.startswith("Across 2 deployments, the weakest answer")
     assert merged.control("E001").status == "met"
+    assert merged.domains == met.domains and merged.frameworks == met.frameworks
 
 
 def test_lexical_state_keeps_headings_lists_tables_and_text_runs():
@@ -538,6 +551,9 @@ def test_iso_42001_is_answered_from_the_same_evidence_through_the_crosswalk():
     report = build_report(ISO, full_inputs(), scope="organization", name="Acme", uid="o1")
     assert "Conformance report: Acme against ISO/IEC 42001:2023 2023" in report.markdown()
     assert report.audit_hub()["framework"]["id"] == "iso-42001"
+    data = report.to_json()["assessment"]
+    assert data["domains"][0] == {"id": "4", "name": "Context of the organization"}
+    assert data["frameworks"] == {"aiuc-1": "AIUC-1"}
 
 
 def test_a_partial_clause_without_a_note_says_the_rest_is_the_organizations():

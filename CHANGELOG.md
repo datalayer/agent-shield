@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 0.2.25
+
+- **The conformance report names its domains and frameworks:** `Assessment.to_json()` (and so `ConformanceReport.to_json()["assessment"]`) carries `domains`, the standard's domains in its order as `[{"id", "name"}]` (`{"id": "A", "name": "Data & Privacy"}` for AIUC-1, `{"id": "4", "name": "Context of the organization"}` for ISO/IEC 42001), and `frameworks`, each crosswalked framework's id → its name (`{"eu-ai-act": "EU AI Act", …}`), both read from the agentspecs standard assessed. A control still carries only its domain's id and its crosswalks by framework id; a reader of the JSON looks the names up in the report and keeps no copy of the catalogue. `Assessment` takes `domains` and `frameworks` (required); `merge_assessments` keeps the first deployment's; `domains_of(standard)` gives the pairs. The Markdown report reads its domain headings and crosswalk names from the assessment.
+
 ## 0.2.24
 
 - **`cluster_ranges` is validated when the base layer is read** (Copilot review of 0.2.23): it must be a list of IPv4 networks, each normalized (`203.0.113.9/24` becomes `203.0.113.0/24`, an address becomes a `/32`). A string (`"203.0.113.0/24"` was read as its characters), a malformed network (`203.0.113.0/typo`), a non-string item or an IPv6 network (the firewall's rules are IPv4) raises `ValueError`, so `firewall compile` and the controller refuse the base layer (`AGENT_SHIELD_FIREWALL_BASE is not a base layer: …`) instead of ignoring the range and letting a spec host's answer in it through, or writing an invalid destination under `*`.
