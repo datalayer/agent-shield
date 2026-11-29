@@ -96,7 +96,7 @@ Every other agent of the Agent Client Protocol's agents page, registered with it
 | **BLACKBOX AI CLI** (`blackbox-ai`) | `blackbox --experimental-acp` | A Blackbox AI API key (BLACKBOX_API_KEY) | `refused` | Proprietary (Blackbox terms of service) |
 | **Bub** (`bub`) | `bub acp` | A provider key (BUB_API_KEY); its OpenAI Codex login is a subscription credential, refused for third parties | `permitted` | Apache-2.0 |
 | **Claw Orchestrator** (`claw-orchestrator`) | `clawo acp` | The logins or keys of the engines it drives (Claude Code, Codex, OpenCode, …) | `permitted` | MIT |
-| **Cline** (`cline`) | `cline --acp` | The person's own provider API key (a Cline account's keys may not be transferred or resold) | `permitted` | Apache-2.0 |
+| **Cline** (`cline`) | `cline --acp` | The user's own provider API key (a Cline account's keys may not be transferred or resold) | `permitted` | Apache-2.0 |
 | **Code Assistant** (`code-assistant`) | `code-assistant acp` | The configured provider's key (e.g. ANTHROPIC_API_KEY) | `permitted` | MIT |
 | **construct** (`construct`) | `construct acp` | Provider API keys, or the logins of the harnesses it drives (whose vendors' terms apply) | `permitted` | MIT |
 | **crow-cli** (`crow-cli`) | `crow-cli acp` | An API key for an OpenAI-compatible provider | `permitted` | MIT |
@@ -122,6 +122,6 @@ Every other agent of the Agent Client Protocol's agents page, registered with it
 | **Raven** (`raven`) | `raven acp` | The configured model provider's key | `permitted` | Apache-2.0 |
 | **Raxol** (`raxol`) | `bin/raxol-acp` | The configured provider's API key | `permitted` | MIT |
 | **siGit Code** (`sigit`) | `sigit --acp` | None (an on-device model); cloud inference credentials optional | `permitted` | Apache-2.0 |
-| **Stakpak** (`stakpak`) | `stakpak acp` | The person's own Anthropic or OpenAI key, or a Stakpak API key (STAKPAK_API_KEY) | `permitted` | Apache-2.0 |
+| **Stakpak** (`stakpak`) | `stakpak acp` | The user's own Anthropic or OpenAI key, or a Stakpak API key (STAKPAK_API_KEY) | `permitted` | Apache-2.0 |
 | **stdio Bus** (`stdio-bus`) | not documented | The routed worker's (an OpenAI-compatible key, or the ACP registry worker's keys) | `permitted` | Apache-2.0 |
 | **VT Code** (`vtcode`) | `vtcode acp` | The configured provider's key (an unofficial ChatGPT login path exists; refused here) | `permitted` | MIT OR Apache-2.0 |
