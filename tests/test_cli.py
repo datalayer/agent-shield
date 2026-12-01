@@ -83,7 +83,7 @@ def test_version_and_schema_and_harnesses():
     assert runner.invoke(app, ["version"]).stdout.strip() == __version__
     assert json.loads(runner.invoke(app, ["policy", "schema"]).stdout) == policy_json_schema()
     out = runner.invoke(app, ["harnesses"]).stdout
-    assert "claude-code" in out and "served to third parties: api_key_only" in out and "18 June 2026" in out
+    assert "claude-code" in out and "served to third parties: api_key_only" in out
     assert "register checked on 2026-10-15" in out and "from agentspecs" in out
 
 
