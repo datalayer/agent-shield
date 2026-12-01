@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 0.2.26
+
+- **The firewall resolves a rule's hosts at once:** `Controller` looks up to 16 hosts in parallel, each as a fully qualified name (`example.com.`), which a pod's resolver (`ndots:5`) answers without trying its search domains first. A runtime's start waits for the firewall to apply the agent's rule; one lookup after the other, an agent's thirty hosts took most of that wait.
+
 ## 0.2.25
 
 - **The conformance report names its domains and frameworks:** `Assessment.to_json()` (and so `ConformanceReport.to_json()["assessment"]`) carries `domains`, the standard's domains in its order as `[{"id", "name"}]` (`{"id": "A", "name": "Data & Privacy"}` for AIUC-1, `{"id": "4", "name": "Context of the organization"}` for ISO/IEC 42001), and `frameworks`, each crosswalked framework's id → its name (`{"eu-ai-act": "EU AI Act", …}`), both read from the agentspecs standard assessed. A control still carries only its domain's id and its crosswalks by framework id; a reader of the JSON looks the names up in the report and keeps no copy of the catalogue. `Assessment` takes `domains` and `frameworks` (required); `merge_assessments` keeps the first deployment's; `domains_of(standard)` gives the pairs. The Markdown report reads its domain headings and crosswalk names from the assessment.
