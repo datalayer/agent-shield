@@ -631,3 +631,46 @@ def test_watch_without_the_audit_file_keeps_rows_on_stdout_only(tmp_path, monkey
     assert result.exit_code == 0, result.output
     assert '"event":"firewall"' in result.stdout
     assert not (tmp_path / "home" / "audit.jsonl").exists()
+
+
+def test_the_hosts_are_resolved_at_once(tmp_path):
+    # Thirty hosts, a lookup each that waits: one after the other they took
+    # most of the twenty seconds a runtime's start waits for the firewall.
+    import threading
+    import time as clock
+
+    hosts = [f"h{n}.example.com" for n in range(30)]
+    running = []
+    peak = []
+    lock = threading.Lock()
+
+    def slow(host):
+        with lock:
+            running.append(host)
+            peak.append(len(running))
+        clock.sleep(0.05)
+        with lock:
+            running.remove(host)
+        return ["198.51.100.7"]
+
+    controller = Controller(BASE, runner=FakeKernel(), resolver=slow, state_dir=tmp_path / "state")
+    started = clock.monotonic()
+    controller.apply(FirewallRules(egress=[f"{host}:443" for host in hosts]))
+    assert clock.monotonic() - started < 0.05 * len(hosts) / 3
+    assert max(peak) > 1
+    assert set(controller.applied.resolved) == set(hosts)
+
+
+def test_a_host_is_looked_up_fully_qualified(monkeypatch):
+    from agent_shield.firewall import controller as module
+
+    asked = []
+
+    def fake(name, *args, **kwargs):
+        asked.append(name)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("198.51.100.7", 0))]
+
+    monkeypatch.setattr(module.socket, "getaddrinfo", fake)
+    assert module.lookup("example.com") == ["198.51.100.7"]
+    assert module.lookup("example.org.") == ["198.51.100.7"]
+    assert asked == ["example.com.", "example.org."]

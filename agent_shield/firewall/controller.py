@@ -31,6 +31,7 @@ import socket
 import subprocess
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -53,9 +54,16 @@ def run_command(argv: Sequence[str], stdin: str = "") -> tuple[int, str]:
     return done.returncode, (done.stdout + done.stderr).strip()
 
 
+#: Hosts resolved at once.
+RESOLVE_WORKERS = 16
+
+
 def lookup(host: str) -> list[str]:
+    # Asked as a fully qualified name: a pod's resolver (ndots:5) would try
+    # each of its search domains first, several queries for every host.
+    name = host if host.endswith(".") else f"{host}."
     try:
-        answers = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
+        answers = socket.getaddrinfo(name, None, socket.AF_INET, socket.SOCK_STREAM)
     except (socket.gaierror, OSError):
         return []
     return sorted({str(item[4][0]) for item in answers})
@@ -101,7 +109,13 @@ class Controller:
         self.applied: Applied | None = None
 
     def _resolve(self, rules: FirewallRules) -> dict[str, list[str]]:
-        return {entry.value: self.resolver(entry.value) for entry in rules.egress_entries() if entry.kind == "host"}
+        # All at once: one after the other, a rule's thirty hosts took most of
+        # the twenty seconds a runtime's start waits for the firewall.
+        hosts = sorted({entry.value for entry in rules.egress_entries() if entry.kind == "host"})
+        if not hosts:
+            return {}
+        with ThreadPoolExecutor(max_workers=min(RESOLVE_WORKERS, len(hosts))) as pool:
+            return dict(zip(hosts, pool.map(self.resolver, hosts)))
 
     def _hook(self, parent: str, chain: str) -> None:
         code, _ = self.runner([self.iptables, "-C", parent, "-j", chain], "")
