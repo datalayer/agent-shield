@@ -30,7 +30,9 @@ the control one of five statuses, honest by construction:
 :class:`Assessment` — one :class:`ControlStatus` per control, each machine-
 readable (:meth:`ControlStatus.to_json`: the control, its status, the
 evidence with its links and when it was collected, what is missing, the
-crosswalks, the cadence clock). The package never reads a network or a
+crosswalks, the cadence clock); the assessment names the standard's domains
+and the crosswalks' frameworks, read from the catalogue, so a reader of the
+JSON needs no copy of it. The package never reads a network or a
 store: the host collects the inputs (agent-runtimes, or ai-agents for a
 deployment) and this module decides.
 """
@@ -252,6 +254,10 @@ class Assessment:
     version: str
     controls: list[ControlStatus]
     assessed_at: str
+    #: The standard's domains in its order, ``(id, name)``: a control carries only its domain's id.
+    domains: Sequence[tuple[str, str]]
+    #: The crosswalks' frameworks, id → name, as the standard names them.
+    frameworks: Mapping[str, str]
     version_notice: str | None = None
 
     def by_status(self) -> dict[str, int]:
@@ -277,6 +283,8 @@ class Assessment:
             "version": self.version,
             "assessed_at": self.assessed_at,
             "version_notice": self.version_notice,
+            "domains": [{"id": domain_id, "name": name} for domain_id, name in self.domains],
+            "frameworks": dict(self.frameworks),
             "by_status": self.by_status(),
             "gaps": [c.control for c in self.gaps],
             "controls": [c.to_json() for c in self.controls],
@@ -342,8 +350,15 @@ def assess(standard: Any, inputs: Inputs) -> Assessment:
         version=standard.version,
         controls=answered,
         assessed_at=at,
+        domains=domains_of(standard),
+        frameworks=dict(standard.frameworks),
         version_notice=notice,
     )
+
+
+def domains_of(standard: Any) -> list[tuple[str, str]]:
+    """The domains of ``standard`` (an agentspecs ``StandardSpec``), ``(id, name)`` in its order."""
+    return [(domain.id, domain.name) for domain in standard.domains]
 
 
 def _answer(control: Any, inputs: Inputs, at: str, covering: Assessment | None) -> ControlStatus:
@@ -400,4 +415,5 @@ __all__ = [
     "ThirdPartyReport",
     "assess",
     "cadence_of",
+    "domains_of",
 ]
