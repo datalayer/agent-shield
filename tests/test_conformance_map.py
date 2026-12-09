@@ -600,10 +600,10 @@ def test_the_shield_section_counts_the_sessions_history_apart_from_its_decisions
 
 def _aarm_standard():
     """AARM from the catalogue; an agentspecs published before it holds none, and the test is skipped."""
-    try:
-        return get_standard("aarm")
-    except Exception:
+    found = get_standard("aarm")
+    if found is None:
         pytest.skip("the standards catalogue installed has no AARM yet")
+    return found
 
 
 def _aarm_inputs(**fields):

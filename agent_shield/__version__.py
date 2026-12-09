@@ -4,4 +4,4 @@
 
 """Agent Shield."""
 
-__version__ = "0.2.27"
+__version__ = "0.2.28"
