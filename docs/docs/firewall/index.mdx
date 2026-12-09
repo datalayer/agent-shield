@@ -14,7 +14,7 @@ policy:
     ingress: ["platform"]
 ```
 
-**Built:** the rules below (`*`, `*:port`, exact hosts, addresses and CIDRs, with their refusals), the layers, the record of each connection, the organization's ceiling (`bounded`), and `agent-shield firewall check`, `schema`, `compile`, `apply` and `watch`. On Datalayer, the Operator runs `watch` in a `shield-firewall` sidecar of each runtime pod, behind its flag `DATALAYER_RUNTIME_SHIELD_FIREWALL` (on in Datalayer's runtime cluster); the ingress side is enforced only behind a second flag, `DATALAYER_RUNTIME_SHIELD_FIREWALL_INGRESS`, off there.
+**Built:** the rules below (`*`, `*:port`, exact hosts, addresses and CIDRs, with their refusals), the layers, the record of each connection, the organization's ceiling (`bounded`), and `agent-shield firewall check`, `schema`, `compile`, `apply` and `watch`. On Datalayer, the Operator runs `watch` in a `shield-firewall` sidecar of each runtime pod, behind its flag `DATALAYER_RUNTIME_SHIELD_FIREWALL` (on in Datalayer's runtime cluster). **Not built:** on Datalayer the ingress side is not enforced: it sits behind a second flag, `DATALAYER_RUNTIME_SHIELD_FIREWALL_INGRESS`, off there.
 
 ## The rules
 
