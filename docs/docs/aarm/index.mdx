@@ -1,0 +1,70 @@
+---
+sidebar_position: 9
+title: AARM
+---
+
+# AARM
+
+[AARM](https://aarm.dev) (Autonomous Action Runtime Management) specifies what a system that secures an agent's actions at run time must do. The Shield implements its version 1.0 in `agent_shield.aarm`, over the policy it already decides with: `decide()` keeps its three verdicts, and a **mediator** gives each action one of AARM's five decisions, with a signed receipt.
+
+| Requirement | In the Shield |
+| --- | --- |
+| R1 Pre-execution interception | `Mediator.evaluate` before the action runs; a grant bound to the decided action's digest, checked by `check_execution`; a failure anywhere is a DENY |
+| R2 Context accumulation | `SessionContext`: a hash chain of the session's actions and the labels they left (`sensitive`, `external`, `outside`, `destructive`, `open_world`, `did:<class>`, `tool:<name>`, a host's own such as `confirmed:<what>`) |
+| R3 Policy evaluation with intent alignment | the policy document's `aarm.context` rules over those labels; a stricter document's refusal is never lifted; two rules that disagree defer |
+| R4 Five decisions | ALLOW, DENY, MODIFY (`aarm.modify`: redact, set, remove), STEP_UP and DEFER, both denied when their time runs out (`aarm.timeouts`) |
+| R5 Tamper-evident receipts | Ed25519 over canonical JSON, each receipt chained to the one before; `ReceiptLog`, one chain for every process of a machine |
+| R6 Identity binding | each receipt names the requester, the delegation chain, the session, the agent with its role and privileges, and the key that signed |
+| R7 Semantic distance tracking | the drift of each action from the session's stated intent (`aarm.intent.drift`: asked about from `soft`, deferred from `hard`); the distance is lexical unless a host gives its own |
+| R8 Telemetry export | each receipt is a `shield.aarm.receipt` span event and a count of `shield.aarm.decisions` |
+| R9 Least privilege | the grant names the class and the resource of the one action it was given for |
+
+## The policy's `aarm` section
+
+```yaml
+aarm:
+  context:
+    - name: nothing leaves after a secret was read
+      decision: deny
+      after: [sensitive]
+      classes: [send]
+  modify:
+    - name: card numbers are masked
+      classes: [send]
+      redact: [card_number]
+  intent:
+    drift: { soft: 0.6, hard: 0.9 }
+  timeouts: { step_up_seconds: 300, defer_seconds: 900 }
+  resolvers: [security@example.org]
+```
+
+The [policy reference](../policy/reference) lists every field. A looser document may tighten a stricter one's decision and never lift it; modifications of every document apply.
+
+## Commands
+
+```bash
+agent-shield aarm selftest            # AARM's 21 conformance tests, run here
+agent-shield aarm selftest --records  # as AARM's records: id, status, notes
+agent-shield aarm status              # the key, the receipts kept, the deferrals waiting
+agent-shield aarm receipts            # the latest receipts
+agent-shield aarm verify              # every signature and the chain, from the file and the public key alone
+agent-shield aarm key                 # the public key
+agent-shield aarm deferrals           # what waits for a resolver
+agent-shield aarm resolve <id> allow --by <resolver> --note "<why>"
+```
+
+Receipts are kept in `~/.agent-shield/receipts.jsonl`, the key in `~/.agent-shield/keys/agent.ed25519` (owner only), the deferrals in `~/.agent-shield/deferrals/`; `AGENT_SHIELD_HOME` moves all three. A resolver the policy's `resolvers` does not name is refused.
+
+## Behind `run` and `serve`
+
+Every decision of a coding agent's session is the mediator's. A step-up nobody answers in the policy's time is denied; a deferral waits for a resolver outside the session before a person is asked; a mode in which the agent stops asking (bypass, yolo, full auto, accept edits) is an action of kind `switch_mode`, decided before the agent is told, and only a rule that names that kind allows it. A coding agent runs its own tools, so an action a modification applies to is denied.
+
+## In the conformance report
+
+`assess(get_standard("aarm"), inputs)` answers R1 to R9: `Inputs.aarm` is the self-test's result, `Inputs.receipts` the deployment's log verified, and three facts are the host's to assert: `aarm_interception`, `aarm_agent_key`, `aarm_telemetry_export`. A requirement is met when its tests passed and the deployment's own part is there; what is missing is named.
+
+## A host of its own
+
+A host gives the mediator its signer (`RemoteSigner` for a key kept in a vault), its receipts' store, its deferrals (`Deferrals` protocol) and its distance; `LocalSigner`, `ReceiptLog` and `FileDeferrals` are the local ones.
+
+**Built:** the mediator, the context, the receipts and their verification, deferrals in files, the lexical drift, the self-test of AARM's 21 tests, the proxy's wiring, the conformance map's R1 to R9. **Not built:** a tool call a coding agent runs without asking is seen when the agent reports it, not before; MODIFY on a coding agent's own tools; an embedding-based distance; receipts locked across machines (the lock is a file lock: one machine).
