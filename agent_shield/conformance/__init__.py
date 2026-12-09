@@ -178,6 +178,10 @@ class Inputs:
     demonstrations: Mapping[str, str] = field(default_factory=dict)
     #: The harness's register entry, when the agent runs on one.
     harness: Mapping[str, Any] | None = None
+    #: AARM's conformance tests as ``agent_shield.aarm.selftest.run()`` returned them, run by the host.
+    aarm: Mapping[str, Any] | None = None
+    #: The deployment's receipt log verified (``Verification.to_json()``): ``receipts``, ``problems``, ``head``, ``keys``.
+    receipts: Mapping[str, Any] | None = None
     #: The period the logs cover.
     period_days: int = 90
     #: Where the evidence is read: links the report attaches.

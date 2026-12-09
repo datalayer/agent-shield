@@ -38,6 +38,7 @@ from typing import Any, Optional
 import typer
 
 from agent_shield.__version__ import __version__
+from agent_shield.aarm.cli import aarm_app
 from agent_shield.audit import AuditLog
 from agent_shield.config import (
     AUDIT_FILE,
@@ -48,7 +49,6 @@ from agent_shield.config import (
     harness_prefix,
     home,
 )
-from agent_shield.aarm.cli import aarm_app
 from agent_shield.firewall.cli import firewall_app
 from agent_shield.policy import (
     LoadedPolicy,

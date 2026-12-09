@@ -219,3 +219,33 @@ def test_the_command_runs_the_tests_and_verifies_a_log(tmp_path, monkeypatch) ->
     assert verified.exit_code == 0 and "1 receipts verify" in verified.stdout
     assert "1 ALLOW" in runner.invoke(app, ["aarm", "status"]).stdout
     assert "Nothing is suspended" in runner.invoke(app, ["aarm", "deferrals"]).stdout
+
+
+def test_two_logs_on_one_file_keep_one_chain(tmp_path):
+    """Two processes of one machine append to the same file: each seals onto the file's last line."""
+    from agent_shield.aarm.receipts import LocalSigner, ReceiptLog
+
+    signer = LocalSigner(tmp_path / "keys" / "agent.ed25519")
+    first = ReceiptLog(tmp_path / "receipts.jsonl")
+    second = ReceiptLog(tmp_path / "receipts.jsonl")
+    for n in range(3):
+        first.append({"n": f"a{n}"}, signer)
+        second.append({"n": f"b{n}"}, signer)
+    found = first.verify({signer.key_id: signer.public_key()})
+    assert found.ok and found.receipts == 6
+    assert [row["seq"] for row in first.rows()] == [1, 2, 3, 4, 5, 6]
+    assert first.rows(last=2) == first.rows()[-2:]
+
+
+def test_the_proxy_takes_an_audit_that_is_no_file(tmp_path, monkeypatch):
+    """A host's record has no path: the receipts go to the Shield's home."""
+    from agent_shield.acp.proxy import ShieldProxy
+
+    monkeypatch.setenv("AGENT_SHIELD_HOME", str(tmp_path / "home"))
+
+    class RecordAudit:
+        def record(self, *args, **kwargs):
+            return None
+
+    proxy = ShieldProxy(["agent"], policies=[], audit=RecordAudit())
+    assert proxy.receipts.path == tmp_path / "home" / "receipts.jsonl"

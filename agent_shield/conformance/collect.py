@@ -601,6 +601,89 @@ def demonstration(inputs: Inputs, name: str, says: str, item: str | None = None)
     )
 
 
+# ---------------------------------------------------------------------------
+# AARM: its conformance tests and the receipts
+# ---------------------------------------------------------------------------
+
+
+def aarm_rows(inputs: Inputs, requirement: str) -> list[Mapping[str, Any]]:
+    """The tests of one requirement, in AARM's order (``R1.1`` is the first row of R1)."""
+    if not inputs.aarm:
+        return []
+    return [row for row in inputs.aarm.get("rows", ()) if row.get("req") == requirement]
+
+
+def aarm_test(inputs: Inputs, item: str) -> Evidence | None:
+    """One of AARM's tests (``R4.2``), as evidence when it was run and passed."""
+    requirement, _, nth = item.partition(".")
+    rows = aarm_rows(inputs, requirement)
+    index = int(nth) - 1
+    if index >= len(rows) or rows[index].get("status") != "pass":
+        return None
+    row = rows[index]
+    return Evidence(
+        kind="evals",
+        what=f"AARM's test “{row.get('test')}”: passed — {row.get('notes')}.",
+        collected_at=str(inputs.aarm.get("ran_at") or _at(inputs)) if inputs.aarm else _at(inputs),
+        link=_link(inputs, "aarm"),
+        item=item,
+        detail={"test": row.get("test"), "expected": row.get("expected"), "status": row.get("status")},
+    )
+
+
+def aarm_test_missing(inputs: Inputs, item: str, says: str) -> str:
+    """What is missing for a test: not run, or what it found when it failed."""
+    requirement, _, nth = item.partition(".")
+    rows = aarm_rows(inputs, requirement)
+    index = int(nth) - 1
+    if index >= len(rows):
+        return f"AARM's test {item} ({says}) was not run"
+    return f"AARM's test {item} ({says}) did not pass: {rows[index].get('notes')}"
+
+
+def aarm_ran_at(inputs: Inputs) -> str | None:
+    return str(inputs.aarm["ran_at"]) if inputs.aarm and inputs.aarm.get("ran_at") else None
+
+
+def receipts_verified(inputs: Inputs, item: str | None = None) -> Evidence | None:
+    """The deployment's own receipts, when there are some and every one verifies."""
+    found = inputs.receipts
+    if not found or not found.get("receipts") or found.get("problems"):
+        return None
+    keys = ", ".join(found.get("keys") or ())
+    return Evidence(
+        kind="logs",
+        what=f"{found['receipts']} receipts of this deployment verify, signature and chain, with the key {keys}.",
+        collected_at=_at(inputs),
+        link=_link(inputs, "receipts"),
+        item=item,
+        detail={"receipts": found["receipts"], "head": found.get("head"), "keys": list(found.get("keys") or ())},
+    )
+
+
+def receipts_missing(inputs: Inputs) -> str:
+    found = inputs.receipts
+    if not found or not found.get("receipts"):
+        return "no receipt of this deployment was read"
+    return "the deployment's receipts do not verify: " + "; ".join(found.get("problems") or ())
+
+
+def drift_thresholds(inputs: Inputs, item: str | None = None) -> Evidence | None:
+    """A policy in force that sets when a session's drift from its intent is asked about and deferred."""
+    for policy in sorted(inputs.policies, key=lambda p: SCOPES_STRICTEST_FIRST.index(p.scope)):
+        drift = policy.aarm.intent.drift if policy.aarm and policy.aarm.intent else None
+        if drift is not None and (drift.soft is not None or drift.hard is not None):
+            return Evidence(
+                kind="config",
+                what=f"The {policy.scope} policy v{policy.version} sets the drift thresholds: asked about from {drift.soft}, deferred from {drift.hard}.",
+                collected_at=_at(inputs),
+                link=_link(inputs, "policies"),
+                item=item,
+                detail={"scope": policy.scope, "soft": drift.soft, "hard": drift.hard},
+            )
+    return None
+
+
 def harness_register(inputs: Inputs, item: str | None = None) -> Evidence | None:
     if not inputs.harness:
         return None

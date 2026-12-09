@@ -80,6 +80,7 @@ from agent_shield.aarm import (
     Signer,
     action_digest,
 )
+from agent_shield.aarm.receipts import shield_home
 from agent_shield.audit import AuditLog, diff_summary
 from agent_shield.policy import (
     Action,
@@ -398,10 +399,12 @@ class ShieldProxy:
         #: AARM's receipts: beside the audit by default — the agent's key, the
         #: log and the deferrals in the audit's own folder; a host gives its own
         #: (Datalayer: the agent's key in Vault, the record, the platform's resolvers).
-        home = audit.path.parent
+        #: An audit that is no file (a host's record) keeps them in the Shield's home.
+        audit_path = getattr(audit, "path", None)
+        home = Path(audit_path).parent if audit_path is not None else shield_home()
         self._signer = signer
         self._key_path = home / "keys" / "agent.ed25519"
-        self.receipts = receipts or ReceiptLog(home / "receipts.jsonl", persist=audit.persist)
+        self.receipts = receipts or ReceiptLog(home / "receipts.jsonl", persist=getattr(audit, "persist", True))
         self.deferrals: Deferrals = deferrals or FileDeferrals(home / "deferrals")
         self.agent_identity = agent or AgentIdentity(
             id=Path(command[0]).name if command else (connect_url or "agent"), role="coding-agent"

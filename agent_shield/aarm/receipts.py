@@ -28,6 +28,7 @@ UTF-8, and no floating-point number (a drift is written in thousandths).
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -253,6 +254,20 @@ def verify(receipts: Iterable[Mapping[str, Any]], keys: Mapping[str, bytes], *, 
     return Verification(receipts=count, problems=tuple(problems), head=prev, keys=tuple(sorted(seen)))
 
 
+def _tail(path: Path, count: int) -> list[str]:
+    """The last ``count`` lines of ``path`` that hold something, read from its end."""
+    with path.open("rb") as handle:
+        handle.seek(0, 2)
+        end = handle.tell()
+        data = b""
+        while end > 0 and len([line for line in data.splitlines() if line.strip()]) <= count:
+            start = max(0, end - 65536)
+            handle.seek(start)
+            data = handle.read(end - start) + data
+            end = start
+    return [line for line in data.decode("utf-8").splitlines() if line.strip()][-count:]
+
+
 class ReceiptLog:
     """Receipts appended to a JSON Lines file, each chained to the last line of it."""
 
@@ -264,26 +279,39 @@ class ReceiptLog:
         self._seq: int | None = None
 
     def _last(self) -> tuple[str, int]:
-        if self._head is None or self._seq is None:
-            rows = self.rows(last=1)
-            self._head = str(rows[-1]["hash"]) if rows else GENESIS
-            self._seq = int(rows[-1].get("seq", 0)) if rows else 0
-        return self._head, self._seq
+        if not self.persist:
+            if self._head is None or self._seq is None:
+                return GENESIS, 0
+            return self._head, self._seq
+        rows = self.rows(last=1)
+        return (str(rows[-1]["hash"]), int(rows[-1].get("seq", 0))) if rows else (GENESIS, 0)
 
     @property
     def head(self) -> str:
         return self._last()[0]
 
     def append(self, body: Mapping[str, Any], signer: Signer) -> dict[str, Any]:
-        prev, seq = self._last()
-        receipt = sealed({**body, "seq": seq + 1}, signer, prev)
-        if self.persist:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(canonical(receipt).decode("utf-8") + "\n")
-        else:
+        """Seal ``body`` onto the last receipt of the log.
+
+        The file is locked while its last line is read and the new one written:
+        several processes of one machine (an agent, a proxy, the CLI) keep one chain.
+        """
+        if not self.persist:
+            prev, seq = self._last()
+            receipt = sealed({**body, "seq": seq + 1}, signer, prev)
             self._memory.append(receipt)
-        self._head, self._seq = receipt["hash"], seq + 1
+            self._head, self._seq = receipt["hash"], seq + 1
+            return receipt
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a+", encoding="utf-8") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                prev, seq = self._last()
+                receipt = sealed({**body, "seq": seq + 1}, signer, prev)
+                handle.write(canonical(receipt).decode("utf-8") + "\n")
+                handle.flush()
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         return receipt
 
     def rows(self, *, last: int | None = None) -> list[dict[str, Any]]:
@@ -291,9 +319,10 @@ class ReceiptLog:
             return list(self._memory if last is None else self._memory[-last:])
         if not self.path.is_file():
             return []
-        lines = [line for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
         if last is not None:
-            lines = lines[-last:]
+            lines = _tail(self.path, last)
+        else:
+            lines = [line for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
         return [json.loads(line) for line in lines]
 
     def verify(self, keys: Mapping[str, bytes]) -> Verification:
