@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from agent_shield.firewall.model import FirewallCeiling
 
+from .aarm import Aarm
 from .authorize import AuthorizerConfig
 from .dogwood import DogwoodRefused, DogwoodSet, cedar_problem, parse_set
 
@@ -304,6 +305,15 @@ class Policy(_Strict):
             "Per user, across tools, models and agents: the requests, tokens and connections each person may "
             "spend per second or per minute through the organization's AgentCore Gateways, pushed to them as "
             "Gateway rate limits. An organization document's alone."
+        ),
+    )
+
+    aarm: Aarm | None = Field(
+        default=None,
+        description=(
+            "What AARM asks beyond allow, ask and deny (aarm.dev): context-dependent decisions over what the "
+            "session accumulated, modifications of an action that goes on, the drift from the stated intent "
+            "that asks or suspends, and how long a step-up and a deferral wait before they are denied."
         ),
     )
 
