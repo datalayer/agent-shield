@@ -236,10 +236,16 @@ class Mediator:
         policies: Sequence[Policy],
         *,
         annotations: Mapping[str, Any] | None = None,
+        can_modify: bool = True,
     ) -> Outcome:
-        """Decide one action; anything that fails on the way is a DENY."""
+        """Decide one action; anything that fails on the way is a DENY.
+
+        ``can_modify`` is the host's: False where it cannot hand a modified
+        action to what executes it (a coding agent runs its own tools). An
+        action a modification applies to is then denied, never run unmodified.
+        """
         try:
-            return self._evaluate(action, context, policies, annotations)
+            return self._evaluate(action, context, policies, annotations, can_modify)
         except Exception as error:
             return self.refused(action, f"the Shield could not decide it ({type(error).__name__}: {error})", policies)
 
@@ -260,6 +266,7 @@ class Mediator:
         context: Context,
         policies: Sequence[Policy],
         annotations: Mapping[str, Any] | None,
+        can_modify: bool = True,
     ) -> Outcome:
         if self.requester is None and context.subject is not None:
             self.requester = context.subject
@@ -340,10 +347,19 @@ class Mediator:
             if changes:
                 changed = modified(action, changes)
                 if action_digest(changed) != action_digest(action):
-                    proposed_action = changed
-                    modifications = tuple(change.name for change in changes)
-                    if answer == "allow":
-                        sentence = f"{action.title}: do it, modified — {', '.join(repr(n) for n in modifications)}"
+                    names = tuple(change.name for change in changes)
+                    said = ", ".join(repr(name) for name in names)
+                    if can_modify:
+                        proposed_action = changed
+                        modifications = names
+                        if answer == "allow":
+                            sentence = f"{action.title}: do it, modified — {said}"
+                    else:
+                        answer = "deny"
+                        sentence = (
+                            f"{action.title}: leave it to me — it goes on only modified ({said}), and what "
+                            "executes it here cannot be handed a modified action"
+                        )
 
         timeouts = (
             next((section.timeouts for _, section in sections if section.timeouts is not None), None) or Timeouts()

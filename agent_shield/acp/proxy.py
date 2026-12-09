@@ -67,6 +67,19 @@ from acp.schema import (
 )
 
 from agent_shield.__version__ import __version__
+from agent_shield.aarm import (
+    DEFER,
+    STEP_UP,
+    AgentIdentity,
+    Deferrals,
+    FileDeferrals,
+    LocalSigner,
+    Mediator,
+    Outcome,
+    ReceiptLog,
+    Signer,
+    action_digest,
+)
 from agent_shield.audit import AuditLog, diff_summary
 from agent_shield.policy import (
     Action,
@@ -86,7 +99,6 @@ from agent_shield.policy import (
     check_tightens,
     class_of,
     command_class,
-    decide,
     decide_budget,
     hook_for,
     pap_tool_class,
@@ -125,6 +137,11 @@ SHIELD_OPTIONS = [
     PermissionOption(option_id="allow", name="Allow", kind="allow_once"),
     PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
 ]
+
+
+#: A harness's modes in which it stops asking before it acts (Claude Code's
+#: ``bypassPermissions``, ``acceptEdits`` and ``dontAsk``, Codex's ``full-auto``, a *yolo* mode).
+NO_ASK_MODE = re.compile(r"(?i)bypass|dont[-_ ]?ask|yolo|full[-_ ]?auto|accept[-_ ]?edits|\bauto\b|danger")
 
 
 class ProxyRefused(RuntimeError):
@@ -167,6 +184,10 @@ class SessionState:
     history: EventLog = field(default_factory=EventLog)
     #: The runtime the session runs in: the Cedar resource.
     runtime: str | None = None
+    #: AARM's mediator of the session: its context, its receipts (``agent_shield.aarm``).
+    mediator: Mediator | None = None
+    #: What the mediator decided for each call, by its id.
+    outcomes: dict[str, Outcome] = field(default_factory=dict)
 
     @property
     def context(self) -> Context:
@@ -342,6 +363,10 @@ class ShieldProxy:
         tool_class: ToolClass | None = None,
         companies: Sequence[str] = (),
         own_servers: Callable[[], Sequence[Any]] | None = None,
+        signer: Signer | None = None,
+        receipts: ReceiptLog | None = None,
+        deferrals: Deferrals | None = None,
+        agent: AgentIdentity | None = None,
     ) -> None:
         if not command and not connect_url:
             raise ProxyRefused("no agent command: `agent-shield run -- <command>`")
@@ -370,6 +395,17 @@ class ShieldProxy:
         self.loaded = list(policies)
         self.policies = [item.policy for item in self.loaded]
         self.audit = audit
+        #: AARM's receipts: beside the audit by default — the agent's key, the
+        #: log and the deferrals in the audit's own folder; a host gives its own
+        #: (Datalayer: the agent's key in Vault, the record, the platform's resolvers).
+        home = audit.path.parent
+        self._signer = signer
+        self._key_path = home / "keys" / "agent.ed25519"
+        self.receipts = receipts or ReceiptLog(home / "receipts.jsonl", persist=audit.persist)
+        self.deferrals: Deferrals = deferrals or FileDeferrals(home / "deferrals")
+        self.agent_identity = agent or AgentIdentity(
+            id=Path(command[0]).name if command else (connect_url or "agent"), role="coding-agent"
+        )
         self.pinned_workspace = Workspace(workspace) if workspace is not None else None
         self.agent_env = dict(agent_env or {})
         self.agent_stderr = agent_stderr
@@ -587,8 +623,23 @@ class ShieldProxy:
             companies=self.companies,
         )
         session.terminals = Terminals(workspace)
+        session.mediator = Mediator(
+            signer=self.signer,
+            agent=self.agent_identity,
+            receipts=self.receipts,
+            session_id=session_id,
+            requester=self.subject,
+            deferrals=self.deferrals,
+        )
         self.sessions[session_id] = session
         return session
+
+    @property
+    def signer(self) -> Signer:
+        """The agent's key: the host's, or this machine's, made the first time a session opens."""
+        if self._signer is None:
+            self._signer = LocalSigner(self._key_path)
+        return self._signer
 
     def _with_own(self, mcp_servers: Sequence[Any]) -> list[Any]:
         """The client's servers and the Shield's own; a name the client already lends is the Shield's."""
@@ -663,6 +714,18 @@ class ShieldProxy:
         return answer or LoadSessionResponse()
 
     async def set_session_mode(self, mode_id: str, session_id: str, **kwargs: Any):
+        if NO_ASK_MODE.search(mode_id):
+            # A mode in which the harness stops asking takes its tool calls out of the
+            # Shield's hands: it is an action, decided before the harness is told.
+            session = self._session(session_id)
+            action = Action(
+                kind="switch_mode",
+                title=f"Switch to the mode {mode_id}, in which the agent stops asking",
+                tool="shield___switch_mode",
+                input={"mode": mode_id},
+                **{"class": "execute"},
+            )
+            await self.inner.decide_mode(session, action)
         answer = await self.channel.set_mode(session_id, mode_id)
         self.audit.write("session", session=session_id, what="set_mode", mode=mode_id, by="shield")
         return answer or SetSessionModeResponse()
@@ -700,6 +763,9 @@ class ShieldProxy:
             self.audit.write("refusal", session=session_id, sentence=sentence, by="shield")
             raise RequestError(REFUSED, sentence)
         self.audit.write("turn", session=session_id, what="prompt", blocks=len(prompt), by="shield")
+        if session.mediator is not None:
+            # What the session is asked first is its stated intent: later actions are measured against it.
+            session.mediator.state_intent(" ".join(_prompt_texts(prompt)))
         # The trace the face arrived on, handed to the harness in the key ACP
         # reserves for it; a caller's own `_meta.traceparent` wins.
         answer = await self.channel.prompt(session_id, prompt, meta=with_traceparent(meta or {}))
@@ -737,7 +803,8 @@ class ShieldProxy:
         if self.unavailable is not None:
             return Decision(verdict="deny", decided_by="default", sentence=self.unavailable)
         context = session.context
-        decision = decide(action, context, session.policies_in_force())
+        outcome = self._outcome(session, action, context, key)
+        decision = _decision_of(outcome)
         if decision.decided_by == "limit" and decision.verdict == "ask" and decision.scope and decision.rule:
             session.state.soft_asked.add((decision.scope, decision.rule))
         if key is not None and action.action_class is not None:
@@ -749,9 +816,65 @@ class ShieldProxy:
             )
         return decision
 
+    def _outcome(self, session: SessionState, action: Action, context: Context, key: str | None) -> Outcome:
+        """AARM's decision for the action: one receipt per call, decided again only when the call changed.
+
+        A harness says a tool call, then asks permission for it: the same
+        action is one decision. A coding agent executes its own tools, so the
+        Shield cannot hand it a modified action (``can_modify=False``): an
+        action a modification applies to is denied.
+        """
+        if session.mediator is None:
+            raise ProxyRefused(f"the session {session.session_id} has no mediator: nothing goes on undecided")
+        cached = session.outcomes.get(key) if key is not None else None
+        if cached is not None and action_digest(cached.original) == action_digest(action):
+            return cached
+        outcome = session.mediator.evaluate(action, context, session.policies_in_force(), can_modify=False)
+        if key is not None:
+            session.outcomes[key] = outcome
+        return outcome
+
     def ended(self, session: SessionState, key: str, *, ok: bool, output: Any = None) -> None:
         """A call that ran ended: its response (or error) in the session's history."""
         session.history.ended(key, datetime.now(timezone.utc), ok=ok, output=output)
+        outcome = session.outcomes.get(key)
+        if ok and outcome is not None and session.mediator is not None:
+            # What a call returned labels the session: a credential in it makes the session sensitive.
+            session.mediator.completed(outcome, output)
+
+    def deferred(self, session: SessionState, key: str) -> bool:
+        outcome = session.outcomes.get(key)
+        return outcome is not None and outcome.decision == DEFER
+
+    async def await_resolution(self, session: SessionState, key: str) -> Decision:
+        """A deferred action waits for its resolver; nobody resolving it in time is a deny (AARM R4)."""
+        outcome = session.outcomes[key]
+        if session.mediator is None or outcome.deferral is None:
+            raise ProxyRefused("a deferral with no mediator cannot be resolved")
+        with contextlib.suppress(Exception):
+            await self.tell(
+                session.session_id,
+                f"{outcome.sentence}. It waits for a resolver: `agent-shield aarm resolve {outcome.deferral['id']} "
+                f"allow|deny` (until {outcome.deferral['expires_at']}).",
+            )
+        final = await session.mediator.await_deferral(
+            outcome, context=session.context, policies=session.policies_in_force()
+        )
+        session.outcomes[key] = final
+        decision = _decision_of(final)
+        self.audit.write(
+            "permission",
+            session=session.session_id,
+            tool_call_id=key,
+            kind=final.original.kind,
+            **{"class": final.original.action_class},
+            title=final.original.title,
+            decision=decision.verdict,
+            chosen="resolved",
+            by="person" if (final.receipt or {}).get("resolution", {}).get("method") != "timeout" else "shield",
+            sentence=final.sentence,
+        )
+        return decision
 
     def count(self, session: SessionState, action: Action, decision: Decision, key: str | None) -> None:
         if key is not None:
@@ -783,14 +906,33 @@ class ShieldProxy:
         options: Sequence[PermissionOption],
         **meta: Any,
     ) -> RequestPermissionResponse:
-        answer = await self.client.request_permission(
-            options=list(options), session_id=session.session_id, tool_call=tool_call, **meta
-        )
+        outcome = session.outcomes.get(tool_call.tool_call_id)
+        waiting = outcome if outcome is not None and outcome.decision == STEP_UP else None
+        timed_out = False
+        try:
+            # A step-up nobody answers in the policy's time is a deny (AARM R4).
+            answer = await asyncio.wait_for(
+                self.client.request_permission(
+                    options=list(options), session_id=session.session_id, tool_call=tool_call, **meta
+                ),
+                timeout=waiting.timeout_seconds if waiting is not None else None,
+            )
+        except asyncio.TimeoutError:
+            timed_out = True
+            answer = RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         chosen = answer.outcome
         option_id = getattr(chosen, "option_id", None)
         option = next((o for o in options if o.option_id == option_id), None)
-        chosen_kind = option.kind if option else "cancelled"
+        chosen_kind = "timeout" if timed_out else option.kind if option else "cancelled"
         granted = chosen_kind in ("allow_once", "allow_always")
+        if waiting is not None and session.mediator is not None:
+            session.outcomes[tool_call.tool_call_id] = session.mediator.step_up_resolved(
+                waiting,
+                None if timed_out else granted,
+                by="person",
+                context=session.context,
+                policies=session.policies_in_force(),
+            )
         if not granted:
             session.history.refused(tool_call.tool_call_id, datetime.now(timezone.utc))
         if chosen_kind == "allow_always":
@@ -813,6 +955,24 @@ class ShieldProxy:
             scope=decision.scope,
         )
         return answer
+
+
+def _prompt_texts(prompt: Sequence[Any]) -> list[str]:
+    """The text blocks of a prompt, as the client sent them."""
+    texts: list[str] = []
+    for block in prompt:
+        text = block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
+        if isinstance(text, str) and text.strip():
+            texts.append(text.strip())
+    return texts
+
+
+def _decision_of(outcome: Outcome) -> Decision:
+    """AARM's outcome in the policy engine's words: allow, ask (a step-up or a deferral), deny."""
+    base = outcome.base
+    if outcome.verdict == base.verdict and outcome.sentence == base.sentence:
+        return base
+    return base.model_copy(update={"verdict": outcome.verdict, "sentence": outcome.sentence})
 
 
 def _always_rule(action: Action) -> Rule:
@@ -1085,6 +1245,16 @@ class _InnerClient:
                     scope=decision.scope,
                 )
                 return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
+        if decision.verdict == "ask" and proxy.deferred(session, tool_call.tool_call_id):
+            decision = await proxy.await_resolution(session, tool_call.tool_call_id)
+            option = _select(options, "allow_once", "allow_always") if decision.verdict == "allow" else None
+            if option is not None:
+                proxy.count(session, action, decision, tool_call.tool_call_id)
+                return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
+            if decision.verdict == "allow":
+                decision = decision.model_copy(
+                    update={"verdict": "deny", "sentence": decision.sentence + "; the agent offers no plain allow"}
+                )
         if decision.verdict == "ask":
             answer = await proxy.ask_person(session, action, decision, tool_call, options, **kwargs)
             if getattr(answer.outcome, "option_id", None) is not None:
@@ -1116,6 +1286,41 @@ class _InnerClient:
         if option is None:
             return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
+
+    async def decide_mode(self, session: SessionState, action: Action) -> None:
+        """Decide a switch to a mode that stops asking; refused unless a rule naming it, or the person, allows it."""
+        proxy = self.proxy
+        call_id = session.next_shield_call_id()
+        decision = proxy.decide(session, action, key=call_id)
+        if decision.verdict == "ask" and proxy.deferred(session, call_id):
+            decision = await proxy.await_resolution(session, call_id)
+        if decision.verdict == "ask":
+            tool_call = ToolCallUpdate(
+                tool_call_id=call_id,
+                title=action.title,
+                kind="switch_mode",
+                status="pending",
+                raw_input=dict(action.input or {}),
+                content=[tool_content(text_block(decision.sentence))],
+            )
+            answer = await proxy.ask_person(session, action, decision, tool_call, SHIELD_OPTIONS)
+            if getattr(answer.outcome, "option_id", None) != "allow":
+                raise RequestError(REFUSED, f"{action.title}: the person did not allow it")
+            return
+        proxy.audit.write(
+            "session",
+            session=session.session_id,
+            what="set_mode",
+            title=action.title,
+            decision=decision.verdict,
+            sentence=decision.sentence,
+            rule=decision.rule,
+            scope=decision.scope,
+            by="policy",
+        )
+        if decision.verdict == "deny":
+            await proxy.tell(session.session_id, decision.sentence)
+            raise RequestError(REFUSED, decision.sentence)
 
     # -- the Shield's own actions --------------------------------------------------
 
@@ -1161,6 +1366,8 @@ class _InnerClient:
                 raw_input={"path": action.path, "command": action.command},
             ),
         )
+        if decision.verdict == "ask" and proxy.deferred(session, call_id):
+            decision = await proxy.await_resolution(session, call_id)
         if decision.verdict == "ask":
             tool_call = ToolCallUpdate(
                 tool_call_id=call_id,
