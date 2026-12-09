@@ -46,7 +46,10 @@ class ContextRule(_Strict):
     """One context-dependent decision: it matches an action *after* the session carries its labels."""
 
     name: str = Field(min_length=1, description="A short name; every sentence quotes it.")
-    decision: ContextDecision
+    decision: ContextDecision = Field(
+        title="Context decision",
+        description="What the rule decides once the session carries the labels: allow, step_up, defer or deny.",
+    )
     after: list[str] = Field(
         min_length=1,
         description=(

@@ -19,7 +19,10 @@ export type After = [string, ...string[]];
  * The classes the rule names; empty names every class.
  */
 export type Classes = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'execute')[];
-export type Decision = 'allow' | 'step_up' | 'defer' | 'deny';
+/**
+ * What the rule decides once the session carries the labels: allow, step_up, defer or deny.
+ */
+export type ContextDecision = 'allow' | 'step_up' | 'defer' | 'deny';
 /**
  * A short name; every sentence quotes it.
  */
@@ -154,7 +157,7 @@ export type Classes2 = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'execute'
  * Regular expressions on the whole command line; any matches.
  */
 export type Commands = string[];
-export type Decision1 = 'allow' | 'ask' | 'deny';
+export type Decision = 'allow' | 'ask' | 'deny';
 /**
  * The ACP tool kinds the rule names; empty names every kind.
  */
@@ -240,7 +243,7 @@ export interface Aarm {
 export interface ContextRule {
   after: After;
   classes?: Classes;
-  decision: Decision;
+  decision: ContextDecision;
   name: Name;
   reason?: Reason;
   tools?: Tools;
@@ -443,7 +446,7 @@ export interface Rate {
 export interface Rule {
   classes?: Classes2;
   commands?: Commands;
-  decision: Decision1;
+  decision: Decision;
   kinds?: Kinds;
   name: Name2;
   paths?: Paths;

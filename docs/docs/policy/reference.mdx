@@ -78,7 +78,7 @@ One context-dependent decision: it matches an action *after* the session carries
 |---|---|---|---|
 | `after` | list of string | yes | The labels the session must already carry, all of them: sensitive, external, outside, destructive, open_world, did:&lt;class>, tool:&lt;name>, or a label a host adds (confirmed:&lt;what>). |
 | `classes` | list of `read` \| `write` \| `send` \| `buy` \| `delete` \| `execute` | no | The classes the rule names; empty names every class. |
-| `decision` | `allow` \| `step_up` \| `defer` \| `deny` | yes |  |
+| `decision` | `allow` \| `step_up` \| `defer` \| `deny` | yes | What the rule decides once the session carries the labels: allow, step_up, defer or deny. |
 | `name` | string | yes | A short name; every sentence quotes it. |
 | `reason` | string or null | no | Why; shown in the sentence. |
 | `tools` | list of string | no | Globs on the tool's name (fnmatch); empty names every tool. |

@@ -184,13 +184,14 @@
           "type": "array"
         },
         "decision": {
+          "description": "What the rule decides once the session carries the labels: allow, step_up, defer or deny.",
           "enum": [
             "allow",
             "step_up",
             "defer",
             "deny"
           ],
-          "title": "Decision",
+          "title": "Context decision",
           "type": "string"
         },
         "name": {
