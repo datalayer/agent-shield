@@ -67,7 +67,7 @@ PAP_TOOL_CLASSES: dict[str, ActionClass] = {
 CLASS_STRICTNESS: tuple[ActionClass, ...] = ("read", "write", "send", "delete", "execute", "buy")
 
 
-def strictest(classes: "list[str] | tuple[str, ...]") -> ActionClass | None:
+def strictest(classes: list[str] | tuple[str, ...]) -> ActionClass | None:
     """The class that asks the most, of several; ``None`` for none."""
     found = [cls for cls in CLASS_STRICTNESS if cls in classes]
     return found[-1] if found else None

@@ -48,7 +48,7 @@ def test_gemini_keeps_its_flag_and_its_tier_restriction():
     entry = harness("gemini-cli")
     assert entry.npm_package == "@google/gemini-cli" and entry.command == "gemini"
     assert entry.launch_args == ["--experimental-acp"]
-    assert "18 June 2026" in (entry.entry.tier_restrictions or "")
+    assert "Gemini API key" in (entry.entry.tier_restrictions or "")
     assert entry.node_requirement == ">=20"
 
 

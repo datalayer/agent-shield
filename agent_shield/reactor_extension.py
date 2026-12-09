@@ -53,6 +53,7 @@ def manifest() -> Any:
         version=__version__,
         description=DESCRIPTION,
         author="Datalayer",
+        emoji="🛡️",
         tags=["cli", "agents", "shield", "acp"],
     )
 

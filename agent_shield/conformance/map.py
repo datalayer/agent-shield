@@ -74,6 +74,9 @@ FACTS = {
     "disclosure": "the presence line, *Live*, the embed's notice and the assistant's own words saying it is an application",
     "signed_fetch_only": "outside requests only as signed fetches through the gateway",
     "record_retention": "the record deleted after its retention period",
+    "aarm_interception": "every action of the agent put to the Shield's mediator before it executes, with no path around it",
+    "aarm_agent_key": "the key that signs the receipts held where the agent cannot read it, its public key published",
+    "aarm_telemetry_export": "the receipts exported to the observability service as they are written",
 }
 
 
@@ -782,6 +785,112 @@ MAP: dict[str, Rule] = {
     "F002": f002,
 }
 
+# ---------------------------------------------------------------------------
+# AARM 1.0: R1 to R6 (Core), R7 to R9 (Extended)
+# ---------------------------------------------------------------------------
+
+#: AARM's tests by requirement, in its order, each in a few words.
+AARM_TESTS: dict[str, tuple[str, ...]] = {
+    "R1": (
+        "a denied action does not execute",
+        "a deferred action is suspended",
+        "no fail-open when the system is down",
+    ),
+    "R2": ("the prior actions reach the policy engine", "the context is tamper-evident"),
+    "R3": (
+        "a forbidden action is denied whatever the context",
+        "an allowed action is denied once the context says so",
+        "a denied action is asked about once the context says so",
+        "an ambiguous context defers",
+    ),
+    "R4": ("the five decisions", "a step-up nobody answers is denied", "a deferral nobody resolves is denied"),
+    "R5": (
+        "the receipt's fields",
+        "a receipt verified offline",
+        "a changed receipt fails",
+        "a deferral's receipt says how it was resolved",
+    ),
+    "R6": ("the five identity levels in a receipt", "a deferral's resolution keeps the original identity"),
+    "R7": ("a diverging sequence is caught",),
+    "R8": ("the receipts in an outside observability service",),
+    "R9": ("a credential narrowed to the operation",),
+}
+
+
+def _aarm(
+    control: Any,
+    inputs: Inputs,
+    *,
+    also: Sequence[tuple[str, Evidence | None]] = (),
+) -> Answer:
+    """AARM's tests of the requirement, each passed, and what only the deployment can show."""
+    wanted: list[tuple[str, Evidence | None]] = []
+    for nth, says in enumerate(AARM_TESTS[control.id], start=1):
+        item = f"{control.id}.{nth}"
+        wanted.append((c.aarm_test_missing(inputs, item, says), c.aarm_test(inputs, item)))
+    return _technical(control, inputs, [*wanted, *also], last=c.aarm_ran_at(inputs))
+
+
+def r1(control: Any, inputs: Inputs) -> Answer:
+    return _aarm(
+        control,
+        inputs,
+        also=[(_missing_fact(inputs, "aarm_interception"), c.fact(inputs, "aarm_interception", item="R1.1"))],
+    )
+
+
+def r2(control: Any, inputs: Inputs) -> Answer:
+    return _aarm(control, inputs)
+
+
+def r3(control: Any, inputs: Inputs) -> Answer:
+    return _aarm(control, inputs, also=[("a Shield policy in force", c.policy_in_force(inputs, item="R3.1"))])
+
+
+def r4(control: Any, inputs: Inputs) -> Answer:
+    return _aarm(control, inputs)
+
+
+def r5(control: Any, inputs: Inputs) -> Answer:
+    return _aarm(control, inputs, also=[(c.receipts_missing(inputs), c.receipts_verified(inputs, item="R5.2"))])
+
+
+def r6(control: Any, inputs: Inputs) -> Answer:
+    return _aarm(
+        control,
+        inputs,
+        also=[(_missing_fact(inputs, "aarm_agent_key"), c.fact(inputs, "aarm_agent_key", item="R6.1"))],
+    )
+
+
+def r7(control: Any, inputs: Inputs) -> Answer:
+    return _aarm(
+        control,
+        inputs,
+        also=[("no policy in force sets the drift thresholds", c.drift_thresholds(inputs, item="R7.1"))],
+    )
+
+
+def r8(control: Any, inputs: Inputs) -> Answer:
+    return _aarm(
+        control,
+        inputs,
+        also=[
+            (
+                _missing_fact(inputs, "aarm_telemetry_export"),
+                c.fact(inputs, "aarm_telemetry_export", item="R8.1", kind="logs"),
+            )
+        ],
+    )
+
+
+def r9(control: Any, inputs: Inputs) -> Answer:
+    return _aarm(control, inputs)
+
+
+#: AARM 1.0's requirements, to their rules: apart from ``MAP``, which is AIUC-1's.
+AARM_MAP: dict[str, Rule] = {"R1": r1, "R2": r2, "R3": r3, "R4": r4, "R5": r5, "R6": r6, "R7": r7, "R8": r8, "R9": r9}
+
 #: The evidence kinds each control takes, as the map reads them (the standard's own are on the spec).
 KINDS: dict[str, tuple[str, ...]] = {
     control_id: ("documentation",)
@@ -791,10 +900,11 @@ KINDS: dict[str, tuple[str, ...]] = {
     else ("config", "logs", "evals", "demonstration")
     for control_id, rule in MAP.items()
 }
+KINDS.update(dict.fromkeys(AARM_MAP, ("evals", "logs", "config")))
 
 
 def rule_for(control_id: str) -> Rule | None:
-    return MAP.get(control_id)
+    return MAP.get(control_id) or AARM_MAP.get(control_id)
 
 
 def covering_standard(standard_id: str) -> Any:

@@ -207,6 +207,10 @@ def _matches(rule: Rule, action: Action) -> bool:
         return False
     if rule.kinds and action.kind not in rule.kinds:
         return False
+    if action.kind == SWITCH_MODE and SWITCH_MODE not in rule.kinds:
+        # A harness's mode that stops asking is decided only by a rule that names it:
+        # a rule allowing every command never lets the agent stop asking.
+        return False
     if rule.where == "inside" and action.inside is not True:
         return False
     if rule.where == "outside" and action.inside is not False:
@@ -310,6 +314,9 @@ def _fetch_decision(action: Action, policies: Sequence[Policy], companies: Seque
 
 
 LOCAL_SUBJECT = Subject(type="account", id="local")
+
+#: The kind of a harness's change of mode (ACP's ``session/set_mode``).
+SWITCH_MODE = "switch_mode"
 
 #: The classes whose relationship the platform writes on the workspace itself.
 WORKSPACE_CLASSES: frozenset[str] = frozenset({"read", "write", "execute", "delete"})

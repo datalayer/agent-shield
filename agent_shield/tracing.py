@@ -42,7 +42,33 @@ CATALOGUE: dict[str, tuple[str, ...]] = {
     "shield.decisions": ("decision", "decided_by", "class", "kind", "harness", "deployment", "usage_account_uid"),
     "shield.refusals": ("event", "decided_by", "harness", "deployment", "usage_account_uid"),
     "shield.limits": ("limit", "harness", "deployment", "usage_account_uid"),
+    # AARM's five decisions (R8): one count per receipt, by decision.
+    "shield.aarm.decisions": ("decision", "class", "kind", "decided_by", "harness", "deployment", "usage_account_uid"),
 }
+
+#: A receipt's fields that go on its span event: identifiers, digests and words, never an argument.
+RECEIPT_FIELDS = (
+    "event",
+    "receipt",
+    "seq",
+    "session",
+    "decision",
+    "classification",
+    "decided_by",
+    "kind",
+    "class",
+    "tool",
+    "agent",
+    "key_id",
+    "requester",
+    "policy_hash",
+    "prev",
+    "hash",
+    "reason",
+    "resolution",
+    "resolved_by",
+    "drift_permille",
+)
 
 #: The row's fields that go on a span event: the safe vocabulary, nothing else.
 EVENT_FIELDS = (
@@ -151,6 +177,27 @@ def observe(row: Mapping[str, Any]) -> None:
             counters["shield.limits"].add(1, _attributes(row, CATALOGUE["shield.limits"]))
     except Exception as error:
         logger.debug("The Shield's telemetry could not take a row: %s", error)
+
+
+def observe_receipt(row: Mapping[str, Any]) -> None:
+    """One AARM receipt as a span event (``shield.aarm.receipt``) and a count by decision.
+
+    The row is the receipt's telemetry form (:func:`agent_shield.aarm.receipts.telemetry_row`):
+    what an OpenTelemetry collector or a SIEM reads, every decision included, DEFER too.
+    """
+    found = _otel()
+    if found is None:
+        return
+    try:
+        attributes = {**_attributes(row, RECEIPT_FIELDS)}
+        span = found[0].get_current_span()
+        if span is not None and span.is_recording():
+            span.add_event("shield.aarm.receipt", attributes=attributes)
+        counters = _instruments()
+        if counters:
+            counters["shield.aarm.decisions"].add(1, _attributes(row, CATALOGUE["shield.aarm.decisions"]))
+    except Exception as error:
+        logger.debug("The Shield's telemetry could not take a receipt: %s", error)
 
 
 @contextmanager
@@ -373,12 +420,14 @@ __all__ = [
     "INGEST_PATH",
     "INSTRUMENTATION",
     "META_TRACEPARENT",
+    "RECEIPT_FIELDS",
     "configure_export",
     "continued",
     "export_resource",
     "flush_export",
     "labels",
     "observe",
+    "observe_receipt",
     "refresh_export_token",
     "reset_instruments",
     "set_labels",

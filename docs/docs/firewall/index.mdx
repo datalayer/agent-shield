@@ -14,7 +14,7 @@ policy:
     ingress: ["platform"]
 ```
 
-**Built:** the rules below (`*`, `*:port`, exact hosts, addresses and CIDRs, with their refusals), the layers, the record of each connection, the organization's ceiling (`bounded`), and `agent-shield firewall check`, `schema`, `compile`, `apply` and `watch`. **Not built:** on Datalayer, the `shield-firewall` sidecar of the runtime pod that runs `watch` is not yet deployed.
+**Built:** the rules below (`*`, `*:port`, exact hosts, addresses and CIDRs, with their refusals), the layers, the record of each connection, the organization's ceiling (`bounded`), and `agent-shield firewall check`, `schema`, `compile`, `apply` and `watch`. On Datalayer, the Operator runs `watch` in a `shield-firewall` sidecar of each runtime pod, behind its flag `DATALAYER_RUNTIME_SHIELD_FIREWALL` (on in Datalayer's runtime cluster). **Not built:** on Datalayer the ingress side is not enforced: it sits behind a second flag, `DATALAYER_RUNTIME_SHIELD_FIREWALL_INGRESS`, off there.
 
 ## The rules
 
@@ -102,4 +102,4 @@ A host is never matched against a CIDR, because the firewall resolves names only
 | `agent-shield firewall apply --base … --rules …` | Applies the rules once. |
 | `agent-shield firewall watch --rules … --state … [--base …]` | Runs as a sidecar's daemon. It applies the base, from `--base` or `$AGENT_SHIELD_FIREWALL_BASE`, and writes `ready`. Whenever the rules file's content changes it re-applies, and echoes the file's `revision` in `applied.json`, or in `refused.json` if the rules are refused. It resolves hosts again, records connections, writes each audit row to stdout, and sends each `connection` and `firewall` row as a span once the export is configured. |
 
-`apply` and `watch` need `NET_ADMIN` in the network namespace they change, and nothing else. On Datalayer they are meant to run in a `shield-firewall` sidecar of the runtime pod (not yet deployed). The agent's own containers never hold `NET_ADMIN`, so they cannot change the rules.
+`apply` and `watch` need `NET_ADMIN` in the network namespace they change, and nothing else. On Datalayer they run in the `shield-firewall` sidecar of the runtime pod. The agent's own containers never hold `NET_ADMIN`, so they cannot change the rules.

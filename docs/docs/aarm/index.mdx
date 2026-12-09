@@ -1,0 +1,138 @@
+---
+sidebar_position: 9
+title: AARM
+---
+
+# AARM
+
+[AARM](https://aarm.dev) (Autonomous Action Runtime Management) specifies what a system that secures an agent's actions at run time must do. The Shield implements its version 1.0 in `agent_shield.aarm`, over the policy it already decides with: `decide()` keeps its three verdicts, and a **mediator** gives each action one of AARM's five decisions, with a signed receipt.
+
+| Requirement | In the Shield |
+| --- | --- |
+| R1 Pre-execution interception | `Mediator.evaluate` before the action runs; a grant bound to the decided action's digest, checked by `check_execution`; a failure anywhere is a DENY |
+| R2 Context accumulation | `SessionContext`: a hash chain of the session's actions and the labels they left (`sensitive`, `external`, `outside`, `destructive`, `open_world`, `did:<class>`, `tool:<name>`, a host's own such as `confirmed:<what>`) |
+| R3 Policy evaluation with intent alignment | the policy document's `aarm.context` rules over those labels; a stricter document's refusal is never lifted; two rules that disagree defer |
+| R4 Five decisions | ALLOW, DENY, MODIFY (`aarm.modify`: redact, set, remove), STEP_UP and DEFER, both denied when their time runs out (`aarm.timeouts`) |
+| R5 Tamper-evident receipts | Ed25519 over canonical JSON, each receipt chained to the one before; `ReceiptLog`, one chain for every process of a machine |
+| R6 Identity binding | each receipt names the requester, the delegation chain, the session, the agent with its role and privileges, and the key that signed |
+| R7 Semantic distance tracking | the drift of each action from the session's stated intent (`aarm.intent.drift`: asked about from `soft`, deferred from `hard`); the distance is lexical unless a host gives its own |
+| R8 Telemetry export | each receipt is a `shield.aarm.receipt` span event and a count of `shield.aarm.decisions`, and one JSON event in a file or to an HTTP collector where the environment names one |
+| R9 Least privilege | the grant names the class and the resource of the one action it was given for |
+
+## The seven components
+
+AARM names seven components a system is made of. `agent-shield aarm components` lists them as the Shield has them: what each does, the conformance tests that exercise it, and its state read from this machine's receipts.
+
+| Component | In the Shield | Requirements |
+| --- | --- | --- |
+| Action Mediation Layer | every host turns what is about to happen into one `Action` and puts it to `Mediator.evaluate` first; what executes is checked against the decision's grant | R1, R9 |
+| Context Accumulator | `SessionContext`: what the session was asked, every action with its decision, the digest of what each one gave back and the labels of the data touched, in one hash chain | R2, R7 |
+| Policy Engine | the Rules, the limits, the authorizer and the dogwood set, then the context rules; each action is classed | R3, R4 |
+| Approval Service | STEP_UP: the person of the session is asked; the answer, or no answer in time, is a second receipt naming the first | R4 |
+| Deferral Service | DEFER: suspended with nothing executed, filed for a resolver outside the session | R1, R4, R5, R6 |
+| Receipt Generator | a signed, chained receipt per decision, verified offline | R5, R6 |
+| Telemetry Exporter | each receipt as one structured event: OpenTelemetry, a file, an HTTP collector | R8 |
+
+### How an action is classed
+
+Every receipt carries a `classification`, which is what the policy engine made of the action before one of the five decisions was given:
+
+| Class | Meaning |
+| --- | --- |
+| `forbidden` | the static policy refuses it, whatever the session did |
+| `context_deny` | the static policy lets it go on and the session's context refuses it |
+| `context_allow` | the static policy refuses or asks, and the session's context lets it go on |
+| `context_defer` | the context is insufficient or conflicting: suspended for a resolver |
+| `permitted` | the static policy answers and the context has nothing against it |
+
+The first four are AARM's; `permitted` is the Shield's word for the ordinary case, so that no receipt is without a class.
+
+### Results in the context
+
+`Mediator.completed(outcome, result)` adds an entry of kind `result` to the session's chain: the digest of what the action gave back and the labels found in it. The output itself is not kept. A result changed afterwards breaks the chain like an action does.
+
+### Exporting to a SIEM or a SOAR
+
+OpenTelemetry is always on when the process has a provider. Two more destinations are named by the environment:
+
+| Variable | What it does |
+| --- | --- |
+| `AGENT_SHIELD_AARM_EXPORT_FILE` | a path: one JSON event per line, appended under a lock, for an agent that tails it |
+| `AGENT_SHIELD_AARM_EXPORT_URL` | an `https` URL each event is posted to, off the action's path |
+| `AGENT_SHIELD_AARM_EXPORT_TOKEN` | its bearer token |
+| `AGENT_SHIELD_AARM_EXPORT_TOKEN_HEADER` | the header that carries the token when it is not `Authorization` |
+| `AGENT_SHIELD_AARM_EXPORT_FORMAT` | the event's format: `shield` (default), `ocsf`, `ecs` or `cef` |
+
+An event is the receipt's telemetry form: its time, identifiers, digests, the decision, its class and its sentence with secrets redacted. The format says its shape, one event per line of the file or per POST:
+
+| Format | The event |
+| --- | --- |
+| `shield` | the Shield's own JSON, with `schema: datalayer.shield.aarm.receipt/1` |
+| `ocsf` | an [OCSF](https://schema.ocsf.io/) 1.10.0 **API Activity** event (class 6003) with the `security_control` profile (`action_id`, `disposition_id`) and the `ai_operation` profile (`ai_agent`, `ai_capability`) |
+| `ecs` | an [ECS](https://www.elastic.co/docs/reference/ecs) 9.6.0 event: `event.category: api`, `event.type: allowed`, `denied` or `info`, the agent and the tool under `gen_ai` |
+| `cef` | one ArcSight `CEF:0` line, `Datalayer` and `Agent Shield` in its header, keys of the standard's dictionary (`rt`, `act`, `outcome`, `msg`, `suid`, `externalId`…) |
+
+The five decisions in each format:
+
+| Decision | OCSF action | OCSF disposition | ECS type, outcome | CEF `act`, severity |
+| --- | --- | --- | --- | --- |
+| `ALLOW` | 1 Allowed | 1 Allowed | `allowed`, `success` | `ALLOW`, 1 |
+| `DENY` | 2 Denied | 2 Blocked | `denied`, `failure` | `DENY`, 6 |
+| `MODIFY` | 4 Modified | 99 Modified | `allowed`, `success` | `MODIFY`, 3 |
+| `STEP_UP` | 99 Step up | 23 Challenge | `info`, `unknown` | `STEP_UP`, 4 |
+| `DEFER` | 99 Deferred | 14 Delayed | `info`, `unknown` | `DEFER`, 4 |
+
+What a format has no field for (the action's class, the hash chain, the signing key, the drift) is kept in the format's own place for it: `unmapped.aarm` in OCSF, `datalayer.shield.aarm` in ECS, the custom strings `cs1` to `cs6` in CEF (session, agent, policy hash, receipt hash, previous receipt hash, decided by). A format the Shield does not know is refused when the exporters are made. Telemetry is a copy: a destination that fails never stops an action and never loses a receipt, and `aarm components` shows what each destination delivered and what it could not.
+
+## The policy's `aarm` section
+
+```yaml
+aarm:
+  context:
+    - name: nothing leaves after a secret was read
+      decision: deny
+      after: [sensitive]
+      classes: [send]
+  modify:
+    - name: card numbers are masked
+      classes: [send]
+      redact: [card_number]
+  intent:
+    drift: { soft: 0.6, hard: 0.9 }
+  timeouts: { step_up_seconds: 300, defer_seconds: 900 }
+  resolvers: [security@example.org]
+```
+
+The [policy reference](../policy/reference) lists every field. A looser document may tighten a stricter one's decision and never lift it; modifications of every document apply.
+
+## Commands
+
+```bash
+agent-shield aarm selftest            # AARM's 21 conformance tests, run here
+agent-shield aarm selftest --records  # as AARM's records: id, status, notes
+agent-shield aarm components          # AARM's seven components: tests and state (--json, --no-tests)
+agent-shield aarm status              # the key, the receipts kept, the deferrals waiting
+agent-shield aarm receipts            # the latest receipts
+agent-shield aarm verify              # every signature and the chain, from the file and the public key alone
+agent-shield aarm key                 # the public key
+agent-shield aarm deferrals           # what waits for a resolver
+agent-shield aarm resolve <id> allow --by <resolver> --note "<why>"
+```
+
+Receipts are kept in `~/.agent-shield/receipts.jsonl`, the key in `~/.agent-shield/keys/agent.ed25519` (owner only), the deferrals in `~/.agent-shield/deferrals/`; `AGENT_SHIELD_HOME` moves all three. A resolver the policy's `resolvers` does not name is refused.
+
+## Behind `run` and `serve`
+
+Every decision of a coding agent's session is the mediator's. A step-up nobody answers in the policy's time is denied; a deferral waits for a resolver outside the session before a person is asked; a mode in which the agent stops asking (bypass, yolo, full auto, accept edits) is an action of kind `switch_mode`, decided before the agent is told, and only a rule that names that kind allows it. A coding agent runs its own tools, so an action a modification applies to is denied.
+
+A tool call the agent says and then asks permission for, or delivers twice, is one decision with one receipt: the same id in the same turn, while the call runs, contradicting nothing it was decided on. A tool call id the agent reuses names another call, decided afresh with its own receipt: in a later turn (a harness that starts its counter again each turn), once the call under that id ended, or for another kind, tool, path, command, URL or argument. The earlier call's answer, a person's included, never decides it. A permission request keeps its call's decision only when it carries no argument the call was not decided with; otherwise it is decided again.
+
+## In the conformance report
+
+`assess(get_standard("aarm"), inputs)` answers R1 to R9: `Inputs.aarm` is the self-test's result, `Inputs.receipts` the deployment's log verified, and three facts are the host's to assert: `aarm_interception`, `aarm_agent_key`, `aarm_telemetry_export`. A requirement is met when its tests passed and the deployment's own part is there; what is missing is named.
+
+## A host of its own
+
+A host gives the mediator its signer (`RemoteSigner` for a key kept in a vault), its receipts' store, its deferrals (`Deferrals` protocol) and its distance; `LocalSigner`, `ReceiptLog` and `FileDeferrals` are the local ones.
+
+**Built:** the mediator, the context with results, the class of each action, the receipts and their verification, the file and HTTP exporters and their formats (OCSF, ECS, CEF), the components' report, deferrals in files, the lexical drift, the self-test of AARM's 21 tests, the proxy's wiring, the conformance map's R1 to R9. **Not built:** a tool call a coding agent runs without asking is seen when the agent reports it, not before; MODIFY on a coding agent's own tools; an embedding-based distance; receipts locked across machines (the lock is a file lock: one machine).

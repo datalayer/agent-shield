@@ -370,6 +370,18 @@ def test_each_control_is_machine_readable_with_its_evidence_links_crosswalks_and
     json.dumps(data)
 
 
+def test_the_assessment_names_its_domains_and_frameworks_from_the_catalogue():
+    data = assess(AIUC, full_inputs()).to_json()
+    assert data["domains"] == [{"id": d.id, "name": d.name} for d in AIUC.domains]
+    assert data["domains"][0] == {"id": "A", "name": "Data & Privacy"}
+    assert {c["domain"] for c in data["controls"]} <= {d["id"] for d in data["domains"]}
+    assert data["frameworks"] == AIUC.frameworks and data["frameworks"]["eu-ai-act"] == "EU AI Act"
+    assert all(f in data["frameworks"] for c in data["controls"] for f in c["crosswalks"])
+    report = build_report(AIUC, full_inputs(), scope="deployment", name="Desk", uid="d1").to_json()
+    assert report["assessment"]["domains"] == data["domains"]
+    assert report["assessment"]["frameworks"] == data["frameworks"]
+
+
 # ---------------------------------------------------------------------------
 # The report and the assessor's export
 # ---------------------------------------------------------------------------
@@ -447,6 +459,7 @@ def test_an_organizations_report_takes_the_weakest_answer_across_its_deployments
     assert merged.control("B006").status == "partly"
     assert merged.control("B006").reason.startswith("Across 2 deployments, the weakest answer")
     assert merged.control("E001").status == "met"
+    assert merged.domains == met.domains and merged.frameworks == met.frameworks
 
 
 def test_lexical_state_keeps_headings_lists_tables_and_text_runs():
@@ -538,6 +551,9 @@ def test_iso_42001_is_answered_from_the_same_evidence_through_the_crosswalk():
     report = build_report(ISO, full_inputs(), scope="organization", name="Acme", uid="o1")
     assert "Conformance report: Acme against ISO/IEC 42001:2023 2023" in report.markdown()
     assert report.audit_hub()["framework"]["id"] == "iso-42001"
+    data = report.to_json()["assessment"]
+    assert data["domains"][0] == {"id": "4", "name": "Context of the organization"}
+    assert data["frameworks"] == {"aiuc-1": "AIUC-1"}
 
 
 def test_a_partial_clause_without_a_note_says_the_rest_is_the_organizations():
@@ -575,3 +591,86 @@ def test_the_shield_section_counts_the_sessions_history_apart_from_its_decisions
     assert "### The sessions' history" in markdown
     assert "- 1 swapped, 2 cloned, 1 exported — history, not decisions" in markdown
     assert "In the sessions' history: cloned 0 → 2, exported 0 → 1, swapped 0 → 1." in report.shield.changed
+
+
+# ---------------------------------------------------------------------------
+# AARM 1.0
+# ---------------------------------------------------------------------------
+
+
+def _aarm_standard():
+    """AARM from the catalogue; an agentspecs published before it holds none, and the test is skipped."""
+    found = get_standard("aarm")
+    if found is None:
+        pytest.skip("the standards catalogue installed has no AARM yet")
+    return found
+
+
+def _aarm_inputs(**fields):
+    from agent_shield.aarm import selftest
+
+    return Inputs(now=NOW, aarm=selftest.run(), **fields)
+
+
+def test_aarm_with_nothing_run_says_each_test_was_not_run():
+    aarm = _aarm_standard()
+    assessment = assess(aarm, Inputs(now=NOW))
+    assert [c.control for c in assessment.controls] == [f"R{n}" for n in range(1, 10)]
+    for control in assessment.controls:
+        assert control.status == "partly" and not control.evidence
+        assert all("was not run" in words for words in control.missing[: len(control.missing) - 1] or control.missing)
+    assert "AARM's test R1.1 (a denied action does not execute) was not run" in assessment.control("R1").missing
+
+
+def test_aarm_tests_alone_meet_what_the_software_proves_and_name_what_the_deployment_owes():
+    aarm = _aarm_standard()
+    assessment = assess(aarm, _aarm_inputs())
+    status = {c.control: c.status for c in assessment.controls}
+    assert status == {
+        "R1": "partly",
+        "R2": "met",
+        "R3": "partly",
+        "R4": "met",
+        "R5": "partly",
+        "R6": "partly",
+        "R7": "partly",
+        "R8": "partly",
+        "R9": "met",
+    }
+    assert assessment.control("R5").missing == ["no receipt of this deployment was read"]
+    assert assessment.control("R7").missing == ["no policy in force sets the drift thresholds"]
+    items = [e.item for e in assessment.control("R3").evidence]
+    assert items == ["R3.1", "R3.2", "R3.3", "R3.4"]
+    # Every evidence item the standard lists is answered by the test of the same rank.
+    for control in aarm.controls:
+        assert [e.id for e in control.evidence] == [f"{control.id}.{n}" for n in range(1, len(control.evidence) + 1)]
+
+
+def test_aarm_is_met_once_the_deployment_shows_its_own_part():
+    from agent_shield.conformance import Fact
+    from agent_shield.policy import parse_policy
+
+    policy = parse_policy(
+        {
+            "version": 3,
+            "scope": "organization",
+            "rules": [],
+            "aarm": {"intent": {"drift": {"soft": 0.6, "hard": 0.9}}},
+        },
+        "organization",
+    )
+    facts = {
+        name: Fact(holds=True, says=f"{name} holds.")
+        for name in ("aarm_interception", "aarm_agent_key", "aarm_telemetry_export")
+    }
+    receipts = {"receipts": 12, "problems": [], "head": "abc", "keys": ["agent-1"]}
+    assessment = assess(_aarm_standard(), _aarm_inputs(policies=[policy], facts=facts, receipts=receipts))
+    assert {c.status for c in assessment.controls} == {"met"}
+    assert "12 receipts of this deployment verify" in assessment.control("R5").evidence[-1].what
+
+
+def test_aarm_receipts_that_do_not_verify_are_no_evidence():
+    receipts = {"receipts": 12, "problems": ["receipt 4: the signature does not verify"], "head": "abc", "keys": ["k"]}
+    control = assess(_aarm_standard(), _aarm_inputs(receipts=receipts)).control("R5")
+    assert control.status == "partly"
+    assert control.missing == ["the deployment's receipts do not verify: receipt 4: the signature does not verify"]

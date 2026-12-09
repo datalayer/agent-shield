@@ -329,7 +329,7 @@ def _post_json(url: str, body: Mapping[str, Any], headers: Mapping[str, str], ti
         detail = ""
         try:
             detail = error.read().decode("utf-8")[:300]
-        except Exception:  # noqa: BLE001 - the body is a courtesy
+        except Exception:
             detail = ""
         raise AuthorizerUnreachable(f"{who} answered {error.code}{': ' + detail if detail else ''}") from None
     except (urllib.error.URLError, OSError, TimeoutError) as error:

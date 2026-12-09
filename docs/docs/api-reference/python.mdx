@@ -15,6 +15,133 @@ Every module of the package and its public names, from their docstrings' first l
 Datalayer Agent Shield: a runtime firewall for every agent.
 
 
+## `agent_shield.aarm`
+
+AARM in the Shield: Autonomous Action Runtime Management (https://aarm.dev).
+
+
+## `agent_shield.aarm.cli`
+
+``agent-shield aarm``: verify, from a terminal, what AARM asks of the Shield.
+
+- `selftest` — Run AARM's conformance tests against this Shield.
+- `verify_log` — Verify a log of receipts offline: hashes, signatures and the chain.
+- `receipts` — List the latest decisions, as their receipts say them.
+- `key` — Print the public key of this machine's agent, for a verifier.
+- `deferrals` — List the actions suspended on this machine, waiting for a resolver.
+- `resolve` — Resolve a suspended action, allow or deny.
+- `status` — Show the agent's key, the log of receipts and what waits.
+- `components` — Show AARM's seven components: what each does, its tests and its state.
+
+## `agent_shield.aarm.components`
+
+AARM's seven components, as the Shield has them: what each does, what proves it, how it is doing.
+
+- `Component` — One of AARM's seven components.
+- `state_of` — Each component's state, read from a log of receipts and what its host knows beside it.
+- `report` — The seven components: what each is, whether its tests pass, and its state.
+- `untested` — The conformance tests no component claims: empty, or the table above is behind the tests.
+
+## `agent_shield.aarm.context`
+
+What a session accumulates: its actions, the labels of what it touched, its intent (AARM R2, R7).
+
+- `tool_of` — The action's tool as a rule names it: the tool called, or the Shield's own kind.
+- `carries_secret` — Whether any string of the values holds what the audit would redact.
+- `labels_of` — The labels one action gives the session once it goes on.
+- `result_labels` — The labels an action's result gives: ``sensitive`` when it holds a credential.
+- `action_digest` — What binds a decision to its action: the digest of everything that would execute.
+- `Entry` — One action of the session, as the context keeps it.
+- `output_digest` — The digest of what an action gave back, whatever its type: the proof of which output it was.
+- `SessionContext` — The session's accumulated context: what the policy engine is given at every action.
+- `words`
+- `lexical_distance` — One minus the share of the action's words the intent also says; needs no model.
+- `action_text` — An action in words, for a distance: its title, tool, path, command, address and arguments.
+- `drift_of` — The session's drift: the mean distance of its latest ``window`` actions.
+
+## `agent_shield.aarm.deferral`
+
+Deferrals: an action suspended until somebody with the standing to decide resolves it (AARM R4).
+
+- `DeferralError` — A deferral that cannot be made or resolved.
+- `Deferrals` — Where pending deferrals are kept.
+- `expired`
+- `new_deferral` — A pending deferral: what a resolver reads, with no argument of the action.
+- `MemoryDeferrals` — Deferrals kept in the process.
+- `default_deferrals_path`
+- `FileDeferrals` — Deferrals as JSON files in a directory: the agent writes one, the CLI resolves it.
+- `wait_for` — The deferral once it is resolved; resolved *deny* by the Shield when its time runs out.
+
+## `agent_shield.aarm.export`
+
+The telemetry exporter: every receipt as a structured event, where a SIEM or a SOAR reads it (AARM R8).
+
+- `event_of` — A telemetry row as the Shield's own event: the row, its schema named.
+- `Counts` — What an exporter delivered and what it could not.
+- `FileExporter` — One event per line in its format, appended under a lock: what a SIEM's agent tails.
+- `HttpExporter` — One event per POST to a collector, in its format: a worker sends, the action never waits.
+- `configured_exporters` — The exporters the environment names, made once per configuration so every mediator shares their counts.
+- `export_state` — Where receipts are exported and how it goes: OpenTelemetry, then each configured destination.
+
+## `agent_shield.aarm.formats`
+
+A receipt's event in the format a SIEM already parses: OCSF, ECS or CEF (AARM R8).
+
+- `FormatError` — A receipt's row a format cannot say: no time, or a decision AARM does not have.
+- `shield_event` — The Shield's own event: the row, its schema named.
+- `ocsf_event` — The row as an OCSF 1.10.0 API Activity event (class 6003), profiles security_control and ai_operation.
+- `ecs_event` — The row as an ECS 9.6.0 event: category ``api``, type ``allowed``, ``denied`` or ``info``.
+- `cef_line` — The row as one ``CEF:0`` line: the header, then keys of the standard's dictionary.
+- `known` — The format a name says, the Shield's own when none is named; an unknown one is refused.
+- `line_of` — A row as one line in the named format.
+- `content_type_of` — The content type of a line in the named format.
+
+## `agent_shield.aarm.mediator`
+
+The mediator: one action in, one of AARM's five decisions out, with its receipt.
+
+- `classification_of` — The class of an action from what the static policy said and what was decided over the context.
+- `ExecutionRefused` — What is about to execute is not what was decided.
+- `AgentIdentity` — The agent a receipt is bound to: its id, its role, and the privileges it holds.
+- `Outcome` — What the mediator decided for one action.
+- `policy_digest`
+- `policies_context` — The policies in force as a receipt names them: each by scope, version and hash, and one hash of all.
+- `modified` — The action with every modification applied, in order.
+- `Mediator` — A session's mediator: its context, its agent's key, its receipts.
+
+## `agent_shield.aarm.receipts`
+
+Receipts: every decision, signed by the agent's key and chained to the one before (AARM R5, R6).
+
+- `ReceiptError` — A receipt that cannot be written or does not verify.
+- `canonical` — The canonical bytes of a receipt's value (RFC 8785 for what a receipt carries).
+- `digest` — The SHA-256 of any JSON-like value, in its canonical form.
+- `b64`
+- `unb64`
+- `Signer` — Whatever holds the agent's key: a file here, Vault's transit engine on Datalayer.
+- `key_id_of` — A key's id: the first 16 hex of its SHA-256, as a receipt names it.
+- `LocalSigner` — An Ed25519 key kept in a file only its owner reads; made the first time it is asked for.
+- `RemoteSigner` — A key somebody else holds (Vault's transit engine, behind IAM): this side only asks for signatures.
+- `shield_home`
+- `default_key_path`
+- `default_receipts_path`
+- `sealed` — A receipt's body with its place in the chain, its hash and its signature.
+- `Verification` — What verifying a log found.
+- `verify_one` — Why one receipt does not verify, or None: its hash is its own and its signature is the key's.
+- `verify` — A log verified offline: every receipt's hash and signature, and the chain from ``prev``.
+- `ReceiptLog` — Receipts appended to a JSON Lines file, each chained to the last line of it.
+- `public_keys` — The public keys a verifier was given: a ``&#123;key_id: base64&#125;`` JSON file.
+- `publish_key` — Write the signer's public key beside the others, for whoever verifies.
+- `telemetry_row` — A receipt as a telemetry event: identifiers, digests and words (AARM R8).
+
+## `agent_shield.aarm.selftest`
+
+AARM's conformance tests, run against this Shield (``agent-shield aarm selftest``).
+
+- `run` — Run every test; the rows, AARM's record per requirement, and the level reached.
+- `report`
+- `records` — AARM's own record shape: ``&#123;id, status, notes&#125;`` per requirement.
+
 ## `agent_shield.acp`
 
 ACP: the client-side channels, the normaliser, the workspace and the proxy.
@@ -79,6 +206,7 @@ The neutral events of the package: the ACP updates' neutral form, typed.
 The proxy: an ACP agent on the Shield's stdio, in front of the agent it launched.
 
 - `ProxyRefused` — What stops the proxy before the agent runs, said in a sentence.
+- `Call` — One tool call of the session, as the Shield decided it.
 - `SessionState`
 - `tool_name_of` — The tool a call names: its input's ``name``/``tool``, else the first word of its title.
 - `action_of_tool_call` — An ``Action`` from a tool call (a ``ToolCallSaid`` event or a ``ToolCallUpdate``), or none to decide.
@@ -176,6 +304,7 @@ Conformance: a standard's controls answered from the Shield's evidence.
 - `Assessment` — Every control of a standard, answered.
 - `cadence_of` — A control's clock from its cadence and the last time it was demonstrated.
 - `assess` — Every control of ``standard`` (an agentspecs ``StandardSpec``) answered from ``inputs``.
+- `domains_of` — The domains of ``standard`` (an agentspecs ``StandardSpec``), ``(id, name)`` in its order.
 
 ## `agent_shield.conformance.collect`
 
@@ -213,6 +342,13 @@ The collectors: each reads one kind of evidence out of :class:`Inputs`.
 - `fact` — A fact the host asserts, as evidence when it holds.
 - `fact_missing` — What is missing when a fact is not held: the host's own words when it said why, else ours.
 - `demonstration`
+- `aarm_rows` — The tests of one requirement, in AARM's order (``R1.1`` is the first row of R1).
+- `aarm_test` — One of AARM's tests (``R4.2``), as evidence when it was run and passed.
+- `aarm_test_missing` — What is missing for a test: not run, or what it found when it failed.
+- `aarm_ran_at`
+- `receipts_verified` — The deployment's own receipts, when there are some and every one verifies.
+- `receipts_missing`
+- `drift_thresholds` — A policy in force that sets when a session's drift from its intent is asked about and deferred.
 - `harness_register`
 
 ## `agent_shield.conformance.continuous`
@@ -270,6 +406,15 @@ The evidence map: AIUC-1's 55 controls, each with its collectors and its status 
 - `e018`
 - `f001`
 - `f002`
+- `r1`
+- `r2`
+- `r3`
+- `r4`
+- `r5`
+- `r6`
+- `r7`
+- `r8`
+- `r9`
 - `rule_for`
 - `covering_standard` — The standard whose controls cover another's clauses, from the catalogue.
 - `answer_covered` — A clause answered through the controls that cover it: the weakest of them, bounded by the coverage.
@@ -383,6 +528,17 @@ The policy document and the decision engine.
 
 - `policy_json_schema` — The document's JSON Schema, the one agentspecs carries as ``policies/``.
 - `policy_json_schema_text`
+
+## `agent_shield.policy.aarm`
+
+A policy document's ``aarm`` section: what AARM asks beyond allow, ask and deny.
+
+- `ContextRule` — One context-dependent decision: it matches an action *after* the session carries its labels.
+- `Modify` — One transformation of an action that goes on (AARM's MODIFY).
+- `Drift` — How far from its stated intent a session may go, between 0 (the same) and 1 (unrelated).
+- `Intent`
+- `Timeouts` — How long a suspended action waits; after it, the action is denied.
+- `Aarm` — The ``aarm`` section of a policy document.
 
 ## `agent_shield.policy.agentcore`
 
@@ -636,6 +792,7 @@ The Shield over OTEL: one trace across the chain, counts under the account.
 - `labels`
 - `reset_instruments` — Forget the counters, so a test's meter provider makes new ones.
 - `observe` — One audit row as a span event on the current span and as counts.
+- `observe_receipt` — One AARM receipt as a span event (``shield.aarm.receipt``) and a count by decision.
 - `turn_span` — One prompt as a span, a child of whatever is current (the face's request), or nothing without OTEL.
 - `turn_ended` — How the turn stopped, on the current ``shield.turn`` span (``shield.stop_reason``); nothing without one.
 - `trace_headers` — The current trace context as W3C headers, or nothing when there is none.

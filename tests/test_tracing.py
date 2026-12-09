@@ -15,7 +15,9 @@ from agent_shield.audit import EVENTS, AuditLog
 
 TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 
-otel_sdk = pytest.importorskip("opentelemetry.sdk", reason="the OTEL SDK is optional; without it the Shield only decides")
+otel_sdk = pytest.importorskip(
+    "opentelemetry.sdk", reason="the OTEL SDK is optional; without it the Shield only decides"
+)
 
 
 @pytest.fixture
@@ -56,17 +58,37 @@ def test_the_audit_writes_a_row_as_an_event_and_counts_it(recording, tmp_path: P
     log = AuditLog(tmp_path / "audit.jsonl", environment={})
     tracing.set_labels(harness="claude-code", deployment="dep-1")
     with tracing.turn_span("s1"):
-        log.write("permission", session="s1", kind="execute", **{"class": "execute"}, title="Run `rm -rf x`",
-                  command="rm -rf x", decision="deny", chosen="reject_once", by="policy", sentence="leave it to me", rule="r")
-        log.write("limit", session="s1", limit="terminals", decision="deny", by="shield", sentence="2 terminals at once reached")
+        log.write(
+            "permission",
+            session="s1",
+            kind="execute",
+            **{"class": "execute"},
+            title="Run `rm -rf x`",
+            command="rm -rf x",
+            decision="deny",
+            chosen="reject_once",
+            by="policy",
+            sentence="leave it to me",
+            rule="r",
+        )
+        log.write(
+            "limit",
+            session="s1",
+            limit="terminals",
+            decision="deny",
+            by="shield",
+            sentence="2 terminals at once reached",
+        )
         log.write("plan", session="s1", steps=2, by="agent")
     (span,) = exporter.get_finished_spans()
     assert span.attributes["harness"] == "claude-code" and span.attributes["shield.session"] == "s1"
     assert [event.name for event in span.events] == ["shield.permission", "shield.limit", "shield.plan"]
     assert span.events[0].attributes["command"] == "rm -rf x" and "sentence" not in span.events[0].attributes
     points = points_of(reader)
-    assert points["shield.decisions"] == [{"decision": "deny", "class": "execute", "kind": "execute", "harness": "claude-code", "deployment": "dep-1"},
-                                          {"decision": "deny", "harness": "claude-code", "deployment": "dep-1"}]
+    assert points["shield.decisions"] == [
+        {"decision": "deny", "class": "execute", "kind": "execute", "harness": "claude-code", "deployment": "dep-1"},
+        {"decision": "deny", "harness": "claude-code", "deployment": "dep-1"},
+    ]
     assert points["shield.limits"] == [{"limit": "terminals", "harness": "claude-code", "deployment": "dep-1"}]
     assert len(points["shield.actions"]) == 3
 
@@ -109,7 +131,13 @@ def test_continued_does_not_replace_a_trace_already_current(recording):
 
 
 def test_the_catalogue_names_what_a_count_carries():
-    assert set(tracing.CATALOGUE) == {"shield.actions", "shield.decisions", "shield.refusals", "shield.limits"}
+    assert set(tracing.CATALOGUE) == {
+        "shield.actions",
+        "shield.decisions",
+        "shield.refusals",
+        "shield.limits",
+        "shield.aarm.decisions",
+    }
     for labels in tracing.CATALOGUE.values():
         assert {"harness", "deployment", "usage_account_uid"} <= set(labels)
 

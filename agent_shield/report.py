@@ -318,18 +318,11 @@ class ConformanceReport:
                     lines += ["Crosswalk:", "", *crosswalk, ""]
         return "\n".join(lines)
 
-    def _domains(self) -> list[tuple[str, str]]:
-        if self.standard is not None and getattr(self.standard, "domains", None):
-            return [(d.id, d.name) for d in self.standard.domains]
-        seen: list[tuple[str, str]] = []
-        for control in self.assessment.controls:
-            if control.domain not in [d for d, _ in seen]:
-                seen.append((control.domain, control.domain))
-        return seen
+    def _domains(self) -> Sequence[tuple[str, str]]:
+        return self.assessment.domains
 
     def _framework_name(self, framework: str) -> str:
-        names = getattr(self.standard, "frameworks", None) or {}
-        return names.get(framework, framework)
+        return self.assessment.frameworks[framework]
 
     def _crosswalk_lines(self, control: ControlStatus) -> list[str]:
         lines: list[str] = []
@@ -615,6 +608,8 @@ def merge_assessments(assessments: Sequence[Assessment]) -> Assessment:
         version=first.version,
         controls=merged,
         assessed_at=first.assessed_at,
+        domains=first.domains,
+        frameworks=first.frameworks,
         version_notice=first.version_notice,
     )
 

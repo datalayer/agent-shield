@@ -25,6 +25,8 @@ dependencies = [
     "pydantic>=2.0",
     "pyyaml>=6.0",
     "typer>=0.9",
+    # AARM's receipts: each decision signed by the agent's Ed25519 key.
+    "cryptography>=42",
     # The official Agent Client Protocol SDK, protocol version 1. The proxy,
     # the channels and the normaliser are written against 0.7.x's surface
     # (`acp.connection.Connection`, the client and agent routers, the
@@ -150,6 +152,9 @@ ignore = ["FBT001", "FBT002", "FBT003", "N818"]
 # S603/S607: `npm install --prefix` and `node --version` are the commands the Shield runs by design;
 # C901/E501: the setup command is one long walk, and its sentences are not wrapped.
 "agent_shield/cli.py" = ["B008", "UP045", "S603", "S607", "C901", "E501"]
+"agent_shield/aarm/cli.py" = ["B008", "UP045", "E501"]
+# AARM's test names and expectations are its own sentences, kept whole.
+"agent_shield/aarm/selftest.py" = ["E501"]
 "tests/fixtures/*" = ["T201", "C901", "S101"]
 # The proxy's sentences are not wrapped; the normaliser and the update handler are dispatchers (C901).
 "agent_shield/acp/proxy.py" = ["E501", "C901"]

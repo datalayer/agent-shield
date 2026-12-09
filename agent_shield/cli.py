@@ -38,6 +38,7 @@ from typing import Any, Optional
 import typer
 
 from agent_shield.__version__ import __version__
+from agent_shield.aarm.cli import aarm_app
 from agent_shield.audit import AuditLog
 from agent_shield.config import (
     AUDIT_FILE,
@@ -88,6 +89,7 @@ policy_app = typer.Typer(
 )
 app.add_typer(policy_app)
 app.add_typer(firewall_app)
+app.add_typer(aarm_app)
 
 
 def say(text: str) -> None:
