@@ -289,7 +289,8 @@ def _state_lines(component: str, state: dict[str, Any]) -> list[str]:  # noqa: C
                 lines.append("OpenTelemetry: " + ("exporting" if exporter["active"] else "no provider in this process"))
             else:
                 failed = f", {exporter['failed']} failed ({exporter['last_error']})" if exporter.get("failed") else ""
-                lines.append(f"{exporter['kind']} {exporter['destination']}: {exporter['delivered']} delivered{failed}")
+                said = f"{exporter['kind']} {exporter['destination']} ({exporter.get('format', 'shield')})"
+                lines.append(f"{said}: {exporter['delivered']} delivered{failed}")
         return lines
     return []
 

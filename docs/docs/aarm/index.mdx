@@ -61,8 +61,28 @@ OpenTelemetry is always on when the process has a provider. Two more destination
 | `AGENT_SHIELD_AARM_EXPORT_URL` | an `https` URL each event is posted to, off the action's path |
 | `AGENT_SHIELD_AARM_EXPORT_TOKEN` | its bearer token |
 | `AGENT_SHIELD_AARM_EXPORT_TOKEN_HEADER` | the header that carries the token when it is not `Authorization` |
+| `AGENT_SHIELD_AARM_EXPORT_FORMAT` | the event's format: `shield` (default), `ocsf`, `ecs` or `cef` |
 
-An event is the receipt's telemetry form with `schema: datalayer.shield.aarm.receipt/1`: identifiers, digests, the decision, its class and its sentence with secrets redacted. Telemetry is a copy: a destination that fails never stops an action and never loses a receipt, and `aarm components` shows what each destination delivered and what it could not.
+An event is the receipt's telemetry form: its time, identifiers, digests, the decision, its class and its sentence with secrets redacted. The format says its shape, one event per line of the file or per POST:
+
+| Format | The event |
+| --- | --- |
+| `shield` | the Shield's own JSON, with `schema: datalayer.shield.aarm.receipt/1` |
+| `ocsf` | an [OCSF](https://schema.ocsf.io/) 1.10.0 **API Activity** event (class 6003) with the `security_control` profile (`action_id`, `disposition_id`) and the `ai_operation` profile (`ai_agent`, `ai_capability`) |
+| `ecs` | an [ECS](https://www.elastic.co/docs/reference/ecs) 9.6.0 event: `event.category: api`, `event.type: allowed`, `denied` or `info`, the agent and the tool under `gen_ai` |
+| `cef` | one ArcSight `CEF:0` line, `Datalayer` and `Agent Shield` in its header, keys of the standard's dictionary (`rt`, `act`, `outcome`, `msg`, `suid`, `externalId`…) |
+
+The five decisions in each format:
+
+| Decision | OCSF action | OCSF disposition | ECS type, outcome | CEF `act`, severity |
+| --- | --- | --- | --- | --- |
+| `ALLOW` | 1 Allowed | 1 Allowed | `allowed`, `success` | `ALLOW`, 1 |
+| `DENY` | 2 Denied | 2 Blocked | `denied`, `failure` | `DENY`, 6 |
+| `MODIFY` | 4 Modified | 99 Modified | `allowed`, `success` | `MODIFY`, 3 |
+| `STEP_UP` | 99 Step up | 23 Challenge | `info`, `unknown` | `STEP_UP`, 4 |
+| `DEFER` | 99 Deferred | 14 Delayed | `info`, `unknown` | `DEFER`, 4 |
+
+What a format has no field for (the action's class, the hash chain, the signing key, the drift) is kept in the format's own place for it: `unmapped.aarm` in OCSF, `datalayer.shield.aarm` in ECS, the custom strings `cs1` to `cs6` in CEF (session, agent, policy hash, receipt hash, previous receipt hash, decided by). A format the Shield does not know is refused when the exporters are made. Telemetry is a copy: a destination that fails never stops an action and never loses a receipt, and `aarm components` shows what each destination delivered and what it could not.
 
 ## The policy's `aarm` section
 
@@ -113,4 +133,4 @@ Every decision of a coding agent's session is the mediator's. A step-up nobody a
 
 A host gives the mediator its signer (`RemoteSigner` for a key kept in a vault), its receipts' store, its deferrals (`Deferrals` protocol) and its distance; `LocalSigner`, `ReceiptLog` and `FileDeferrals` are the local ones.
 
-**Built:** the mediator, the context with results, the class of each action, the receipts and their verification, the file and HTTP exporters, the components' report, deferrals in files, the lexical drift, the self-test of AARM's 21 tests, the proxy's wiring, the conformance map's R1 to R9. **Not built:** a tool call a coding agent runs without asking is seen when the agent reports it, not before; MODIFY on a coding agent's own tools; an embedding-based distance; an event format of a named SIEM (OCSF, CEF, ECS): the event is the Shield's own JSON; receipts locked across machines (the lock is a file lock: one machine).
+**Built:** the mediator, the context with results, the class of each action, the receipts and their verification, the file and HTTP exporters and their formats (OCSF, ECS, CEF), the components' report, deferrals in files, the lexical drift, the self-test of AARM's 21 tests, the proxy's wiring, the conformance map's R1 to R9. **Not built:** a tool call a coding agent runs without asking is seen when the agent reports it, not before; MODIFY on a coding agent's own tools; an embedding-based distance; receipts locked across machines (the lock is a file lock: one machine).

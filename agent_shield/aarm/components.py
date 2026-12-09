@@ -211,8 +211,9 @@ COMPONENTS: tuple[Component, ...] = (
         asks="Push structured events into the SIEM and SOAR pipelines already in place.",
         does=(
             "Each receipt leaves as one structured event — identifiers, digests and the decision's sentence, "
-            "secrets redacted — on OpenTelemetry, and to a file of JSON lines or an HTTP collector where the "
-            "environment names one. A destination that fails loses no receipt and is counted."
+            "secrets redacted — on OpenTelemetry, and to a file or an HTTP collector where the "
+            "environment names one, in the Shield's own JSON or as an OCSF, ECS or CEF event. A destination "
+            "that fails loses no receipt and is counted."
         ),
         implemented_by=(
             "agent_shield.aarm.receipts.telemetry_row",

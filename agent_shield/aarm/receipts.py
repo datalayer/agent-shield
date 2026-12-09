@@ -358,6 +358,7 @@ def telemetry_row(receipt: Mapping[str, Any], **labels: Any) -> dict[str, Any]:
     intent = receipt.get("intent") or {}
     row = {
         "event": "receipt",
+        "ts": receipt.get("ts"),
         "receipt": receipt.get("id"),
         "seq": receipt.get("seq"),
         "session": receipt.get("session"),

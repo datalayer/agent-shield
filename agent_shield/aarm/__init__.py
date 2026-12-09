@@ -22,7 +22,8 @@ R5  Tamper-evident receipts      :mod:`.receipts`: chained, signed, verified
 R6  Identity binding             each receipt signed by the agent's Ed25519 key
 R7  Semantic distance tracking   the drift from the stated intent
 R8  Telemetry export             every receipt as an event: OpenTelemetry, a
-                                 file, an HTTP collector (:mod:`.export`)
+                                 file, an HTTP collector (:mod:`.export`), as
+                                 OCSF, ECS or CEF (:mod:`.formats`)
 R9  Least privilege              a grant bound to the decided action's class
 ==  ===========================  ==============================================
 

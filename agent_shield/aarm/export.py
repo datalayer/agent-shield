@@ -22,7 +22,12 @@ The environment names the two last ones (:func:`configured_exporters`):
 ``AGENT_SHIELD_AARM_EXPORT_URL``               An ``https`` URL the events are posted to.
 ``AGENT_SHIELD_AARM_EXPORT_TOKEN``             Its bearer token.
 ``AGENT_SHIELD_AARM_EXPORT_TOKEN_HEADER``      The header that carries it (``Authorization``).
+``AGENT_SHIELD_AARM_EXPORT_FORMAT``            ``shield`` (default), ``ocsf``, ``ecs`` or ``cef``.
 =============================================  ==================================
+
+The format is the event's shape (:mod:`.formats`): the Shield's own JSON, an
+OCSF API Activity event, an ECS event, or a CEF line. A format the Shield
+does not know is refused when the exporters are made, not at the first event.
 
 Telemetry is a copy. The receipt is the record: an exporter that fails
 never stops an action and never loses a receipt — it counts what it could
@@ -33,7 +38,6 @@ says so.
 from __future__ import annotations
 
 import fcntl
-import json
 import logging
 import os
 import queue
@@ -44,23 +48,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agent_shield.aarm.formats import SCHEMA, SHIELD, content_type_of, known, line_of, shield_event
+
 logger = logging.getLogger(__name__)
 
 EXPORT_FILE = "AGENT_SHIELD_AARM_EXPORT_FILE"
 EXPORT_URL = "AGENT_SHIELD_AARM_EXPORT_URL"
 EXPORT_TOKEN = "AGENT_SHIELD_AARM_EXPORT_TOKEN"  # noqa: S105
 EXPORT_TOKEN_HEADER = "AGENT_SHIELD_AARM_EXPORT_TOKEN_HEADER"  # noqa: S105
-
-#: The event's schema, on every exported row: what a SIEM's parser keys on.
-SCHEMA = "datalayer.shield.aarm.receipt/1"
+EXPORT_FORMAT = "AGENT_SHIELD_AARM_EXPORT_FORMAT"
 
 #: Events an HTTP exporter holds while its collector is slow; past it an event is dropped and counted.
 QUEUE_SIZE = 1000
 
 
 def event_of(row: Mapping[str, Any]) -> dict[str, Any]:
-    """A telemetry row as the event a SIEM ingests: the row, its schema named."""
-    return {"schema": SCHEMA, **dict(row)}
+    """A telemetry row as the Shield's own event: the row, its schema named."""
+    return shield_event(row)
 
 
 @dataclass
@@ -87,12 +91,13 @@ class Counts:
 
 
 class FileExporter:
-    """One JSON event per line, appended under a lock: what a SIEM's agent tails."""
+    """One event per line in its format, appended under a lock: what a SIEM's agent tails."""
 
     kind = "file"
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, *, format: str = SHIELD) -> None:  # noqa: A002
         self.path = Path(path).expanduser()
+        self.format = known(format)
         self.counts = Counts()
 
     @property
@@ -101,8 +106,8 @@ class FileExporter:
 
     def __call__(self, row: Mapping[str, Any]) -> None:
         try:
+            line = line_of(row, self.format)
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            line = json.dumps(event_of(row), sort_keys=True, separators=(",", ":"))
             with self.path.open("a", encoding="utf-8") as handle:
                 fcntl.flock(handle, fcntl.LOCK_EX)
                 handle.write(line + "\n")
@@ -123,7 +128,7 @@ def _post(url: str, body: bytes, headers: Mapping[str, str]) -> None:
 
 
 class HttpExporter:
-    """One JSON event per POST to a collector, off the action's path: a worker sends, the action never waits."""
+    """One event per POST to a collector, in its format: a worker sends, the action never waits."""
 
     kind = "http"
 
@@ -134,13 +139,15 @@ class HttpExporter:
         token: str | None = None,
         token_header: str = "Authorization",  # noqa: S107
         post: Post = _post,
+        format: str = SHIELD,  # noqa: A002
     ) -> None:
         if not url.startswith(("https://", "http://")):
             raise ValueError(f"{EXPORT_URL} is not an http(s) URL")
         self.url = url
+        self.format = known(format)
         self.counts = Counts()
         self._post = post
-        self._headers = {"Content-Type": "application/json"}
+        self._headers = {"Content-Type": content_type_of(self.format)}
         if token:
             self._headers[token_header] = f"Bearer {token}" if token_header == "Authorization" else token  # noqa: S105
         self._queue: queue.Queue[bytes] = queue.Queue(maxsize=QUEUE_SIZE)
@@ -153,7 +160,11 @@ class HttpExporter:
         return self.url.split("?", 1)[0]
 
     def __call__(self, row: Mapping[str, Any]) -> None:
-        body = json.dumps(event_of(row), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        try:
+            body = line_of(row, self.format).encode("utf-8")
+        except Exception as error:
+            self.counts.error(error)
+            raise
         try:
             self._queue.put_nowait(body)
         except queue.Full:
@@ -183,7 +194,7 @@ class HttpExporter:
         self._queue.join()
 
 
-_configured: tuple[tuple[str, str, str, str], tuple[Any, ...]] | None = None
+_configured: tuple[tuple[str, str, str, str, str], tuple[Any, ...]] | None = None
 _lock = threading.Lock()
 
 
@@ -196,15 +207,16 @@ def configured_exporters(environ: Mapping[str, str] | None = None) -> tuple[Any,
         env.get(EXPORT_URL, "").strip(),
         env.get(EXPORT_TOKEN, "").strip(),
         env.get(EXPORT_TOKEN_HEADER, "").strip() or "Authorization",
+        known(env.get(EXPORT_FORMAT)),
     )
     with _lock:
         if _configured is not None and _configured[0] == key:
             return _configured[1]
         made: list[Any] = []
         if key[0]:
-            made.append(FileExporter(key[0]))
+            made.append(FileExporter(key[0], format=key[4]))
         if key[1]:
-            made.append(HttpExporter(key[1], token=key[2] or None, token_header=key[3]))
+            made.append(HttpExporter(key[1], token=key[2] or None, token_header=key[3], format=key[4]))
         _configured = (key, tuple(made))
         return _configured[1]
 
@@ -234,6 +246,7 @@ def export_state(exporters: tuple[Any, ...] | None = None) -> list[dict[str, Any
             {
                 "kind": exporter.kind,
                 "destination": exporter.destination,
+                "format": getattr(exporter, "format", SHIELD),
                 "active": True,
                 **exporter.counts.to_json(),
             }
@@ -243,6 +256,7 @@ def export_state(exporters: tuple[Any, ...] | None = None) -> list[dict[str, Any
 
 __all__ = [
     "EXPORT_FILE",
+    "EXPORT_FORMAT",
     "EXPORT_TOKEN",
     "EXPORT_TOKEN_HEADER",
     "EXPORT_URL",

@@ -76,12 +76,25 @@ Deferrals: an action suspended until somebody with the standing to decide resolv
 
 The telemetry exporter: every receipt as a structured event, where a SIEM or a SOAR reads it (AARM R8).
 
-- `event_of` — A telemetry row as the event a SIEM ingests: the row, its schema named.
+- `event_of` — A telemetry row as the Shield's own event: the row, its schema named.
 - `Counts` — What an exporter delivered and what it could not.
-- `FileExporter` — One JSON event per line, appended under a lock: what a SIEM's agent tails.
-- `HttpExporter` — One JSON event per POST to a collector, off the action's path: a worker sends, the action never waits.
+- `FileExporter` — One event per line in its format, appended under a lock: what a SIEM's agent tails.
+- `HttpExporter` — One event per POST to a collector, in its format: a worker sends, the action never waits.
 - `configured_exporters` — The exporters the environment names, made once per configuration so every mediator shares their counts.
 - `export_state` — Where receipts are exported and how it goes: OpenTelemetry, then each configured destination.
+
+## `agent_shield.aarm.formats`
+
+A receipt's event in the format a SIEM already parses: OCSF, ECS or CEF (AARM R8).
+
+- `FormatError` — A receipt's row a format cannot say: no time, or a decision AARM does not have.
+- `shield_event` — The Shield's own event: the row, its schema named.
+- `ocsf_event` — The row as an OCSF 1.10.0 API Activity event (class 6003), profiles security_control and ai_operation.
+- `ecs_event` — The row as an ECS 9.6.0 event: category ``api``, type ``allowed``, ``denied`` or ``info``.
+- `cef_line` — The row as one ``CEF:0`` line: the header, then keys of the standard's dictionary.
+- `known` — The format a name says, the Shield's own when none is named; an unknown one is refused.
+- `line_of` — A row as one line in the named format.
+- `content_type_of` — The content type of a line in the named format.
 
 ## `agent_shield.aarm.mediator`
 
