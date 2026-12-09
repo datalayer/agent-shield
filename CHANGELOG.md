@@ -6,7 +6,7 @@
 
 # Changelog
 
-## Unreleased
+## 0.2.32
 
 - **A reused tool call id is decided afresh:** since 0.2.28 the proxy kept the mediator's decision by the harness's tool call id, so a harness that starts its counter again each turn (`c1`, `c4` in every turn) had a later call decided by an earlier call's answer: a command a person approved once ran unasked a turn later, and a permission request for another tool or other arguments under a running call's id took that call's decision. A call is now one turn's: the proxy gives each a key unique within the session (`Call.key`) and keeps the mediator's outcome, the count and the session's history under it. A notification or a permission request is about the running call only in the same turn, before the call's `completed` or `failed`, when it contradicts nothing the call was decided on (its kind, tool, path, command, URL and each argument it shares); a permission request keeps the call's decision only when it adds no argument. Anything else is a new call, decided with its own receipt. A duplicate delivery of the same call is still one decision. `SessionState.begin_turn()` starts a turn (`run_turn` calls it); `ShieldProxy.ask_person` takes the call's `key`.
 
