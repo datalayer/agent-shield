@@ -416,10 +416,10 @@ def flush_export(timeout_millis: int = 5000) -> None:
 __all__ = [
     "CATALOGUE",
     "EVENT_FIELDS",
-    "RECEIPT_FIELDS",
     "INGEST_PATH",
     "INSTRUMENTATION",
     "META_TRACEPARENT",
+    "RECEIPT_FIELDS",
     "configure_export",
     "continued",
     "export_resource",

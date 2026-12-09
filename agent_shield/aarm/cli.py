@@ -86,9 +86,7 @@ def _keys(key: str | None, keys_file: Path | None) -> dict[str, bytes]:
 
 @aarm_app.command("verify")
 def verify_log(
-    path: Path | None = typer.Argument(
-        None, help="The receipts, one JSON per line; the Shield's own log by default."
-    ),
+    path: Path | None = typer.Argument(None, help="The receipts, one JSON per line; the Shield's own log by default."),
     key: str | None = typer.Option(None, "--key", help="<key id>=<base64 public key> of the agent that signed."),
     keys_file: Path | None = typer.Option(None, "--keys", help="A JSON file of public keys, {key id: base64}."),
     as_json: bool = typer.Option(False, "--json"),
