@@ -206,6 +206,7 @@ The neutral events of the package: the ACP updates' neutral form, typed.
 The proxy: an ACP agent on the Shield's stdio, in front of the agent it launched.
 
 - `ProxyRefused` — What stops the proxy before the agent runs, said in a sentence.
+- `Call` — One tool call of the session, as the Shield decided it.
 - `SessionState`
 - `tool_name_of` — The tool a call names: its input's ``name``/``tool``, else the first word of its title.
 - `action_of_tool_call` — An ``Action`` from a tool call (a ``ToolCallSaid`` event or a ``ToolCallUpdate``), or none to decide.

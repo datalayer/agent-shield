@@ -125,6 +125,8 @@ Receipts are kept in `~/.agent-shield/receipts.jsonl`, the key in `~/.agent-shie
 
 Every decision of a coding agent's session is the mediator's. A step-up nobody answers in the policy's time is denied; a deferral waits for a resolver outside the session before a person is asked; a mode in which the agent stops asking (bypass, yolo, full auto, accept edits) is an action of kind `switch_mode`, decided before the agent is told, and only a rule that names that kind allows it. A coding agent runs its own tools, so an action a modification applies to is denied.
 
+A tool call the agent says and then asks permission for, or delivers twice, is one decision with one receipt: the same id in the same turn, while the call runs, contradicting nothing it was decided on. A tool call id the agent reuses names another call, decided afresh with its own receipt: in a later turn (a harness that starts its counter again each turn), once the call under that id ended, or for another kind, tool, path, command, URL or argument. The earlier call's answer, a person's included, never decides it. A permission request keeps its call's decision only when it carries no argument the call was not decided with; otherwise it is decided again.
+
 ## In the conformance report
 
 `assess(get_standard("aarm"), inputs)` answers R1 to R9: `Inputs.aarm` is the self-test's result, `Inputs.receipts` the deployment's log verified, and three facts are the host's to assert: `aarm_interception`, `aarm_agent_key`, `aarm_telemetry_export`. A requirement is met when its tests passed and the deployment's own part is there; what is missing is named.
