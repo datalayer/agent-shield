@@ -20,6 +20,7 @@ distance of an action from it is a number between 0 and 1 given by a
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -142,11 +143,16 @@ class Entry:
     decision: str
     prev: str
     hash: str
+    #: ``action`` for an action put to the Shield, ``result`` for what one that went on gave back.
+    kind: str = "action"
+    #: A result's digest: the output itself is not kept, what proves which output it was is.
+    output: str | None = None
 
     def body(self) -> dict[str, Any]:
-        return {
+        body: dict[str, Any] = {
             "seq": self.seq,
             "at": self.at,
+            "kind": self.kind,
             "action": self.action,
             "tool": self.tool,
             "class": self.action_class,
@@ -154,9 +160,17 @@ class Entry:
             "decision": self.decision,
             "prev": self.prev,
         }
+        if self.output is not None:
+            body["output"] = self.output
+        return body
 
     def to_json(self) -> dict[str, Any]:
         return {**self.body(), "hash": self.hash}
+
+
+def output_digest(result: Any) -> str:
+    """The digest of what an action gave back, whatever its type: the proof of which output it was."""
+    return hashlib.sha256(json.dumps(result, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
 def _entry_hash(body: Mapping[str, Any]) -> str:
@@ -183,6 +197,7 @@ class SessionContext:
         body = {
             "seq": len(self.entries) + 1,
             "at": moment,
+            "kind": "action",
             "action": action_digest(action),
             "tool": tool_of(action),
             "class": action.action_class,
@@ -200,6 +215,39 @@ class SessionContext:
             decision=decision,
             prev=body["prev"],
             hash=_entry_hash(body),
+        )
+        self.entries.append(entry)
+        return entry
+
+    def observe(
+        self, action: Action, result: Any, decision: str, labels: Iterable[str], at: datetime | None = None
+    ) -> Entry:
+        """What an action that went on gave back: its digest and the labels found in it, in the same chain."""
+        moment = (at or datetime.now(timezone.utc)).isoformat(timespec="milliseconds")
+        body = {
+            "seq": len(self.entries) + 1,
+            "at": moment,
+            "kind": "result",
+            "action": action_digest(action),
+            "tool": tool_of(action),
+            "class": action.action_class,
+            "labels": sorted(labels),
+            "decision": decision,
+            "prev": self.head,
+            "output": output_digest(result),
+        }
+        entry = Entry(
+            seq=body["seq"],
+            at=moment,
+            action=body["action"],
+            tool=body["tool"],
+            action_class=action.action_class,
+            labels=tuple(body["labels"]),
+            decision=decision,
+            prev=body["prev"],
+            hash=_entry_hash(body),
+            kind="result",
+            output=body["output"],
         )
         self.entries.append(entry)
         return entry
@@ -222,7 +270,13 @@ class SessionContext:
 
     def summary(self) -> dict[str, Any]:
         """What a receipt says of the context: how much, which labels, and the chain's head."""
-        return {"entries": len(self.entries), "labels": sorted(self.labels), "head": self.head}
+        return {
+            "entries": len(self.entries),
+            "actions": sum(1 for entry in self.entries if entry.kind == "action"),
+            "results": sum(1 for entry in self.entries if entry.kind == "result"),
+            "labels": sorted(self.labels),
+            "head": self.head,
+        }
 
     def view(self) -> dict[str, Any]:
         """Everything the policy engine receives: every prior action and the data classifications."""
@@ -282,6 +336,7 @@ __all__ = [
     "drift_of",
     "labels_of",
     "lexical_distance",
+    "output_digest",
     "result_labels",
     "tool_of",
     "words",

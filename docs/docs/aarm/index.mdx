@@ -16,8 +16,53 @@ title: AARM
 | R5 Tamper-evident receipts | Ed25519 over canonical JSON, each receipt chained to the one before; `ReceiptLog`, one chain for every process of a machine |
 | R6 Identity binding | each receipt names the requester, the delegation chain, the session, the agent with its role and privileges, and the key that signed |
 | R7 Semantic distance tracking | the drift of each action from the session's stated intent (`aarm.intent.drift`: asked about from `soft`, deferred from `hard`); the distance is lexical unless a host gives its own |
-| R8 Telemetry export | each receipt is a `shield.aarm.receipt` span event and a count of `shield.aarm.decisions` |
+| R8 Telemetry export | each receipt is a `shield.aarm.receipt` span event and a count of `shield.aarm.decisions`, and one JSON event in a file or to an HTTP collector where the environment names one |
 | R9 Least privilege | the grant names the class and the resource of the one action it was given for |
+
+## The seven components
+
+AARM names seven components a system is made of. `agent-shield aarm components` lists them as the Shield has them: what each does, the conformance tests that exercise it, and its state read from this machine's receipts.
+
+| Component | In the Shield | Requirements |
+| --- | --- | --- |
+| Action Mediation Layer | every host turns what is about to happen into one `Action` and puts it to `Mediator.evaluate` first; what executes is checked against the decision's grant | R1, R9 |
+| Context Accumulator | `SessionContext`: what the session was asked, every action with its decision, the digest of what each one gave back and the labels of the data touched, in one hash chain | R2, R7 |
+| Policy Engine | the Rules, the limits, the authorizer and the dogwood set, then the context rules; each action is classed | R3, R4 |
+| Approval Service | STEP_UP: the person of the session is asked; the answer, or no answer in time, is a second receipt naming the first | R4 |
+| Deferral Service | DEFER: suspended with nothing executed, filed for a resolver outside the session | R1, R4, R5, R6 |
+| Receipt Generator | a signed, chained receipt per decision, verified offline | R5, R6 |
+| Telemetry Exporter | each receipt as one structured event: OpenTelemetry, a file, an HTTP collector | R8 |
+
+### How an action is classed
+
+Every receipt carries a `classification`, which is what the policy engine made of the action before one of the five decisions was given:
+
+| Class | Meaning |
+| --- | --- |
+| `forbidden` | the static policy refuses it, whatever the session did |
+| `context_deny` | the static policy lets it go on and the session's context refuses it |
+| `context_allow` | the static policy refuses or asks, and the session's context lets it go on |
+| `context_defer` | the context is insufficient or conflicting: suspended for a resolver |
+| `permitted` | the static policy answers and the context has nothing against it |
+
+The first four are AARM's; `permitted` is the Shield's word for the ordinary case, so that no receipt is without a class.
+
+### Results in the context
+
+`Mediator.completed(outcome, result)` adds an entry of kind `result` to the session's chain: the digest of what the action gave back and the labels found in it. The output itself is not kept. A result changed afterwards breaks the chain like an action does.
+
+### Exporting to a SIEM or a SOAR
+
+OpenTelemetry is always on when the process has a provider. Two more destinations are named by the environment:
+
+| Variable | What it does |
+| --- | --- |
+| `AGENT_SHIELD_AARM_EXPORT_FILE` | a path: one JSON event per line, appended under a lock, for an agent that tails it |
+| `AGENT_SHIELD_AARM_EXPORT_URL` | an `https` URL each event is posted to, off the action's path |
+| `AGENT_SHIELD_AARM_EXPORT_TOKEN` | its bearer token |
+| `AGENT_SHIELD_AARM_EXPORT_TOKEN_HEADER` | the header that carries the token when it is not `Authorization` |
+
+An event is the receipt's telemetry form with `schema: datalayer.shield.aarm.receipt/1`: identifiers, digests, the decision, its class and its sentence with secrets redacted. Telemetry is a copy: a destination that fails never stops an action and never loses a receipt, and `aarm components` shows what each destination delivered and what it could not.
 
 ## The policy's `aarm` section
 
@@ -45,6 +90,7 @@ The [policy reference](../policy/reference) lists every field. A looser document
 ```bash
 agent-shield aarm selftest            # AARM's 21 conformance tests, run here
 agent-shield aarm selftest --records  # as AARM's records: id, status, notes
+agent-shield aarm components          # AARM's seven components: tests and state (--json, --no-tests)
 agent-shield aarm status              # the key, the receipts kept, the deferrals waiting
 agent-shield aarm receipts            # the latest receipts
 agent-shield aarm verify              # every signature and the chain, from the file and the public key alone
@@ -67,4 +113,4 @@ Every decision of a coding agent's session is the mediator's. A step-up nobody a
 
 A host gives the mediator its signer (`RemoteSigner` for a key kept in a vault), its receipts' store, its deferrals (`Deferrals` protocol) and its distance; `LocalSigner`, `ReceiptLog` and `FileDeferrals` are the local ones.
 
-**Built:** the mediator, the context, the receipts and their verification, deferrals in files, the lexical drift, the self-test of AARM's 21 tests, the proxy's wiring, the conformance map's R1 to R9. **Not built:** a tool call a coding agent runs without asking is seen when the agent reports it, not before; MODIFY on a coding agent's own tools; an embedding-based distance; receipts locked across machines (the lock is a file lock: one machine).
+**Built:** the mediator, the context with results, the class of each action, the receipts and their verification, the file and HTTP exporters, the components' report, deferrals in files, the lexical drift, the self-test of AARM's 21 tests, the proxy's wiring, the conformance map's R1 to R9. **Not built:** a tool call a coding agent runs without asking is seen when the agent reports it, not before; MODIFY on a coding agent's own tools; an embedding-based distance; an event format of a named SIEM (OCSF, CEF, ECS): the event is the Shield's own JSON; receipts locked across machines (the lock is a file lock: one machine).

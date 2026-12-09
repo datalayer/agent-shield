@@ -70,6 +70,35 @@ from .receipts import ReceiptLog, Signer, digest, telemetry_row
 
 ALLOW, DENY, MODIFY, STEP_UP, DEFER = "ALLOW", "DENY", "MODIFY", "STEP_UP", "DEFER"
 
+#: How the policy engine classed an action (AARM R3), on every receipt:
+#:
+#: ``forbidden``      the static policy refuses it, whatever the session did;
+#: ``context_deny``   the static policy lets it go on and the session's context refuses it;
+#: ``context_allow``  the static policy refuses or asks and the session's context lets it go on;
+#: ``context_defer``  the context is insufficient or conflicting: suspended for a resolver;
+#: ``permitted``      the static policy answers and the context has nothing against it.
+FORBIDDEN, CONTEXT_DENY, CONTEXT_ALLOW, CONTEXT_DEFER, PERMITTED = (
+    "forbidden",
+    "context_deny",
+    "context_allow",
+    "context_defer",
+    "permitted",
+)
+CLASSIFICATIONS = (FORBIDDEN, CONTEXT_DENY, CONTEXT_ALLOW, CONTEXT_DEFER, PERMITTED)
+
+
+def classification_of(base_verdict: str, answer: str) -> str:
+    """The class of an action from what the static policy said and what was decided over the context."""
+    static = _OF_VERDICT[base_verdict]
+    if answer == "defer":
+        return CONTEXT_DEFER
+    if answer == "deny":
+        return FORBIDDEN if static == "deny" else CONTEXT_DENY
+    if _STRICTNESS[answer] < _STRICTNESS[static]:
+        return CONTEXT_ALLOW
+    return PERMITTED
+
+
 #: How strict each intermediate answer is; the stricter wins where two apply.
 _STRICTNESS = {"allow": 0, "step_up": 1, "defer": 2, "deny": 3}
 _OF_VERDICT = {"allow": "allow", "ask": "step_up", "deny": "deny"}
@@ -117,6 +146,8 @@ class Outcome:
     timeout_seconds: int | None = None
     #: The first decision of an action resolved since: the step-up's or the deferral's.
     parent: str | None = None
+    #: How the policy engine classed the action: one of :data:`CLASSIFICATIONS`.
+    classification: str | None = None
 
     @property
     def goes_on(self) -> bool:
@@ -208,7 +239,10 @@ class Mediator:
         if not self.exporters:
             from agent_shield.tracing import observe_receipt
 
-            self.exporters = (observe_receipt,)
+            from .export import configured_exporters
+
+            # OpenTelemetry always; the SIEM and SOAR destinations the environment names beside it.
+            self.exporters = (observe_receipt, *configured_exporters())
 
     # -- the session ---------------------------------------------------------
 
@@ -224,6 +258,7 @@ class Mediator:
     def completed(self, outcome: Outcome, result: Any = None) -> frozenset[str]:
         """An action that executed: what its result adds to the session's labels."""
         found = result_labels(result)
+        self.context.observe(outcome.action, result, outcome.decision, found, self.clock())
         self.context.carry(found)
         return found
 
@@ -255,10 +290,20 @@ class Mediator:
         base = Decision(verdict="deny", decided_by="default", sentence=sentence)
         receipt: dict[str, Any] | None
         try:
-            receipt = self._receipt(DENY, sentence, action, action, base, policies, extra={"failed": True})
+            receipt = self._receipt(
+                DENY, sentence, action, action, base, policies, extra={"failed": True, "classification": FORBIDDEN}
+            )
         except Exception:
             receipt = None
-        return Outcome(decision=DENY, sentence=sentence, action=action, original=action, base=base, receipt=receipt)
+        return Outcome(
+            decision=DENY,
+            sentence=sentence,
+            action=action,
+            original=action,
+            base=base,
+            receipt=receipt,
+            classification=FORBIDDEN,
+        )
 
     def _evaluate(  # noqa: C901
         self,
@@ -373,7 +418,8 @@ class Mediator:
         }[answer]
 
         now = self.clock()
-        extra: dict[str, Any] = {}
+        classification = classification_of(base.verdict, answer)
+        extra: dict[str, Any] = {"classification": classification}
         grant: dict[str, Any] | None = None
         deferral: dict[str, Any] | None = None
         timeout: int | None = None
@@ -440,6 +486,7 @@ class Mediator:
             grant=grant,
             deferral=deferral,
             timeout_seconds=timeout,
+            classification=classification,
         )
 
     # -- resolving -----------------------------------------------------------
@@ -500,6 +547,8 @@ class Mediator:
         now = self.clock()
         receipt_id = uuid.uuid4().hex
         extra: dict[str, Any] = {"parent": outcome.id, "resolution": resolution}
+        if outcome.classification:
+            extra["classification"] = outcome.classification
         if kind == "deferral" and outcome.deferral is not None:
             extra["deferral"] = {"id": outcome.deferral["id"], "reason": outcome.deferral["reason"]}
         if outcome.context_rule:
@@ -644,16 +693,23 @@ _WORDS = {"allow": "do it", "step_up": "ask me first", "defer": "suspended", "de
 
 __all__ = [
     "ALLOW",
+    "CLASSIFICATIONS",
+    "CONTEXT_ALLOW",
+    "CONTEXT_DEFER",
+    "CONTEXT_DENY",
     "DEFER",
     "DENY",
+    "FORBIDDEN",
     "GRANT_SECONDS",
     "MODIFY",
+    "PERMITTED",
     "STEP_UP",
     "AgentIdentity",
     "ExecutionRefused",
     "Exporter",
     "Mediator",
     "Outcome",
+    "classification_of",
     "modified",
     "policies_context",
     "policy_digest",

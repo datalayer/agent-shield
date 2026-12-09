@@ -362,6 +362,7 @@ def telemetry_row(receipt: Mapping[str, Any], **labels: Any) -> dict[str, Any]:
         "seq": receipt.get("seq"),
         "session": receipt.get("session"),
         "decision": receipt.get("decision"),
+        "classification": receipt.get("classification"),
         "decided_by": base.get("decided_by"),
         "kind": action.get("kind"),
         "class": action.get("class"),

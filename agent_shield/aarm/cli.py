@@ -17,6 +17,7 @@ from __future__ import annotations
 import getpass
 import json
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -208,6 +209,89 @@ def status(as_json: bool = typer.Option(False, "--json")) -> None:
         _say("Chain          " + ("verified" if verification.ok else f"BROKEN: {verification.problems[0]}"))
     _say(f"Suspended      {found['pending_deferrals']} waiting for a resolver")
     _say("Conformance    run `agent-shield aarm selftest`")
+
+
+@aarm_app.command("components")
+def components(
+    as_json: bool = typer.Option(False, "--json", help="The seven components as JSON: tests and state."),
+    no_tests: bool = typer.Option(False, "--no-tests", help="Only the state of this machine: do not run the tests."),
+) -> None:
+    """Show AARM's seven components: what each does, its tests and its state."""
+    from . import components as components_module
+    from .export import export_state
+
+    key_path = default_key_path()
+    rows = ReceiptLog().rows()
+    keys = public_keys()
+    signer = LocalSigner() if key_path.is_file() else None
+    if signer is not None:
+        keys[signer.key_id] = signer.public_key()
+    verification = verify(rows, keys) if rows else None
+    state = components_module.state_of(
+        rows,
+        verified=verification.ok if verification else None,
+        problems=list(verification.problems) if verification else [],
+        key_id=signer.key_id if signer else None,
+        pending_deferrals=len(FileDeferrals().pending()),
+        exporters=export_state(),
+    )
+    result = components_module.report(None if no_tests else selftest_module.run(), state)
+    if as_json:
+        _say(json.dumps(result, indent=2))
+    else:
+        for row in result["components"]:
+            _say(f"{_MARK[row['status']]} {row['name']} ({', '.join(row['requirements'])})")
+            _say(f"    {row['does']}")
+            for test in row["tests"]:
+                _say(f"    {_MARK[test['status']]} {test['req']} {test['test']}")
+            for line in _state_lines(row["id"], row["state"]):
+                _say(f"    · {line}")
+        if not no_tests:
+            _say("")
+            _say(f"{result['passed']} of {len(result['components'])} components pass their tests.")
+    if any(row["status"] == "fail" for row in result["components"]):
+        raise typer.Exit(1)
+
+
+def _state_lines(component: str, state: dict[str, Any]) -> list[str]:  # noqa: C901
+    """A component's state in sentences."""
+    if component == "mediation":
+        lines = [
+            f"{state['actions']} actions mediated" + (f", the last at {state['last_at']}" if state["last_at"] else "")
+        ]
+        if state["refused_undecided"]:
+            lines.append(f"{state['refused_undecided']} refused because they could not be decided or recorded")
+        return lines
+    if component == "context":
+        lines = [f"{state['sessions']} sessions in the log"]
+        if state["last_session_entries"] is not None:
+            labels = ", ".join(state["last_session_labels"]) or "no label"
+            lines.append(f"the last session's chain holds {state['last_session_entries']} entries ({labels})")
+        return lines
+    if component == "policy":
+        said = ", ".join(f"{n} {d}" for d, n in sorted(state["decisions"].items())) or "no decision yet"
+        classed = ", ".join(f"{n} {c.replace('_', ' ')}" for c, n in state["classifications"].items() if n)
+        return [said, *([classed] if classed else [])]
+    if component == "approval":
+        return [
+            f"{state['asked']} asked: {state['approved']} approved, {state['refused']} refused, "
+            f"{state['timed_out']} left unanswered, {state['waiting']} waiting"
+        ]
+    if component == "deferral":
+        return [f"{state['suspended']} suspended: {state['resolved']} resolved, {state['waiting']} waiting"]
+    if component == "receipts":
+        chain = "no receipt yet" if state["verified"] is None else "verified" if state["verified"] else "BROKEN"
+        return [f"{state['receipts']} receipts, chain {chain}, key {state['key_id'] or 'made at the first decision'}"]
+    if component == "telemetry":
+        lines = []
+        for exporter in state["exporters"] or []:
+            if exporter["kind"] == "opentelemetry":
+                lines.append("OpenTelemetry: " + ("exporting" if exporter["active"] else "no provider in this process"))
+            else:
+                failed = f", {exporter['failed']} failed ({exporter['last_error']})" if exporter.get("failed") else ""
+                lines.append(f"{exporter['kind']} {exporter['destination']}: {exporter['delivered']} delivered{failed}")
+        return lines
+    return []
 
 
 __all__ = ["aarm_app"]

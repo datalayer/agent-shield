@@ -53,6 +53,7 @@ RECEIPT_FIELDS = (
     "seq",
     "session",
     "decision",
+    "classification",
     "decided_by",
     "kind",
     "class",

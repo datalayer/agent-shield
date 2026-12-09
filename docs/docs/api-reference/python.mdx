@@ -31,6 +31,16 @@ AARM in the Shield: Autonomous Action Runtime Management (https://aarm.dev).
 - `deferrals` — List the actions suspended on this machine, waiting for a resolver.
 - `resolve` — Resolve a suspended action, allow or deny.
 - `status` — Show the agent's key, the log of receipts and what waits.
+- `components` — Show AARM's seven components: what each does, its tests and its state.
+
+## `agent_shield.aarm.components`
+
+AARM's seven components, as the Shield has them: what each does, what proves it, how it is doing.
+
+- `Component` — One of AARM's seven components.
+- `state_of` — Each component's state, read from a log of receipts and what its host knows beside it.
+- `report` — The seven components: what each is, whether its tests pass, and its state.
+- `untested` — The conformance tests no component claims: empty, or the table above is behind the tests.
 
 ## `agent_shield.aarm.context`
 
@@ -42,6 +52,7 @@ What a session accumulates: its actions, the labels of what it touched, its inte
 - `result_labels` — The labels an action's result gives: ``sensitive`` when it holds a credential.
 - `action_digest` — What binds a decision to its action: the digest of everything that would execute.
 - `Entry` — One action of the session, as the context keeps it.
+- `output_digest` — The digest of what an action gave back, whatever its type: the proof of which output it was.
 - `SessionContext` — The session's accumulated context: what the policy engine is given at every action.
 - `words`
 - `lexical_distance` — One minus the share of the action's words the intent also says; needs no model.
@@ -61,10 +72,22 @@ Deferrals: an action suspended until somebody with the standing to decide resolv
 - `FileDeferrals` — Deferrals as JSON files in a directory: the agent writes one, the CLI resolves it.
 - `wait_for` — The deferral once it is resolved; resolved *deny* by the Shield when its time runs out.
 
+## `agent_shield.aarm.export`
+
+The telemetry exporter: every receipt as a structured event, where a SIEM or a SOAR reads it (AARM R8).
+
+- `event_of` — A telemetry row as the event a SIEM ingests: the row, its schema named.
+- `Counts` — What an exporter delivered and what it could not.
+- `FileExporter` — One JSON event per line, appended under a lock: what a SIEM's agent tails.
+- `HttpExporter` — One JSON event per POST to a collector, off the action's path: a worker sends, the action never waits.
+- `configured_exporters` — The exporters the environment names, made once per configuration so every mediator shares their counts.
+- `export_state` — Where receipts are exported and how it goes: OpenTelemetry, then each configured destination.
+
 ## `agent_shield.aarm.mediator`
 
 The mediator: one action in, one of AARM's five decisions out, with its receipt.
 
+- `classification_of` — The class of an action from what the static policy said and what was decided over the context.
 - `ExecutionRefused` — What is about to execute is not what was decided.
 - `AgentIdentity` — The agent a receipt is bound to: its id, its role, and the privileges it holds.
 - `Outcome` — What the mediator decided for one action.

@@ -21,9 +21,15 @@ R5  Tamper-evident receipts      :mod:`.receipts`: chained, signed, verified
                                  offline
 R6  Identity binding             each receipt signed by the agent's Ed25519 key
 R7  Semantic distance tracking   the drift from the stated intent
-R8  Telemetry export             every receipt as an OpenTelemetry event
+R8  Telemetry export             every receipt as an event: OpenTelemetry, a
+                                 file, an HTTP collector (:mod:`.export`)
 R9  Least privilege              a grant bound to the decided action's class
 ==  ===========================  ==============================================
+
+AARM's seven components — the mediation layer, the context accumulator, the
+policy engine, the approval and deferral services, the receipt generator and
+the telemetry exporter — are listed with their tests and their state by
+:mod:`.components` (``agent-shield aarm components``).
 
 ``agent-shield aarm selftest`` runs AARM's conformance tests against this
 code, and ``agent-shield aarm verify`` verifies a log of receipts offline.
@@ -42,20 +48,28 @@ from .context import (
     action_text,
     labels_of,
     lexical_distance,
+    output_digest,
     result_labels,
     tool_of,
 )
 from .deferral import DeferralError, Deferrals, FileDeferrals, MemoryDeferrals, default_deferrals_path, wait_for
 from .mediator import (
     ALLOW,
+    CLASSIFICATIONS,
+    CONTEXT_ALLOW,
+    CONTEXT_DEFER,
+    CONTEXT_DENY,
     DEFER,
     DENY,
+    FORBIDDEN,
     MODIFY,
+    PERMITTED,
     STEP_UP,
     AgentIdentity,
     ExecutionRefused,
     Mediator,
     Outcome,
+    classification_of,
     modified,
     policies_context,
     policy_digest,
@@ -84,10 +98,16 @@ __all__ = [
     "AARM_DECISIONS",
     "ALLOW",
     "BUILT_IN_LABELS",
+    "CLASSIFICATIONS",
+    "CONTEXT_ALLOW",
+    "CONTEXT_DEFER",
+    "CONTEXT_DENY",
     "DEFER",
     "DENY",
+    "FORBIDDEN",
     "GENESIS",
     "MODIFY",
+    "PERMITTED",
     "SENSITIVE_NAMES",
     "STEP_UP",
     "Aarm",
@@ -115,6 +135,7 @@ __all__ = [
     "action_digest",
     "action_text",
     "canonical",
+    "classification_of",
     "default_deferrals_path",
     "default_key_path",
     "default_receipts_path",
@@ -123,6 +144,7 @@ __all__ = [
     "labels_of",
     "lexical_distance",
     "modified",
+    "output_digest",
     "policies_context",
     "policy_digest",
     "public_keys",
