@@ -707,6 +707,23 @@ The policy document: one schema, three scopes, first decision wins.
 - `Decision` — What the engine answered, and from where.
 - `Settings` — Bounds that keep the schema's text readable in a sentence.
 
+## `agent_shield.policy.purchasing`
+
+What an organization lets its members' agents buy.
+
+- `PurchasingRefused` — A ``purchasing`` rule that cannot be stored, said in a sentence.
+- `purchasing_rule` — The rule as it is stored, its defaults filled in, or :class:`PurchasingRefused` naming what is wrong.
+- `supplier_refusal` — Why this rule does not let an agent buy from ``domain``, in one sentence; ``""`` when it may.
+- `period_bounds` — The UTC calendar period ``now`` falls in: its first instant, and the first of the next.
+- `subject_of` — Whose spending this purchase is summed with: the person's, or the organization's.
+- `ledger_totals` — What was bought, and what waiting purchases hold, in minor units.
+- `ledger_reserved` — Hold ``amount`` for the purchase ``key``: whether it fits, and the entries after.
+- `ledger_settled` — The entries once the purchase ``key`` was made (counted as bought) or not (its hold released).
+- `PurchasingPolicy` — One organization's ``purchasing`` rule, as a purchase is held to it.
+- `PurchaseDecision` — What one purchase comes to, and whose rule said so.
+- `purchase_refusal` — The refusal that needs no budget counted: a supplier not listed, a currency not the budget's.
+- `decide_purchase` — Decide one purchase against the rules of the buyer's organizations.
+
 ## `agent_shield.policy.temporal`
 
 The temporal evaluator: a Dogwood policy set decided over the session's history.
@@ -717,6 +734,18 @@ The temporal evaluator: a Dogwood policy set decided over the session's history.
 - `TemporalAnswer` — What a set decided for one call, and why, in a sentence.
 - `current_request` — The call being decided, observed as a ``request`` at the decision timepoint.
 - `evaluate` — Decide one call: the temporal slots from the history and the current request, then Cedar.
+
+## `agent_shield.policy.tools`
+
+Per tool, per person: *allow*, *ask* or *deny*, said at layers.
+
+- `ToolVerdict` — One tool's decision, and the layer, subject and rule it came from.
+- `tool_layers` — The layers a call's tool rules come from, in the order they narrow.
+- `layer_says` — What one layer decides of one tool, or ``None`` when it says nothing.
+- `tool_verdict` — The strictest decision of the layers, each ``(layer, subject, rules)``, credited to the first that gave it.
+- `is_destructive` — A tool the ``destructiveHint`` sentinel asks about: its own MCP hint, or a list the gateway keeps.
+- `edited_rules` — A layer's rules with one tool's word changed to ``decision`` (or cleared by ``inherit``), and nothing else.
+- `layer_tools` — One layer's per-tool words, as its document holds them, by tool (the sentinel left out).
 
 ## `agent_shield.reactor_extension`
 
