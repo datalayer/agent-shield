@@ -1,0 +1,109 @@
+---
+sidebar_position: 5
+title: Components for your pages
+---
+
+# Components for your pages
+
+The npm package `@datalayer/agent-shield` lets a web page show and change the same rules the Python package enforces. It has two entry points:
+
+| Entry | What it gives | Needs |
+|---|---|---|
+| `@datalayer/agent-shield` | The models: the tool rules per layer, the `purchasing` rule, a form for it, money and periods, and the words a page shows. | Nothing: no React, no network. |
+| `@datalayer/agent-shield/react` | React components that draw those models. | `react`, `@primer/react`, `@primer/octicons-react`, `@datalayer/primer-addons` (peer dependencies). |
+
+```bash
+npm install @datalayer/agent-shield
+# for the components, if your page does not have them yet:
+npm install react @primer/react @primer/octicons-react @datalayer/primer-addons
+```
+
+:::note[Built]
+**Built:** the tool and purchasing models with the Python package's refusals and decisions, a purchasing form, a purchasing summary, this period's spending, the orders, and a per-tool decision editor. **Not built:** reading or saving anything: your page does that.
+:::
+
+The components fetch nothing, store nothing and open no other page. Your page reads the rules, passes them in, and saves what the components hand back. They are drawn with Primer and follow your page's theme, light or dark.
+
+## Purchasing
+
+The model mirrors `agent_shield.policy.purchasing`. `purchasingRule(value)` checks a rule as it would be stored and throws `PurchasingRefused` with the same sentence as Python; `decidePurchase`, `supplierRefusal`, `periodBounds` and the ledger functions give the same answers.
+
+A form is easier to edit than the rule itself, so the model turns one into the other:
+
+- `formOf(rule)` gives the form (a new one when `rule` is `null`);
+- `formProblems(form)` lists what keeps it from being saved, a sentence each;
+- `ruleOf(form)` gives the rule to save;
+- `withPurchasingRule(rules, rule)` puts it back in a layer's rules, every other rule kept (`null` removes it).
+
+```tsx
+import { useState } from 'react';
+import { formOf, formProblems, ruleOf, type PurchasingRule } from '@datalayer/agent-shield';
+import { PurchasingPolicyForm } from '@datalayer/agent-shield/react';
+
+export function PurchasingSettings({ rule, save }: { rule: PurchasingRule | null; save: (next: PurchasingRule) => Promise<void> }) {
+  const [form, setForm] = useState(() => formOf(rule));
+  const problems = formProblems(form);
+  return (
+    <>
+      <PurchasingPolicyForm value={form} onChange={setForm} errors={problems} />
+      <button disabled={problems.length > 0} onClick={() => save(ruleOf(form))}>Save</button>
+    </>
+  );
+}
+```
+
+### `PurchasingPolicyForm`
+
+| Prop | What it does |
+|---|---|
+| `value` | The form, from `formOf`. |
+| `onChange(next)` | Called with the whole form after each change. |
+| `errors` | Sentences shown under the form, such as `formProblems(value)`. |
+| `readOnly` | Shows the rule in sentences instead of the controls, for someone who may not change it. |
+| `disabled` | Shows the controls but takes no change, while saving. |
+| `currencies` | The currencies offered (EUR, USD, GBP, CHF by default). |
+
+### `PurchasingRuleSummary`, `PurchasingThisPeriod`, `PurchasingOrders`
+
+- `PurchasingRuleSummary` (`rule`): the rule in plain sentences, or that there is none.
+- `PurchasingThisPeriod` (`reading`, `rule`): each person's spending this period (or the organization's), with a bar against the budget that turns to *Near the budget* at 80% and *Over the budget* past it.
+- `PurchasingOrders` (`reading`): who ordered what, from where, how much, the answer, and who decided.
+
+`reading` is a `PurchasingReading`: the period (`start`, `end`), what was spent per person, and the purchases.
+
+## Tools, per person
+
+The model mirrors `agent_shield.policy.tools`. Each layer (organization, team, person) is a small document of `toolDenylist`, `toolAllowlist` and `approvalPolicy`. `toolVerdict` gives the strictest word of the layers and who said it; `editedRules(rules, tool, choice)` changes one tool's word in one layer and nothing else; `toolEntries(tools, layers, level)` prepares what the editor shows.
+
+```tsx
+import { editedRules, toolEntries, type ToolLayer } from '@datalayer/agent-shield';
+import { ToolDecisionEditor } from '@datalayer/agent-shield/react';
+
+const layers: ToolLayer[] = [
+  { layer: 'organization', subject: 'acme', rules: { toolDenylist: ['post_journal_entry'] } },
+  { layer: 'team', subject: 'collaborators', rules: { approvalPolicy: { draft_journal_entry: 'ask' } } },
+  { layer: 'personal', subject: 'leo', rules: {} }
+];
+
+<ToolDecisionEditor
+  level="team"
+  tools={toolEntries([{ name: 'get_invoice' }, { name: 'draft_journal_entry' }, { name: 'post_journal_entry' }], layers, 'team')}
+  onDecide={(tool, choice) => saveTeamRules(editedRules(layers[1].rules ?? {}, tool, choice))}
+/>;
+```
+
+Each row shows the tool, an on/off switch, and *Allow* or *Ask* when on. Under the name it says what applies and who decided it (*Ask, decided by your team*). A word a stricter layer said shows a lock and cannot be changed here. *Clear* removes this layer's own word, and the layers above decide again.
+
+| Prop | What it does |
+|---|---|
+| `level` | The layer the editor changes: `organization`, `team` or `personal`. |
+| `tools` | The rows, from `toolEntries`. |
+| `onDecide(tool, choice)` | Called with `allow`, `ask`, `deny` (Off) or `inherit` (Clear). |
+| `readOnly` | Shows what applies, nothing to press. |
+| `busyTool` | The tool whose change is being saved. |
+
+`ToolDecisionRow` draws one row. It also takes `badges` (shown under the name) and `actions` (more controls before the switches), so a page can add what it knows of a tool.
+
+## Smaller parts
+
+`ChoiceSwitch` (a switch of a few positions), `LockedBy` (who decided at a stricter layer), `Chip` and `SectionTitle` are exported too, so a page's own controls look the same.

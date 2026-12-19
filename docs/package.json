@@ -1,6 +1,6 @@
 {
   "name": "@datalayer/agent-shield-docs",
-  "version": "0.2.33",
+  "version": "0.2.34",
   "private": true,
   "scripts": {
     "docusaurus": "docusaurus",

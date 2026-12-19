@@ -1,7 +1,7 @@
 {
   "name": "@datalayer/agent-shield",
-  "version": "0.2.33",
-  "description": "Agent Shield: the policy document's types and the decisions' sentences, for the web and the phone.",
+  "version": "0.2.34",
+  "description": "Agent Shield: the policy document's types, the decisions' sentences, the tool and purchasing rules, and React components that show and define them.",
   "type": "module",
   "license": "BSD-3-Clause",
   "homepage": "https://github.com/datalayer/agent-shield",
@@ -27,7 +27,18 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./react": {
+      "types": "./lib/react/index.d.ts",
+      "default": "./lib/react/index.js"
+    },
     "./schema/policy.schema.json": "./schema/policy.schema.json"
+  },
+  "typesVersions": {
+    "*": {
+      "react": [
+        "lib/react/index.d.ts"
+      ]
+    }
   },
   "files": [
     "lib",
@@ -41,13 +52,42 @@
     "clean": "rimraf lib tsconfig.tsbuildinfo",
     "test": "node --test \"lib/__tests__/**/*.test.js\"",
     "pretest": "npm run build",
-    "generate": "node scripts/generate.mjs"
+    "generate": "node scripts/generate.mjs",
+    "test:react": "vitest run src/react"
+  },
+  "peerDependencies": {
+    "@datalayer/primer-addons": "^1.0.57",
+    "@primer/octicons-react": "^19.42.0",
+    "@primer/react": "^37.31.0",
+    "react": "^18.3.1 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@datalayer/primer-addons": {
+      "optional": true
+    },
+    "@primer/octicons-react": {
+      "optional": true
+    },
+    "@primer/react": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@datalayer/primer-addons": "^1.0.57",
+    "@primer/octicons-react": "^19.42.0",
+    "@primer/react": "^37.31.0",
     "@types/node": "^22",
+    "@types/react": "19.2.18",
+    "jsdom": "^26.1.0",
     "json-schema-to-typescript": "^16.0.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
     "rimraf": "^5.0.0",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.7"
   },
   "publishConfig": {
     "access": "public"
