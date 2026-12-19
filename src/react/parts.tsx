@@ -11,15 +11,15 @@
  */
 
 import type { JSX, ReactNode } from 'react';
-import { Heading, Text } from '@primer/react';
+import { Text } from '@primer/react';
 import { LockIcon } from '@primer/octicons-react';
 import { Box } from '@datalayer/primer-addons';
 
 export function SectionTitle({ children }: { children: ReactNode }): JSX.Element {
   return (
-    <Heading as="h4" sx={{ fontSize: 2, m: 0 }}>
+    <Box as="h4" sx={{ fontSize: 2, fontWeight: 'bold', m: 0 }}>
       {children}
-    </Heading>
+    </Box>
   );
 }
 
