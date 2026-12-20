@@ -13,17 +13,19 @@ evaluator:
 - ``check`` and ``lower`` read a set as the Shield does (AgentCore's quotas
   held) and give its lowering to standard Cedar;
 - ``replay`` decides a Dogwood trace and prints Dogwood's own verdict lines,
-  or the JSON its CLI writes;
+  or the JSON its CLI writes; ``--engine reference`` has Dogwood decide it;
 - ``trace`` writes the Shield's audit of a session as a Dogwood trace;
-- ``compare`` runs the reference CLI and the Shield on the same inputs;
+- ``compare`` runs Dogwood's reference and the Shield on the same inputs;
 - ``use`` puts a set into the local policy document; ``assign`` into the
   Shield document of an organization, a team or an agent on Datalayer.
+
+Dogwood's reference is the binding ``agent_shield_dogwood`` when it is
+installed, else the ``dogwood`` CLI (``agent_shield.policy.dogwood_reference``).
 """
 
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -37,7 +39,6 @@ from agent_shield.config import POLICY_FILE, find_policy_file, home
 from agent_shield.policies_cli import IamUrl, Me, Org, Team, Yes, _keep, _layers, _read, _target, refuse, say
 from agent_shield.policy import PolicyRefused, dump_policy, load_policies, parse_policy
 from agent_shield.policy.dogwood import (
-    DogwoodRefused,
     DogwoodSet,
     _SetReader,
     cedar_problem,
@@ -46,16 +47,16 @@ from agent_shield.policy.dogwood import (
     parse_set,
     quota_problems,
 )
+from agent_shield.policy.dogwood_reference import Reference, ReferenceMissing, event_schema_for
 from agent_shield.policy.dogwood_trace import (
-    AGENTCORE_EVENT_SCHEMA,
     TraceEvent,
     TraceRefused,
-    needs_agentcore_schema,
+    Verdict,
     parse_trace,
     replay,
-    run_reference,
     trace_of_audit,
     trace_schema,
+    unkept_fields,
 )
 from agent_shield.policy.files import dump_yaml
 from agent_shield.saas.layers import SHIELD_SCOPE
@@ -75,6 +76,17 @@ Mode = typer.Option("enforce", "--mode", help="enforce (what the set denies is r
 Format = typer.Option("human", "--format", help="human, or json.")
 SetFile = typer.Argument(..., help="The Dogwood policy set (.dw); - reads it from stdin.")
 TraceFile = typer.Option(..., "--trace", help="The trace: one Dogwood event per line.")
+DogwoodBin = typer.Option(
+    None,
+    "--dogwood-bin",
+    help="Dogwood's CLI, used instead of the binding; default: the binding, else dogwood on PATH.",
+)
+PolicySchema = typer.Option(
+    None, "--policy-schema", help="The Cedar schema Dogwood reads; default: one written from the set and the trace."
+)
+EventSchema = typer.Option(
+    None, "--event-schema", help="The event schema Dogwood reads; default: AgentCore's names when they are used."
+)
 
 
 def _text(path: str) -> str:
@@ -98,11 +110,21 @@ def _format(said: str) -> str:
     return said
 
 
+def _why(refused: ValueError) -> str:
+    """Why a set is not read: a ``DogwoodRefused`` says it; the parser's string decoder does not."""
+    if isinstance(refused, json.JSONDecodeError):
+        return (
+            "a string holds an escape the Shield does not read (\\', \\x41, \\u{…}, which Cedar takes): "
+            f"write the character itself ({refused.doc})"
+        )
+    return str(refused)
+
+
 def _parsed(text: str, path: str) -> DogwoodSet:
     try:
         return parse_set(text)
-    except DogwoodRefused as refused:
-        refuse(f"{path}: {refused}")
+    except ValueError as refused:
+        refuse(f"{path}: {_why(refused)}")
     raise AssertionError  # pragma: no cover
 
 
@@ -116,13 +138,41 @@ def _trace(path: Path) -> list[TraceEvent]:
     raise AssertionError  # pragma: no cover
 
 
+def _reference(binary: str | None) -> Reference:
+    try:
+        return Reference(binary)
+    except ReferenceMissing as missing:
+        refuse(str(missing))
+    raise AssertionError  # pragma: no cover
+
+
+def _schema(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    if not path.is_file():
+        refuse(f"no schema {path}")
+    return path.read_text(encoding="utf-8")
+
+
 # -- reading a set ---------------------------------------------------------------------------
 
 
 @dogwood_app.command("check")
-def dogwood_check(path: str = SetFile, as_format: str = Format) -> None:
+def dogwood_check(
+    path: str = SetFile,
+    as_format: str = Format,
+    reference: bool = typer.Option(False, "--reference", help="Have Dogwood's reference interpreter read it too."),
+    dogwood_bin: Optional[str] = DogwoodBin,
+    policy_schema: Optional[Path] = typer.Option(
+        None, "--policy-schema", help="With --reference: the Cedar schema to check the types against."
+    ),
+    event_schema: Optional[Path] = EventSchema,
+) -> None:
     """Read a set as the Shield does: its grammar, AgentCore's quotas, and its Cedar."""
     text = _text(path)
+    asked = _reference(dogwood_bin) if reference else None
+    if asked is None and (dogwood_bin or policy_schema or event_schema):
+        refuse("--dogwood-bin, --policy-schema and --event-schema go with --reference")
     problems: list[str] = []
     warnings: list[str] = []
     policies: list[Any] = []
@@ -132,10 +182,14 @@ def dogwood_check(path: str = SetFile, as_format: str = Format) -> None:
         try:
             # The set's policies read without the quotas, so each broken quota is its own problem.
             policies = _SetReader(text).policies()
-        except DogwoodRefused as refused:
-            problems.append(str(refused))
+        except ValueError as refused:
+            problems.append(_why(refused))
     if policies:
         problems += quota_problems(policies)
+        warnings += [
+            f"the set reads {field} of an event, which the Shield's events do not carry: the predicate never matches"
+            for field in unkept_fields(DogwoodSet(text=text, policies=tuple(policies)))
+        ]
         said = cedar_problem(lower(policies))
         if said == "unavailable":
             warnings.append(
@@ -143,8 +197,15 @@ def dogwood_check(path: str = SetFile, as_format: str = Format) -> None:
             )
         elif said is not None:
             problems.append(f"Cedar refuses the lowered set: {said}")
+    if asked is not None:
+        try:
+            findings = asked.check(text, _schema(policy_schema), _schema(event_schema) or event_schema_for(text))
+        except TraceRefused as refused:
+            refuse(str(refused))
+        for finding in findings:
+            (problems if finding.severity == "error" else warnings).append(f"Dogwood: {finding.sentence()}")
     temporal = [policy for policy in policies if policy.temporal]
-    report = {
+    report: dict[str, Any] = {
         "file": path,
         "ok": not problems,
         "problems": problems,
@@ -155,6 +216,8 @@ def dogwood_check(path: str = SetFile, as_format: str = Format) -> None:
         "operators": sum(count_operators(cond) for p in policies for c in p.clauses for cond in c.conditions()),
         "ids": [policy.name for policy in policies],
     }
+    if asked is not None:
+        report["reference"] = asked.name
     if _format(as_format) == "json":
         typer.echo(json.dumps(report, indent=2))
     else:
@@ -168,6 +231,8 @@ def dogwood_check(path: str = SetFile, as_format: str = Format) -> None:
                 f"{report['temporal_policies']} temporal, {report['temporal_clauses']} temporal clauses, "
                 f"{report['operators']} temporal operators"
             )
+            if asked is not None:
+                typer.echo(f"  read by {asked.name} too" + ("" if policy_schema else ", its syntax alone: no schema"))
             for policy in temporal:
                 typer.echo(
                     f"  {policy.name}: {policy.operators} temporal operator{'' if policy.operators == 1 else 's'}, "
@@ -183,8 +248,8 @@ def dogwood_lower(path: str = SetFile) -> None:
     text = _text(path)
     try:
         policies = _SetReader(text).policies() if text.strip() else []
-    except DogwoodRefused as refused:
-        refuse(f"{path}: {refused}")
+    except ValueError as refused:
+        refuse(f"{path}: {_why(refused)}")
     if not policies:
         refuse(f"{path}: the policy set is empty")
     typer.echo(lower(policies))
@@ -194,13 +259,29 @@ def dogwood_lower(path: str = SetFile) -> None:
 
 
 @dogwood_app.command("replay")
-def dogwood_replay(path: str = SetFile, trace: Path = TraceFile, as_format: str = Format) -> None:
+def dogwood_replay(
+    path: str = SetFile,
+    trace: Path = TraceFile,
+    as_format: str = Format,
+    engine: str = typer.Option("shield", "--engine", help="shield (what decides a session), or reference (Dogwood)."),
+    dogwood_bin: Optional[str] = DogwoodBin,
+    policy_schema: Optional[Path] = PolicySchema,
+    event_schema: Optional[Path] = EventSchema,
+) -> None:
     """Decide each request of a Dogwood trace with the Shield, as dogwood replay prints it."""
     chosen = _format(as_format)
-    parsed = _parsed(_text(path), path)
-    events = _trace(trace)
+    if engine not in ("shield", "reference"):
+        refuse(f"--engine is shield or reference, not {engine!r}")
+    if engine == "shield" and (dogwood_bin or policy_schema or event_schema):
+        refuse("--dogwood-bin, --policy-schema and --event-schema go with --engine reference")
+    text = _text(path)
     try:
-        verdicts = replay(parsed, events)
+        if engine == "reference":
+            asked, events_text = _reference(dogwood_bin), _trace_text(trace)
+            schemas = _schemas(text, trace, policy_schema, event_schema)
+            verdicts = asked.replay(text, events_text, *schemas)
+        else:
+            verdicts = replay(_parsed(text, path), _trace(trace))
     except TraceRefused as refused:
         refuse(f"{trace}: {refused}")
     if chosen == "json":
@@ -241,70 +322,74 @@ def dogwood_trace(
 def dogwood_compare(
     path: str = SetFile,
     trace: Path = TraceFile,
-    dogwood_bin: str = typer.Option("dogwood", "--dogwood-bin", help="Dogwood's CLI; default: dogwood on PATH."),
-    policy_schema: Optional[Path] = typer.Option(
-        None, "--policy-schema", help="The Cedar schema; default: one written from the set and the trace."
-    ),
-    event_schema: Optional[Path] = typer.Option(
-        None, "--event-schema", help="The event schema; default: AgentCore's names when the trace logs them."
-    ),
+    dogwood_bin: Optional[str] = DogwoodBin,
+    policy_schema: Optional[Path] = PolicySchema,
+    event_schema: Optional[Path] = EventSchema,
     keep: Optional[Path] = typer.Option(None, "--keep", help="A folder to keep the inputs Dogwood was given in."),
 ) -> None:
-    """Replay a trace with Dogwood's CLI and with the Shield, and say where they differ."""
-    binary = shutil.which(dogwood_bin)
-    if binary is None:
-        refuse(
-            f"Dogwood's CLI {dogwood_bin!r} is not found: build it in a Dogwood checkout with "
-            "`cargo build -p dogwood-cli`, then pass --dogwood-bin"
-        )
+    """Replay a trace with Dogwood's reference and with the Shield, and say where they differ."""
+    asked = _reference(dogwood_bin)
     text = _text(path)
     parsed = _parsed(text, path)
     events = _trace(trace)
     try:
-        shield = {verdict.timestamp: verdict.allowed for verdict in replay(parsed, events)}
-        schema_text = policy_schema.read_text(encoding="utf-8") if policy_schema else trace_schema(text, events)
-    except (TraceRefused, OSError) as refused:
+        shield = {verdict.timestamp: verdict for verdict in replay(parsed, events)}
+        schema_text, events_text = _schemas(text, trace, policy_schema, event_schema)
+    except TraceRefused as refused:
         refuse(f"{trace}: {refused}")
-    events_text = (
-        event_schema.read_text(encoding="utf-8")
-        if event_schema
-        else AGENTCORE_EVENT_SCHEMA
-        if needs_agentcore_schema(events)
-        else None
-    )
+    trace_text = _trace_text(trace)
     where = keep or Path(tempfile.mkdtemp(prefix="dogwood-compare-"))
     where.mkdir(parents=True, exist_ok=True)
     (where / "policy.dw").write_text(text, encoding="utf-8")
     (where / "schema.cedarschema").write_text(schema_text, encoding="utf-8")
-    (where / "trace.log").write_text(trace.read_text(encoding="utf-8"), encoding="utf-8")
+    (where / "trace.log").write_text(trace_text, encoding="utf-8")
     if events_text is not None:
         (where / "events.dwschema").write_text(events_text, encoding="utf-8")
     try:
-        reference = run_reference(
-            binary,
-            where / "policy.dw",
-            where / "schema.cedarschema",
-            where / "trace.log",
-            where / "events.dwschema" if events_text is not None else None,
-        )
+        reference = {v.timestamp: v for v in asked.replay(text, trace_text, schema_text, events_text)}
     except TraceRefused as refused:
         say(f"agent-shield: {refused}; the Shield reads it (inputs in {where})")
         raise typer.Exit(1) from None
     differ = 0
     for ts in sorted({*shield, *reference}):
         ours, theirs = shield.get(ts), reference.get(ts)
-        if ours == theirs:
+        if _word(ours) != _word(theirs):
+            typer.echo(f"@{ts}: Dogwood says {_word(theirs)}, the Shield says {_word(ours)}")
+        elif ours is not None and theirs is not None and ours.rules != theirs.rules:
+            typer.echo(
+                f"@{ts}: both say {_word(ours)}, Dogwood by {_by(theirs.rules)}, the Shield by {_by(ours.rules)}"
+            )
+        else:
             continue
         differ += 1
-        typer.echo(f"@{ts}: Dogwood says {_word(theirs)}, the Shield says {_word(ours)}")
     if differ:
-        say(f"{differ} of {len(shield)} requests differ (inputs in {where})")
+        say(f"{differ} of {len(shield)} requests differ from {asked.name} (inputs in {where})")
         raise typer.Exit(1)
-    say(f"Dogwood and the Shield agree on the {len(shield)} requests (inputs in {where})")
+    say(f"{asked.name} and the Shield agree on the {len(shield)} requests (inputs in {where})")
 
 
-def _word(allowed: bool | None) -> str:
-    return "nothing" if allowed is None else "ALLOW" if allowed else "DENY"
+def _trace_text(trace: Path) -> str:
+    if not trace.is_file():
+        refuse(f"no trace {trace}")
+    return trace.read_text(encoding="utf-8")
+
+
+def _schemas(
+    policies: str, trace: Path, policy_schema: Path | None, event_schema: Path | None
+) -> tuple[str, str | None]:
+    """The Cedar schema and the event schema Dogwood is given: the files named, else written from the inputs."""
+    schema = _schema(policy_schema)
+    if schema is None:
+        schema = trace_schema(policies, _trace(trace))
+    return schema, _schema(event_schema) or event_schema_for(_trace_text(trace))
+
+
+def _word(verdict: Verdict | None) -> str:
+    return "nothing" if verdict is None else "ALLOW" if verdict.allowed else "DENY"
+
+
+def _by(rules: tuple[int, ...]) -> str:
+    return f"rule{'' if len(rules) == 1 else 's'} {', '.join(map(str, rules))}" if rules else "no rule"
 
 
 # -- using a set -----------------------------------------------------------------------------

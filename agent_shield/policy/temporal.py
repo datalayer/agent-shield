@@ -33,12 +33,13 @@ action is let through to the rules — AgentCore's ``LOG_ONLY``.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from .cedar import CedarCall, cedar_decide
+from .cedar import CedarCall, Dec, Ext, Uid, cedar_decide
 from .dogwood import (
     MAX_WINDOW_SECONDS,
     SLOT_RECORD,
@@ -93,9 +94,9 @@ class Event:
     def get(self, path: str) -> Any:
         """A field of the event as a predicate names it; ``MISSING`` when it carries none."""
         if path in ("eventPrincipal", "callerPrincipal"):
-            return self.principal
+            return Uid(self.principal)
         if path in ("eventResource", "callerResource"):
-            return self.resource
+            return Uid(self.resource)
         if path == "requestId":
             return self.key
         head, _, rest = path.partition(".")
@@ -122,7 +123,7 @@ def _walk(value: Any, path: Sequence[str]) -> Any:
         if not isinstance(value, Mapping) or part not in value:
             return MISSING
         value = value[part]
-    return value
+    return MISSING if value is None else value  # a null is a field that is not there
 
 
 class EventLog:
@@ -210,10 +211,50 @@ class EventLog:
 # -- evaluating one temporal condition -------------------------------------------------------
 
 
+_DECIMAL = re.compile(r"(-?)(\d+)\.(\d{1,4})", re.ASCII)
+
+
+def _ten_thousandths(text: str) -> int | None:
+    """A decimal as Cedar holds it, in ten-thousandths; ``None`` for a text Cedar refuses."""
+    found = _DECIMAL.fullmatch(text)
+    if not found:
+        return None
+    units = int(found[2]) * 10_000 + int(found[3].ljust(4, "0"))
+    units = -units if found[1] else units
+    return units if _I64[0] <= units <= _I64[1] else None
+
+
+def _canonical(value: Any) -> Any:
+    """A value in a form that is the same for any two values Dogwood finds equal, and for no others.
+
+    Values of different types are never equal. A decimal is its number, an array a set (its order and its
+    repetitions aside), and a record's null member is absent.
+    """
+    if isinstance(value, bool):
+        return ["bool", value]
+    if isinstance(value, int):
+        return ["long", value]
+    if isinstance(value, float):
+        # A tool's JSON number: a whole one is a long, as Cedar is given it; another can only be a decimal.
+        return ["long", int(value)] if value.is_integer() else _canonical(Dec(repr(value)))
+    if isinstance(value, Dec):
+        units = _ten_thousandths(value)
+        return ["decimal", str(value) if units is None else units]
+    if isinstance(value, Uid):
+        return ["entity", str(value)]
+    if isinstance(value, Ext):
+        return ["extension", value.function, value.arg]
+    if isinstance(value, Mapping):
+        return ["record", [[str(k), _canonical(v)] for k, v in sorted(value.items()) if v is not None]]
+    if isinstance(value, (list, tuple)):
+        return ["set", sorted({_key(item) for item in value if item is not None})]
+    return ["string", str(value)]
+
+
 def _same(left: Any, right: Any) -> bool:
-    if isinstance(left, bool) or isinstance(right, bool):
-        return isinstance(left, bool) and isinstance(right, bool) and left == right
-    return left == right
+    if type(left) is type(right) and isinstance(left, (str, bool, int)) and not isinstance(left, Dec):
+        return bool(left == right)
+    return bool(_canonical(left) == _canonical(right))
 
 
 def _int(value: Any) -> int | None:
@@ -225,7 +266,7 @@ def _clamp(value: int) -> int:
 
 
 def _key(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, default=str)
+    return json.dumps(_canonical(value))
 
 
 class Evaluator:
@@ -328,13 +369,13 @@ class Evaluator:
     def value(self, term: Any, i: int, env: dict[str, Any]) -> Any:
         """A term's value at timepoint ``i``; ``MISSING`` when it does not resolve."""
         if isinstance(term, Lit):
-            return term.value
+            return Dec(term.value) if term.decimal else term.value
         if isinstance(term, Var):
             return env.get(term.name, MISSING)
         if isinstance(term, Wild):
             return MISSING
         if isinstance(term, Entity):
-            return term.uid
+            return Uid(term.uid)
         if isinstance(term, (CtxRef, ScopeRef)):
             return self._reference(term)
         if isinstance(term, Arr):
@@ -353,8 +394,8 @@ class Evaluator:
         if isinstance(term, CtxRef):
             return _walk(self.call.context, term.path)
         if term.name == "principal":
-            return _walk(self.call.principal_attrs, term.attrs) if term.attrs else self.call.principal
-        return MISSING if term.attrs else self.call.resource
+            return _walk(self.call.principal_attrs, term.attrs) if term.attrs else Uid(self.call.principal)
+        return MISSING if term.attrs else Uid(self.call.resource)
 
     def _aggregate(self, agg: Agg, i: int, env: dict[str, Any]) -> int:
         names = [name for name, _ in agg.domain]
@@ -363,7 +404,7 @@ class Evaluator:
         for row in self.rows(agg.where, i, inner):
             if all(name in row for name in names):
                 values = tuple(row[name] for name in names)
-                tuples.setdefault(_key(values), values)
+                tuples.setdefault(json.dumps([_canonical(value) for value in values]), values)
         if agg.kind == "count":
             return len(tuples)
         column = names.index(agg.value or "")

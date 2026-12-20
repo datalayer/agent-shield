@@ -1,0 +1,15 @@
+datalayer-agent-shield-dogwood
+Copyright (c) 2025-2026 Datalayer, Inc.
+
+The binding is under the BSD 3-Clause License (LICENSE).
+
+The compiled module contains Dogwood v1.2.1 (https://github.com/dogwood-policy/dogwood,
+crates dogwood-ops, dogwood-language, dogwood-syntax and dogwood-formatter), unmodified,
+under the Apache License, Version 2.0 (LICENSE-APACHE). Dogwood's own notice:
+
+    Dogwood
+    Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+It also contains Cedar 4.14.0 (https://github.com/cedar-policy/cedar, crates cedar-policy
+and cedar-policy-core), Copyright Cedar Contributors, unmodified, under the Apache License,
+Version 2.0, and the other Rust crates Cargo.lock names, each under its own license.

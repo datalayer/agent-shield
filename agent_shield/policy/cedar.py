@@ -61,8 +61,39 @@ def action_uid(tool: str | None, kind: str) -> str:
     return uid("Action", tool if tool else f"{SHIELD_SERVER}___{kind}")
 
 
+class Uid(str):
+    """An entity's uid, ``Ns::Type::"id"``: a value of its own, never equal to a string of the same text."""
+
+    __slots__ = ()
+
+
+class Dec(str):
+    """A Cedar decimal, kept as its text: two are equal when Cedar says they are (``1.5`` and ``1.50``)."""
+
+    __slots__ = ()
+
+
+@dataclass(frozen=True)
+class Ext:
+    """A value of another of Cedar's extension types: ``datetime("…")``, ``duration("…")``, ``ip("…")``."""
+
+    function: str
+    arg: str
+
+
+def _entity_json(value: str) -> dict[str, Any]:
+    kind, _, ident = value.partition('::"')
+    return {"__entity": {"type": kind, "id": json.loads('"' + ident)}}
+
+
 def cedar_value(value: Any) -> Any:
     """A value as Cedar's JSON takes it: no null, no float (a float becomes its text)."""
+    if isinstance(value, Uid):
+        return _entity_json(value)
+    if isinstance(value, Dec):
+        return {"__extn": {"fn": "decimal", "arg": str(value)}}
+    if isinstance(value, Ext):
+        return {"__extn": {"fn": value.function, "arg": value.arg}}
     if isinstance(value, bool) or isinstance(value, (int, str)):
         return value
     if isinstance(value, float):

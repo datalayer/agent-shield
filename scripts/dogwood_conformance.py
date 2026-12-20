@@ -2,28 +2,29 @@
 #
 # BSD 3-Clause License
 
-"""Dogwood conformance: the Shield's temporal evaluator against Dogwood's reference CLI.
+"""Dogwood conformance: the Shield's temporal evaluator against Dogwood's reference interpreter.
 
 Each case is a policy set, an event trace and the requests in it. The script
 writes the case in the files the ``dogwood`` CLI reads (``policy.dw``, a Cedar
-``schema.cedarschema``, an optional event schema, a ``trace.log``), runs::
-
-    dogwood replay policy.dw --policy-schema schema.cedarschema --trace trace.log \\
-        [--event-schema events.dwschema] --format json
-
-and compares the verdict Dogwood gives each request with the one
-``agent_shield.policy.temporal.evaluate`` gives over the same history. A
+``schema.cedarschema``, an optional event schema, a ``trace.log``), has the
+reference replay it and compares, at each request, the verdict and the rules
+that decided with those ``agent_shield.policy.temporal.evaluate`` gives over the
+same history. The reference is the binding ``agent_shield_dogwood`` when it is
+installed, else the ``dogwood`` CLI; ``--dogwood`` names the CLI to use. A
 disagreement fails the run with a sentence naming the case and both answers.
 
 The cases:
 
 - **Dogwood's published examples** (``dogwood-docs/examples`` of a Dogwood
-  checkout, ``--dogwood-src``) that a trace replays and the Shield reads:
-  those with macros, information providers, experimental arithmetic or
-  custom event kinds are skipped, as is a set the Shield refuses (each said).
-  Under Dogwood's default event schema every temporal predicate is pinned to
-  the requesting principal; the Shield keeps one history per session, whose
-  principal is one, so it is handed the request's principal's events alone.
+  checkout, ``--dogwood-src``) and **its own regression corpus**
+  (``dogwood-language/tests/passing``), those a trace replays and the Shield
+  reads: a case with macros, information providers, experimental arithmetic or
+  custom event kinds is skipped, as is a set the Shield cannot read (each said,
+  the corpus by reason). AgentCore's quotas are set aside: they bound a set,
+  they do not change what it means. Under Dogwood's default event schema every
+  temporal predicate is pinned to the requesting principal; the Shield keeps one
+  history per session, whose principal is one, so it is handed the request's
+  principal's events alone. The corpus pins nothing unless a case says so.
 - **The agentspecs organization examples** (the six ``dogwood-*`` policies),
   each played as a session.
 - **The sessions of the Shield's own tests** (``tests/test_temporal.py``), in
@@ -38,12 +39,11 @@ request; the trace's last verdict is Dogwood's answer. These cases name
 they carry an event schema with those fields.
 
 ``--dry-run`` writes the inputs and runs the Shield's side alone (no Dogwood
-binary needed); a published example is then compared with the ``expected.out``
-Dogwood ships beside it, which its own documentation harness produces with the
-same CLI.
+needed); an example or a corpus case is then compared with the expected
+verdicts Dogwood ships beside it.
 
-Dogwood is a CI-only tool here: ``.github/workflows/dogwood-conformance.yaml``
-builds it from a pinned tag. It is never a dependency of the package.
+Dogwood is a tool here, never a dependency of the package:
+``.github/workflows/dogwood-conformance.yaml`` builds it from a pinned commit.
 """
 
 from __future__ import annotations
@@ -51,25 +51,26 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shutil
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from agent_shield.policy import CedarCall, DogwoodRefused, EventLog, evaluate, parse_set
-from agent_shield.policy.dogwood import cedar_problem
+from agent_shield.policy import CedarCall, EventLog, evaluate, parse_set
+from agent_shield.policy.dogwood import DogwoodSet, _SetReader, cedar_problem, lower
+from agent_shield.policy.dogwood_reference import EventsLeftOut, Reference, ReferenceMissing
 from agent_shield.policy.dogwood_trace import (
     AGENTCORE_EVENT_SCHEMA,
     KINDS,
     TraceRefused,
+    Verdict,
     cedar_schema,
     parse_trace,
     replay,
-    run_reference,
     trace_line,
     verdicts_of_lines,
 )
@@ -84,6 +85,27 @@ class CaseError(ValueError):
 # -- a case and its two answers ---------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Answer:
+    """A verdict and the rules that decided, by position in the set; ``None`` when they are not told."""
+
+    allowed: bool
+    rules: tuple[int, ...] | None = None
+
+    def __str__(self) -> str:
+        said = "ALLOW" if self.allowed else "DENY"
+        return said if self.rules is None else f"{said} by {list(self.rules) or 'no rule'}"
+
+    def agrees(self, other: Answer) -> bool:
+        told = self.rules is not None and other.rules is not None
+        return self.allowed == other.allowed and (not told or self.rules == other.rules)
+
+
+def answers(verdicts: Iterable[Verdict]) -> dict[int, Answer]:
+    """The answer at each request, by timestamp."""
+    return {verdict.timestamp: Answer(verdict.allowed, verdict.rules) for verdict in verdicts}
+
+
 @dataclass
 class Case:
     """A policy set, its schemas, a trace, and what the Shield decided at its requests."""
@@ -94,9 +116,9 @@ class Case:
     trace: str
     event_schema: str | None = None
     #: The Shield's verdict at each request it was asked to compare, by timestamp.
-    shield: dict[int, bool] = field(default_factory=dict)
-    #: The verdicts Dogwood publishes beside an example (expected.out), by timestamp.
-    published: dict[int, bool] | None = None
+    shield: dict[int, Answer] = field(default_factory=dict)
+    #: The verdicts Dogwood publishes beside an example or a corpus case, by timestamp.
+    published: dict[int, Answer] | None = None
 
     def write(self, root: Path) -> Path:
         where = root / self.name
@@ -106,46 +128,86 @@ class Case:
         (where / "trace.log").write_text(self.trace)
         if self.event_schema is not None:
             (where / "events.dwschema").write_text(self.event_schema)
-        (where / "shield.json").write_text(json.dumps({str(k): v for k, v in self.shield.items()}, indent=2) + "\n")
+        (where / "shield.json").write_text(
+            json.dumps({str(k): str(v) for k, v in self.shield.items()}, indent=2) + "\n"
+        )
         return where
 
 
-def say(allowed: bool) -> str:
-    return "ALLOW" if allowed else "DENY"
-
-
-def disagreements(case: Case, reference: dict[int, bool], whose: str) -> list[str]:
+def disagreements(case: Case, reference: dict[int, Answer], whose: str) -> list[str]:
     """The sentences for each request where the reference and the Shield differ."""
     said: list[str] = []
-    for ts, allowed in sorted(case.shield.items()):
+    for ts, answer in sorted(case.shield.items()):
         if ts not in reference:
-            said.append(f"{case.name}: at @{ts} {whose} gives no verdict, the Shield says {say(allowed)}")
-        elif reference[ts] != allowed:
-            said.append(f"{case.name}: at @{ts} {whose} says {say(reference[ts])}, the Shield says {say(allowed)}")
+            said.append(f"{case.name}: at @{ts} {whose} gives no verdict, the Shield says {answer}")
+        elif not reference[ts].agrees(answer):
+            said.append(f"{case.name}: at @{ts} {whose} says {reference[ts]}, the Shield says {answer}")
     return said
 
 
-def run_dogwood(binary: str, case: Case, where: Path) -> dict[int, bool]:
-    """Dogwood's verdict at each request of the case's trace, by timestamp."""
+def run_dogwood(reference: Reference, case: Case) -> dict[int, Answer]:
+    """Dogwood's answer at each request of the case's trace, by timestamp."""
     try:
-        return run_reference(
-            binary,
-            where / "policy.dw",
-            where / "schema.cedarschema",
-            where / "trace.log",
-            where / "events.dwschema" if case.event_schema is not None else None,
-        )
+        return answers(reference.replay(case.policies, case.trace, case.schema, case.event_schema))
+    except EventsLeftOut:
+        raise
     except TraceRefused as refused:
         raise CaseError(f"{case.name}: {refused}") from None
 
 
-# -- Dogwood's published examples --------------------------------------------------------------
+# -- Dogwood's published examples and its corpus ----------------------------------------------
 
 _SKIPPED_FILES = {
     "macros.dw": "macros, which the Shield does not read",
     "providers.json": "information providers, which the Shield has none of",
     "requires-experimental-arithmetic": "Dogwood's experimental arithmetic, off in the CLI built here",
 }
+
+
+def _unquoted(policies: str) -> DogwoodSet:
+    """A set as the Shield reads it, AgentCore's quotas aside."""
+    read = _SetReader(policies).policies()
+    return DogwoodSet(text=policies, policies=tuple(read), lowered=lower(read))
+
+
+def replayed_case(name: str, policies: str, schema: str, trace: str, event_schema: str | None) -> Case | str:
+    """A trace of Dogwood's as a case, or the sentence saying why it is skipped."""
+    pinned = True
+    if event_schema is not None:
+        declared = re.sub(r"//[^\n]*", "", event_schema)
+        kinds = set(re.findall(r"event\s*<\w+>::(\w+)", declared))
+        if not kinds <= set(KINDS):
+            return "its event schema declares event kinds the Shield does not keep"
+        pins = set(re.findall(r"\bpin\s+([\w.]+)\s*:", declared))
+        if pins - {"callerPrincipal"}:
+            return "its event schema pins another field than the principal"
+        if "max_window" in declared or "max_horizon" in declared:
+            return "its event schema sets its own longest window"
+        pinned = bool(pins)
+        if pinned and len(re.findall(r"\bpin\s", declared)) != len(re.findall(r"\bevent\s*<", declared)):
+            return "its event schema pins some event kinds and not the others"
+    try:
+        parsed = _unquoted(policies)
+    except ValueError as refused:
+        why = str(refused)
+        known = [said for said in ("macros", "not a clause", "macro parameters") if said in why]
+        return f"the Shield refuses it: {known[0] if known else why}"
+    said = cedar_problem(parsed.lowered)
+    if said is not None:
+        return f"Cedar refuses its lowering ({said.splitlines()[0]})"
+    try:
+        shield = answers(replay(parsed, parse_trace(trace), pinned=pinned))
+    except TraceRefused as refused:
+        return f"the Shield refuses its trace: {refused}"
+    return Case(name, policies, schema, trace, event_schema, shield)
+
+
+def _published(path: Path) -> dict[int, Answer] | None:
+    """The verdicts beside an example (the CLI's lines) or a corpus case (``true`` and ``false``)."""
+    if not path.exists():
+        return None
+    text = re.sub(r": (true|false)$", lambda m: ": ALLOW" if m[1] == "true" else ": DENY", path.read_text(), flags=re.M)
+    return {ts: Answer(allowed) for ts, allowed in verdicts_of_lines(text).items()}
 
 
 def example_case(where: Path) -> Case | str:
@@ -157,38 +219,50 @@ def example_case(where: Path) -> Case | str:
     for name in ("events.dwschema", "event.dwschema"):
         if (where / name).exists():
             event_schema = (where / name).read_text()
-    pinned = True
-    if event_schema is not None:
-        kinds = set(re.findall(r"event\s*<\w+>::(\w+)", event_schema))
-        if not kinds <= set(KINDS):
-            return f"its event schema declares the kinds {sorted(kinds - set(KINDS))}, which the Shield does not keep"
-        pins = re.findall(r"\bpin\s+([\w.]+)\s*:", event_schema)
-        if set(pins) - {"callerPrincipal"}:
-            return f"its event schema pins {sorted(set(pins) - {'callerPrincipal'})}, which the Shield does not key on"
-        pinned = bool(pins)
-    policies = (where / "policy.dw").read_text()
-    try:
-        parsed = parse_set(policies)
-    except DogwoodRefused as refused:
-        return f"the Shield refuses it: {refused}"
-    said = cedar_problem(parsed.lowered)
-    if said is not None:
-        return f"the Shield refuses it: Cedar refuses its lowering ({said.splitlines()[0]})"
-    text = (where / "trace.log").read_text()
-    try:
-        shield = {verdict.timestamp: verdict.allowed for verdict in replay(parsed, parse_trace(text), pinned=pinned)}
-    except TraceRefused as refused:
-        return f"the Shield refuses its trace: {refused}"
-    published = verdicts_of_lines((where / "expected.out").read_text()) if (where / "expected.out").exists() else None
-    return Case(
-        name=f"dogwood/{where.name}",
-        policies=policies,
-        schema=(where / "schema.cedarschema").read_text(),
-        trace=text,
-        event_schema=event_schema,
-        shield=shield,
-        published=published,
+    found = replayed_case(
+        f"dogwood/{where.name}",
+        (where / "policy.dw").read_text(),
+        (where / "schema.cedarschema").read_text(),
+        (where / "trace.log").read_text(),
+        event_schema,
     )
+    if isinstance(found, Case):
+        found.published = _published(where / "expected.out")
+    return found
+
+
+def corpus_cases(src: Path) -> tuple[list[Case], list[str]]:
+    """Dogwood's own regression corpus, one case per trace, and a sentence per reason cases are skipped for."""
+    tests = src / "dogwood-language" / "tests"
+    unpinned = (tests / "fixtures" / "request_response.dwschema").read_text()
+    cases: list[Case] = []
+    skipped: Counter[str] = Counter()
+    for where in sorted(p for p in tests.glob("passing/*/corpus/*") if p.is_dir()):
+        traces = sorted(where.glob("trace_*.log"))
+        if not traces:
+            continue
+        using = [why for name, why in _SKIPPED_FILES.items() if (where / name).exists()]
+        if using:
+            skipped[f"it uses {using[0]}"] += len(traces)
+            continue
+        schema = where / "schema.cedarschema"
+        if not schema.exists():
+            schema = where.parent.parent / "shared_schema.cedarschema"
+        own = where / "event.dwschema"
+        for trace in traces:
+            found = replayed_case(
+                f"corpus/{where.parent.parent.name}/{where.name}/{trace.stem}",
+                "\n".join(path.read_text() for path in sorted(where.glob("policy_*.dw"))),
+                schema.read_text(),
+                trace.read_text(),
+                own.read_text() if own.exists() else unpinned,
+            )
+            if isinstance(found, str):
+                skipped[found] += 1
+                continue
+            found.published = _published(trace.with_name(trace.name.replace("trace_", "expected_")).with_suffix(".out"))
+            cases.append(found)
+    return cases, [f"corpus: {count} traces skipped, {why}" for why, count in skipped.most_common()]
 
 
 def example_cases(src: Path) -> tuple[list[Case], list[str]]:
@@ -256,7 +330,9 @@ def session_cases(
             principal=principal, action=step.action, resource=resource, context={"input": dict(step.input)}
         )
         at = T0 + timedelta(seconds=step.t)
-        allowed = evaluate(parsed, call, log.events, at).allowed
+        answer = evaluate(parsed, call, log.events, at)
+        allowed = answer.allowed
+        by_name = {policy.name: policy.index for policy in parsed.policies}
         lines = [
             trace_line(_seconds(e.at, name), e.kind, e.action, e.principal, e.resource, e.key, e.input, e.output)
             for e in log.events
@@ -269,7 +345,7 @@ def session_cases(
                 schema=schema,
                 trace="\n".join(lines) + "\n",
                 event_schema=AGENTCORE_EVENT_SCHEMA,
-                shield={step.t: allowed},
+                shield={step.t: Answer(allowed, tuple(sorted(by_name[name] for name in answer.decided_by)))},
             )
         )
         log.decided(key, call, allowed=allowed, at=at)
@@ -597,8 +673,10 @@ when temporal {{
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--dogwood", default="dogwood", help="the dogwood binary (default: dogwood on PATH)")
-    parser.add_argument("--dogwood-src", type=Path, help="a Dogwood checkout, for its published examples")
+    parser.add_argument("--dogwood", help="the dogwood binary (default: the binding, else dogwood on PATH)")
+    parser.add_argument(
+        "--dogwood-src", type=Path, help="a Dogwood checkout, for its published examples and its corpus"
+    )
     parser.add_argument("--out", type=Path, help="where the cases are written (default: a temporary directory)")
     parser.add_argument(
         "--dry-run", action="store_true", help="write the cases and run the Shield's side alone (no dogwood binary)"
@@ -609,41 +687,50 @@ def main(argv: Iterable[str] | None = None) -> int:
     if cedar_problem("permit (principal, action, resource);") == "unavailable":
         print("cedarpy is not installed: pip install '.[cedar]' (the Shield's side cannot decide)", file=sys.stderr)
         return 2
-    if not args.dry_run and shutil.which(args.dogwood) is None:
-        print(f"the dogwood binary {args.dogwood!r} is not found (build it, or pass --dry-run)", file=sys.stderr)
-        return 2
+    reference: Reference | None = None
+    if not args.dry_run:
+        try:
+            reference = Reference(args.dogwood)
+        except ReferenceMissing as missing:
+            print(f"{missing} (or pass --dry-run)", file=sys.stderr)
+            return 2
 
     cases: list[Case] = []
     skipped: list[str] = []
     if args.dogwood_src is not None:
         cases, skipped = example_cases(args.dogwood_src)
+        more, reasons = corpus_cases(args.dogwood_src)
+        cases, skipped = cases + more, skipped + reasons
     cases += agentspecs_cases() + test_cases()
 
     out = args.out or Path(tempfile.mkdtemp(prefix="dogwood-conformance-"))
     failures: list[str] = []
     compared = 0
     for case in cases:
-        where = case.write(out)
+        case.write(out)
         if args.print_cases:
-            verdicts = ", ".join(f"@{ts} {say(a)}" for ts, a in sorted(case.shield.items()))
+            verdicts = ", ".join(f"@{ts} {a}" for ts, a in sorted(case.shield.items()))
             print(f"{case.name}: {verdicts}")
-        if args.dry_run:
+        if reference is None:
             if case.published is not None:
-                failures += disagreements(case, case.published, "Dogwood's expected.out")
+                failures += disagreements(case, case.published, "Dogwood's expected output")
             compared += len(case.shield)
             continue
         try:
-            reference = run_dogwood(args.dogwood, case, where)
+            answered = run_dogwood(reference, case)
+        except EventsLeftOut as left_out:
+            skipped.append(f"{case.name}: skipped, {left_out}")
+            continue
         except CaseError as error:
             failures.append(str(error))
             continue
-        failures += disagreements(case, reference, "Dogwood")
+        failures += disagreements(case, answered, "Dogwood")
         compared += len(case.shield)
 
     for line in skipped:
         print(line)
-    side = "the Shield's side alone (dry run)" if args.dry_run else "the Shield against Dogwood"
-    print(f"{len(cases)} cases, {compared} decisions, {side}; {len(skipped)} examples skipped; inputs in {out}")
+    side = f"the Shield against {reference.name}" if reference else "the Shield's side alone (dry run)"
+    print(f"{len(cases)} cases, {compared} decisions, {side}; inputs in {out}")
     for line in failures:
         print(f"DISAGREE {line}", file=sys.stderr)
     if failures:

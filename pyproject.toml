@@ -151,6 +151,7 @@ ignore = ["FBT001", "FBT002", "FBT003", "N818"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S603", "S607", "C408", "E501", "RUF043", "N801"]
+"bindings/*/tests/*" = ["S101", "E501"]
 # Typer declares an option as a call in a default (B008); `Optional[X]` is
 # what Typer reads at run time (UP045).
 # S603/S607: `npm install --prefix` and `node --version` are the commands the Shield runs by design;

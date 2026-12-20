@@ -13,7 +13,7 @@ request_context(input: { shares: 5 }) Ns::Action::"ApproveSale"::request(input: 
 an ``@<timestamp>`` (whole seconds, strictly increasing), an optional
 ``scope(…)``, ``entities(…)`` and ``request_context(…)``, then the event's action,
 its kind (``request`` is decided; ``response`` and ``error`` are history) and
-its logged record. It prints a verdict per request::
+its logged record. It prints a verdict per request, the time points counting the decisions::
 
     @0 (time point 0): ALLOW  [rules: 0]
 
@@ -29,21 +29,22 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
-from .cedar import CedarCall
-from .dogwood import DogwoodSet, normalize_uid
+from .cedar import CedarCall, Dec, Ext, Uid
+from .dogwood import DogwoodSet, Pred, _children, normalize_uid
 from .temporal import Event, EventLog, evaluate
 
 #: A trace's timestamps are seconds from this moment.
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 #: The event kinds the Shield keeps: the only ones a trace it decides may carry.
 KINDS = ("request", "response", "error")
+#: The fields the Shield's events carry, beside a call's input and output.
+_KEPT = ("eventPrincipal", "callerPrincipal", "eventResource", "callerResource", "requestId")
+_ROOTS = ("input", "output")
 
 #: The event schema of the traces the Shield writes: Dogwood's default layout in AgentCore's field names.
 AGENTCORE_EVENT_SCHEMA = """\
@@ -85,12 +86,12 @@ class EntityRef:
     uid: str
 
 
-class Dec(str):
-    """A decimal value, kept as its text (the Shield compares decimals as text)."""
-
-
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NUMBER = re.compile(r"-?\d+(\.\d+)?")
+#: The words that are values; a null is a field that is not there.
+_WORDS = {"true": True, "false": False, "null": None}
+#: The constructors of Cedar's extension values a trace may write.
+_EXTENSIONS = ("decimal", "datetime", "duration", "ip")
 
 
 class _Reader:
@@ -140,6 +141,9 @@ class _Reader:
                     end = self.text.index("}", self.at)
                     out.append(chr(int(self.text[self.at + 1 : end].replace("_", ""), 16)))
                     self.at = end + 1
+                elif nxt == "x" and re.match(r"[0-9a-fA-F]{2}", self.text[self.at :]):
+                    out.append(chr(int(self.text[self.at : self.at + 2], 16)))
+                    self.at += 2
                 else:
                     out.append(escapes.get(nxt, "\\" + nxt))
                 continue
@@ -200,11 +204,16 @@ class _Reader:
         if number:
             self.at = number.end()
             return Dec(number.group()) if number.group(1) else int(number.group())
-        for word, meaning in (("true", True), ("false", False)):
-            found = _IDENT.match(self.text, self.at)
-            if found and found.group() == word:
-                self.at = found.end()
-                return meaning
+        found = _IDENT.match(self.text, self.at)
+        word = found.group() if found else ""
+        if found and word in _WORDS:
+            self.at = found.end()
+            return _WORDS[word]
+        if found and word in _EXTENSIONS and self.text.startswith("(", found.end()):
+            self.at = found.end() + 1
+            arg = self.string()
+            self.take(")")
+            return Dec(arg) if word == "decimal" else Ext(word, arg)
         return self.entity()
 
     def args(self, closing: str = ")") -> dict[str, Any]:
@@ -231,7 +240,8 @@ class _Reader:
             found[ref.uid] = attrs
             if self.startswith("in"):
                 self.take("in")
-                self.value()  # the parents: the Shield's principal has none
+                if self.value():
+                    raise self.fail(f"{ref.uid} is given parents, and the Shield knows no entity hierarchy")
             if not self.startswith(")"):
                 self.take(",")
         self.take(")")
@@ -305,15 +315,13 @@ def parse_trace(text: str) -> list[TraceEvent]:
 
 
 def plain(value: Any) -> Any:
-    """A trace value as the Shield reads it: an entity its uid, a decimal its text."""
+    """A trace value as the Shield reads it: an entity its uid (a ``Uid``); the others as they are."""
     if isinstance(value, EntityRef):
-        return value.uid
+        return Uid(value.uid)
     if isinstance(value, dict):
         return {k: plain(v) for k, v in value.items()}
     if isinstance(value, list):
         return [plain(v) for v in value]
-    if isinstance(value, Dec):
-        return str(value)
     return value
 
 
@@ -323,10 +331,10 @@ def literal(value: Any) -> str:
         return value.uid
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, int):
+    if isinstance(value, (int, Dec, Uid)):
         return str(value)
-    if isinstance(value, Dec):
-        return str(value)
+    if isinstance(value, Ext):
+        return f"{value.function}({literal(value.arg)})"
     if isinstance(value, str):
         escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
         return f'"{escaped}"'
@@ -379,6 +387,8 @@ def _cedar_type(value: Any, where: str) -> str:
         return "Long"
     if isinstance(value, Dec):
         return "decimal"
+    if isinstance(value, Ext):
+        return {"ip": "ipaddr"}.get(value.function, value.function)
     if isinstance(value, EntityRef):
         return "::".join(_split(value.uid))
     if isinstance(value, str):
@@ -472,7 +482,10 @@ def needs_agentcore_schema(events: Sequence[TraceEvent]) -> bool:
 
 @dataclass(frozen=True)
 class Verdict:
-    """What was decided at one request of a trace: allowed or not, by which policies, and why it failed closed."""
+    """What was decided at one request of a trace: allowed or not, by which policies, and why it failed closed.
+
+    ``time_point`` counts the decisions from 0, as Dogwood's does: an event that decides nothing has none.
+    """
 
     timestamp: int
     time_point: int
@@ -485,16 +498,36 @@ class Verdict:
         head = f"@{self.timestamp} (time point {self.time_point}): {'ALLOW' if self.allowed else 'DENY'}"
         if self.rules:
             head += f"  [rules: {', '.join(str(rule) for rule in self.rules)}]"
-        return [head, *(f"error: {error}" for error in self.errors)]
+        return [head, *(f"    error: {error}" for error in self.errors)]
 
     def to_json(self) -> dict[str, Any]:
+        """The verdict as ``dogwood replay --format json`` writes it."""
         return {
+            "index": self.time_point,
             "timestamp": self.timestamp,
-            "time_point": self.time_point,
             "verdict": "allow" if self.allowed else "deny",
-            "rules": list(self.rules),
+            "determining_rules": list(self.rules),
             "errors": list(self.errors),
         }
+
+
+def unkept_fields(parsed: DogwoodSet) -> list[str]:
+    """The fields the set's predicates name that no event of the Shield carries, so they never match.
+
+    The Shield's events hold a call's ``input`` and ``output``, its principal, its resource and its
+    ``requestId``. Dogwood's event schema may log others (a ``sessionId``: the Shield's history is one session's).
+    """
+    found: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, Pred):
+            found.update(path for path, _ in node.fields if path not in _KEPT and path.partition(".")[0] not in _ROOTS)
+        for child in _children(node):
+            walk(child)
+
+    for _, condition in parsed.slots():
+        walk(condition)
+    return sorted(found)
 
 
 def _indexes(parsed: DogwoodSet, names: Sequence[str]) -> tuple[int, ...]:
@@ -519,6 +552,9 @@ def replay(parsed: DogwoodSet, events: Sequence[TraceEvent], *, pinned: bool = T
     list of Verdict
         One per request, in order.
     """
+    unkept = unkept_fields(parsed)
+    if unkept:
+        raise TraceRefused(f"the set reads {', '.join(unkept)} of an event, which the Shield's events do not carry")
     verdicts: list[Verdict] = []
     history: list[Event] = []
     last: int | None = None
@@ -546,7 +582,7 @@ def replay(parsed: DogwoodSet, events: Sequence[TraceEvent], *, pinned: bool = T
             verdicts.append(
                 Verdict(
                     timestamp=event.ts,
-                    time_point=n,
+                    time_point=len(verdicts),
                     allowed=answer.allowed,
                     rules=_indexes(parsed, answer.decided_by),
                     errors=(answer.sentence,) if failed else (),
@@ -575,40 +611,6 @@ def verdicts_of_lines(text: str) -> dict[int, bool]:
         if hit:
             found[int(hit.group(1))] = hit.group(2) == "ALLOW"
     return found
-
-
-def run_reference(
-    binary: str, policies: Path, schema: Path, trace: Path, event_schema: Path | None = None
-) -> dict[int, bool]:
-    """Dogwood's verdict at each request of a trace, by timestamp: ``dogwood replay … --format json``.
-
-    Raises
-    ------
-    TraceRefused
-        When the CLI refuses the inputs (its exit is not 0), with what it said.
-    """
-    command = [
-        binary,
-        "replay",
-        str(policies),
-        "--policy-schema",
-        str(schema),
-        "--trace",
-        str(trace),
-        "--format",
-        "json",
-    ]
-    if event_schema is not None:
-        command += ["--event-schema", str(event_schema)]
-    done = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603 - the binary is the caller's
-    if done.returncode != 0:
-        said = (done.stdout + done.stderr).strip().replace("\n", " ")
-        raise TraceRefused(f"Dogwood refuses the inputs (exit {done.returncode}): {said[:600]}")
-    try:
-        report = json.loads(done.stdout)
-        return {int(v["timestamp"]): v["verdict"] == "allow" for v in report["verdicts"]}
-    except (ValueError, KeyError, TypeError):
-        raise TraceRefused(f"Dogwood answered something that is not its verdicts: {done.stdout[:200]!r}") from None
 
 
 # -- the Shield's audit as a trace -------------------------------------------------------------
@@ -718,8 +720,10 @@ __all__ = [
     "AuditTrace",
     "Dec",
     "EntityRef",
+    "Ext",
     "TraceEvent",
     "TraceRefused",
+    "Uid",
     "Verdict",
     "cedar_schema",
     "literal",
@@ -727,9 +731,9 @@ __all__ = [
     "parse_trace",
     "plain",
     "replay",
-    "run_reference",
     "trace_line",
     "trace_of_audit",
     "trace_schema",
+    "unkept_fields",
     "verdicts_of_lines",
 ]
