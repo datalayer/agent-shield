@@ -551,6 +551,7 @@ The Shield as a PAP company, standing in front of any agent, on PAP draft 0.4 (O
 - `policies_set` — One rule of one layer: a cap, a list, or a document (`set shield @shield.yaml`).
 - `policies_unset` — Take one rule out of one layer: it then says nothing about it.
 - `policies_purchasing` — What the organization's agents may buy: how much, from whom, and who is asked.
+- `policies_company` — Pin the one Odoo company an organization, a team or an agent works in.
 - `policies_rm` — Remove a whole layer: it then narrows nothing.
 - `examples_ls` — Every policy example: its name, whose layer it is, what it does.
 - `examples_show` — One example, as the file `create` writes.
@@ -638,6 +639,18 @@ ACP kinds to classes, and the commands the default policy asks about.
 - `flagged` — The name of the first flag a command line raises, or ``None``.
 - `deleting` — The name of the first deleting family a command line runs, or ``None``.
 - `command_class` — The class of a command line: **delete** when it runs a deleting family, else ``default``.
+
+## `agent_shield.policy.connections`
+
+What a connection works on, pinned at layers: one company per team.
+
+- `ConnectionSettingsRefused` — A `connectionSettings` rule that cannot be kept, said in a sentence.
+- `SettingsDisagree` — Two layers pin one connection's setting to different values: nothing is picked.
+- `connection_settings_rule` — The rule as it is kept, or :class:`ConnectionSettingsRefused` in a sentence.
+- `same_setting` — Whether two pins name the same thing as written: one id, or one name with case aside.
+- `pinned_setting` — The value the layers (outermost first) pin one connection's setting to.
+- `pinned_company` — The Odoo company the layers pin a session to: :func:`pinned_setting` for ``odoo.company``.
+- `settings_widening` — Every way ``rules`` (the ``lower`` layer) names another setting than ``above`` (its ``level``), in sentences.
 
 ## `agent_shield.policy.decide`
 

@@ -13,6 +13,10 @@ lets the team draft with her approval; what the agent may buy is the
 organization's purchasing rule. The agent's own layer narrows what applies to
 it whoever talks to it: it never posts.
 
+The shared accounting ones are one agent shared with two teams, each pinned to
+its own company (``connectionSettings``): the team works in that company
+alone, with five tools, and is asked before an invoice is posted.
+
 Names of tools, clients, providers, environments, skills and hosts are
 samples: put yours.
 """
@@ -29,6 +33,27 @@ from .files import dump_yaml
 READ_INVOICE = "odoo_accounting_get_invoice"
 DRAFT_ENTRY = "odoo_accounting_create_draft_journal_entry"
 POST_ENTRY = "odoo_accounting_post_journal_entry"
+
+#: The shared accounting case: one company per team, five tools, posting an invoice asked.
+COMPANY_A = "Sample Company A"
+COMPANY_B = "Sample Company B"
+POST_INVOICE = "odoo_accounting_post_invoice"
+COMPANY_TOOLS: tuple[str, ...] = (
+    "odoo_list_companies",
+    "odoo_get_context",
+    "odoo_accounting_list_invoices",
+    READ_INVOICE,
+    POST_INVOICE,
+)
+
+
+def _one_company(company: str) -> dict[str, Any]:
+    return {
+        "connectionSettings": {"odoo": {"company": company}},
+        "toolAllowlist": list(COMPANY_TOOLS),
+        "approvalPolicy": {POST_INVOICE: "ask"},
+    }
+
 
 #: The accounting case in time, as a Dogwood set: the tools as Cedar actions (``<server>___<tool>``).
 DRAFT_ACTION = f'Datalayer::Action::"odoo___{DRAFT_ENTRY}"'
@@ -105,6 +130,20 @@ _EXAMPLES: tuple[PolicyExample, ...] = (
         "The accounting case after the owner's grant: Collaborators draft an entry, each one approved; "
         "posting stays refused.",
         {"approvalPolicy": {READ_INVOICE: "allow", DRAFT_ENTRY: "ask"}, "toolDenylist": [POST_ENTRY]},
+    ),
+    PolicyExample(
+        "accounting-company-a",
+        "team",
+        f"The shared accounting case, the team of {COMPANY_A}: it works in that company alone, lists and reads "
+        "its invoices, and a person is asked before one is posted.",
+        _one_company(COMPANY_A),
+    ),
+    PolicyExample(
+        "accounting-company-b",
+        "team",
+        f"The shared accounting case, the team of {COMPANY_B}: it works in that company alone, lists and reads "
+        "its invoices, and a person is asked before one is posted.",
+        _one_company(COMPANY_B),
     ),
     PolicyExample(
         "purchasing-supplies",
@@ -257,12 +296,16 @@ def example(name: str) -> PolicyExample:
 
 __all__ = [
     "ACCOUNTING_DOGWOOD",
+    "COMPANY_A",
+    "COMPANY_B",
+    "COMPANY_TOOLS",
     "DRAFT_ACTION",
     "DRAFT_ENTRY",
     "EXAMPLES",
     "POSTS_AN_HOUR",
     "POST_ACTION",
     "POST_ENTRY",
+    "POST_INVOICE",
     "READ_INVOICE",
     "PolicyExample",
     "example",

@@ -10,7 +10,8 @@ runs for one entity (a team, an organization or a person): that entity's
 layers apply, then the agent's own, which only narrows. The commands list the
 layers the signed-in person may read, show one, assign a whole document (an
 example or a file) to a subject, change one rule or one tool's word, set the
-organization's purchasing rule, and remove a layer. Every change is shown
+organization's purchasing rule, pin the one Odoo company a layer works in, and
+remove a layer. Every change is shown
 before it is kept, and replaces the version that was read.
 
 A person's own layer is theirs alone to write. What an organization decides
@@ -430,6 +431,31 @@ def policies_purchasing(
             "within_budget": within_budget,
             "over_budget": over_budget,
         }
+    _keep(layers, layer, rules, yes=yes, dry_run=dry_run)
+
+
+@policies_app.command("company")
+def policies_company(
+    company: str = typer.Argument(
+        "", help="The Odoo company, by name or by its id (digits): the one company sessions under this layer work in."
+    ),
+    org: str = Org,
+    team: str = Team,
+    agent: str = Agent,
+    clear: bool = typer.Option(False, "--clear", help="Remove the pin: the layer names no company."),
+    yes: bool = Yes,
+    dry_run: bool = DryRun,
+    iam_url: str = IamUrl,
+) -> None:
+    """Pin the one Odoo company an organization, a team or an agent works in."""
+    if bool(company.strip()) == clear:
+        refuse("say the company, by name or id, or --clear to remove the pin")
+    layers = _layers(iam_url)
+    layer = _target_of(layers, False, org, team, agent)
+    rules = {key: kept for key, kept in layer.rules.items() if key != "connectionSettings"}
+    if not clear:
+        word = company.strip()
+        rules["connectionSettings"] = {"odoo": {"company": int(word) if word.isdecimal() else word}}
     _keep(layers, layer, rules, yes=yes, dry_run=dry_run)
 
 

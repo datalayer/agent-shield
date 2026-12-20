@@ -29,6 +29,7 @@ title: CLI
 | `agent-shield policies tool TOOL allow\|ask\|deny\|inherit --team NAME` | One tool's word in one layer (`--me`, `--org`, `--team` or `--agent`, as everywhere). |
 | `agent-shield policies set RULE VALUE --org NAME` · `unset RULE` | One rule: a cap, a list (`a,b`), or a document read from a file (`set shield @shield.yaml`). |
 | `agent-shield policies purchasing --org NAME --amount 300 --currency EUR --period month --counted person --suppliers DOMAINS --within-budget ask --over-budget refuse` | The organization's purchasing rule; `--clear` removes it. |
+| `agent-shield policies company NAME-OR-ID --org NAME \| --team NAME \| --agent UID --clear --dry-run --yes` | The one Odoo company the layer works in (`connectionSettings`); digits are an id; `--clear` removes the pin; never on your own layer. |
 | `agent-shield policies rm --team NAME --yes` | Removes a layer: it then narrows nothing. |
 | `agent-shield policies examples ls` · `show NAME` · `create [NAME…] --out DIR` | Policy examples, written as files to edit and assign. |
 | `agent-shield dogwood check FILE.dw --format human\|json` | A Dogwood set read as the Shield reads it: each problem and warning, the policies, temporal clauses and operators; exit 2 on a problem; `-` reads stdin. |
@@ -68,11 +69,21 @@ agent-shield policies assign accounting-agent --agent AGENT_UID
 agent-shield policies in-force --agent AGENT_UID
 ```
 
+The shared accounting case: one agent shared with two teams, each working in its own company.
+
+```bash
+agent-shield policies assign accounting-company-a --team company-a --org sample
+agent-shield policies assign accounting-company-b --team company-b --org sample
+agent-shield policies company "Sample Company A" --team company-a --org sample --dry-run
+```
+
 | Example | For | What it does |
 |---|---|---|
 | `accounting-organization` | organization | Every tool; a person is asked before an entry is posted or anything destructive runs. |
 | `accounting-collaborators` | team | Members read invoices, and neither draft nor post. |
 | `accounting-collaborators-drafting` | team | Members draft an entry, each one approved; posting stays refused. |
+| `accounting-company-a` | team | The shared accounting case, the team of Sample Company A: it works in that company alone, with five tools, and is asked before an invoice is posted. |
+| `accounting-company-b` | team | The same for Sample Company B. |
 | `purchasing-supplies` | organization | 300 EUR a month for each person, listed suppliers; within budget nobody is asked, the rest is refused. |
 | `purchasing-ask-owner` | organization | 1,000 EUR a week for all, any supplier; each purchase approved, the owner asked over budget. |
 | `organization-governance` | organization | Clients, providers, environments, daily caps, sign-in length, skills, guards. |

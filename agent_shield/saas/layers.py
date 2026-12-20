@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agent_shield.policy import PolicyRefused, parse_policy, purchasing_rule
+from agent_shield.policy.connections import ConnectionSettingsRefused, connection_settings_rule
 from agent_shield.policy.purchasing import PurchasingRefused
 
 ORGANIZATION = "organization"
@@ -63,7 +64,16 @@ LIST_RULES = ("toolDenylist", "toolAllowlist", "allowedClients", "allowedProvide
 WHOLE_CAPS = ("maxCallsPerMinute", "maxConcurrentSandboxes", "storageBytes")
 NUMBER_CAPS = ("maxCreditsPerDay", "gpuHoursPerMonth", "sessionMaxHours")
 BOOLEAN_RULES = ("ssoAdmitsWithoutConsent",)
-DOCUMENT_RULES = ("approvalPolicy", "environments", "agentProtocols", "purchasing", "shield", "skills", "guards")
+DOCUMENT_RULES = (
+    "approvalPolicy",
+    "environments",
+    "agentProtocols",
+    "purchasing",
+    "shield",
+    "skills",
+    "guards",
+    "connectionSettings",
+)
 RULES = (*LIST_RULES, *WHOLE_CAPS, *NUMBER_CAPS, *BOOLEAN_RULES, *DOCUMENT_RULES)
 
 #: What each rule says, one line each: `policies rules` prints them.
@@ -87,6 +97,7 @@ RULE_SAYS: dict[str, str] = {
     "shield": "the Shield's document: rules, limits, network, MCP servers, harnesses, firewall, rate limits, AARM",
     "skills": "skills denied, and the only ones allowed",
     "guards": "guards required, and those turned off",
+    "connectionSettings": "what a connection works on: the one Odoo company (name or id); not a person's layer",
 }
 
 
@@ -214,6 +225,13 @@ def _shield(key: str, value: Any, scope: str) -> Any:
     return value
 
 
+def _connection_settings(_key: str, value: Any, scope: str) -> Any:
+    try:
+        return connection_settings_rule(value, scope)
+    except ConnectionSettingsRefused as refused:
+        raise LayerRefused(str(refused)) from None
+
+
 def _mapping(key: str, value: Any, _scope: str) -> Any:
     return _document(value, key)
 
@@ -227,6 +245,7 @@ _CHECKS = {
     "approvalPolicy": _approvals,
     "purchasing": _purchasing,
     "shield": _shield,
+    "connectionSettings": _connection_settings,
 }
 
 

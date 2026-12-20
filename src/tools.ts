@@ -61,6 +61,8 @@ export interface ToolRules {
   toolDenylist?: string[];
   toolAllowlist?: string[];
   approvalPolicy?: Record<string, string>;
+  /** The company a connection works in (`connections.ts`): `{odoo: {company: name or id}}`; not a person's layer. */
+  connectionSettings?: Record<string, Record<string, string | number>>;
   [key: string]: unknown;
 }
 
