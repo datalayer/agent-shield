@@ -6,6 +6,12 @@
 
 # Changelog
 
+## 0.2.35
+
+- **`agent-shield policies`:** the policy layers of the signed-in person on Datalayer, their own, their teams' and their organizations': `ls`, `rules`, `show`, `in-force`, `assign` (an example or a file, `--merge`), `tool` (allow, ask, deny, inherit), `set` and `unset` (every rule a layer holds, a document read from a file), `purchasing`, `rm`. Each change is checked before it is sent, shown, and replaces the version that was read (`agent_shield.saas.layers`).
+- **Policy examples:** `agent-shield policies examples ls`, `show` and `create` write ten layers to start from (`agent_shield.policy.examples`): the accounting case (the owner's organization, the team Collaborators before and after the grant), two purchasing rules, an organization's ceiling, a team's budget, a person's own rules, the Shield's document for an organization and for a team.
+- **The group is `shield` in a host CLI:** `datalayer shield …` and `reactor shield …` (before: `agent-shield`), and now `agent shield …` through the `agent.cli` entry point.
+
 ## 0.2.34
 
 - **The tool and purchasing rules in TypeScript:** `@datalayer/agent-shield` carries `agent_shield.policy.tools` and `agent_shield.policy.purchasing` as framework-free models with the same refusals and decisions: `toolLayers`, `layerSays`, `toolVerdict`, `editedRules`, `layerTools`, `isDestructive`; `purchasingRule` (`PurchasingRefused`), `supplierRefusal`, `periodBounds`, `subjectOf`, `ledgerReserved`, `ledgerSettled`, `ledgerTotals`, `purchaseRefusal`, `decidePurchase`. Their tests take the Python tests' cases.

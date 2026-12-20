@@ -4,11 +4,11 @@
 
 """What agent-shield contributes to the Datalayer CLI, as a reactor plugin.
 
-``datalayer agent-shield …`` and ``reactor agent-shield …`` are the same
-Typer application ``agent-shield`` runs, added as a group. Advertised by
-this distribution's entry points (``datalayer.cli`` and
-``datalayer.reactor.cli``), so installing agent-shield beside the Datalayer
-CLI is all it takes. This module imports nothing optional at import time:
+``datalayer shield …``, ``reactor shield …`` and ``agent shield …`` are the
+same Typer application ``agent-shield`` runs, added as the group ``shield``.
+Advertised by this distribution's entry points (``datalayer.cli``,
+``datalayer.reactor.cli`` and ``agent.cli``), so installing agent-shield beside
+the Datalayer CLI or the agent CLI is all it takes. This module imports nothing optional at import time:
 the reactor is imported when the host asks for the plugin, and a host
 without it gets a sentence.
 """
@@ -31,13 +31,17 @@ DESCRIPTION = (
 )
 
 
+#: The group in a host CLI: `datalayer shield`, `agent shield`.
+GROUP = "shield"
+
+
 class AgentShieldCliExtension:
-    """The plugin: registers the `agent-shield` group into the host CLI."""
+    """The plugin: registers the Shield's commands into the host CLI as the group `shield`."""
 
     def provide_cli(self, cli: typer.Typer) -> None:
         from agent_shield.cli import app
 
-        cli.add_typer(app)
+        cli.add_typer(app, name=GROUP)
 
 
 def manifest() -> Any:
@@ -45,7 +49,7 @@ def manifest() -> Any:
         from reactor import PluginManifest
     except ImportError:
         raise ImportError(
-            "the `datalayer agent-shield` group needs the reactor, which the Datalayer CLI brings; "
+            "the `datalayer shield` group needs the reactor, which the Datalayer CLI brings; "
             "`agent-shield` itself runs without it"
         ) from None
     return PluginManifest(
@@ -59,8 +63,8 @@ def manifest() -> Any:
 
 
 def plugin() -> tuple[Any, AgentShieldCliExtension]:
-    """What the `datalayer.cli` and `datalayer.reactor.cli` entry points resolve to."""
+    """What the `datalayer.cli`, `datalayer.reactor.cli` and `agent.cli` entry points resolve to."""
     return manifest(), AgentShieldCliExtension()
 
 
-__all__ = ["DESCRIPTION", "AgentShieldCliExtension", "manifest", "plugin"]
+__all__ = ["DESCRIPTION", "GROUP", "AgentShieldCliExtension", "manifest", "plugin"]

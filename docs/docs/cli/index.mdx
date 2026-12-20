@@ -20,7 +20,54 @@ title: CLI
 | `agent-shield upgrade --check` | A newer Shield or adapter; without `--check`, moves the adapters to the pinned versions. |
 | `agent-shield uninstall --yes` | Previews by default; keeps the audit and the policy. |
 | `agent-shield version` | The version. |
+| `agent-shield policies ls --json` | Every policy layer you reach on Datalayer: yours, your organizations', your teams', with your roles, whether you may write it, and its version. |
+| `agent-shield policies rules` | Every rule a layer may hold, and what it says. |
+| `agent-shield policies show --me \| --org NAME \| --team NAME` | One layer as it is kept, and each tool's word in it. |
+| `agent-shield policies in-force` | What applies to you now: the Shield documents and the permission layers. |
+| `agent-shield policies assign EXAMPLE-OR-FILE --me \| --org NAME \| --team NAME --merge --dry-run --yes` | A whole policy becomes the subject's layer (`--merge` keeps its other rules). |
+| `agent-shield policies tool TOOL allow\|ask\|deny\|inherit --team NAME` | One tool's word in one layer. |
+| `agent-shield policies set RULE VALUE --org NAME` · `unset RULE` | One rule: a cap, a list (`a,b`), or a document read from a file (`set shield @shield.yaml`). |
+| `agent-shield policies purchasing --org NAME --amount 300 --currency EUR --period month --counted person --suppliers DOMAINS --within-budget ask --over-budget refuse` | The organization's purchasing rule; `--clear` removes it. |
+| `agent-shield policies rm --team NAME --yes` | Removes a layer: it then narrows nothing. |
+| `agent-shield policies examples ls` · `show NAME` · `create [NAME…] --out DIR` | Policy examples, written as files to edit and assign. |
 
-Everything the proxy writes to its stdout is the protocol; what it says to a person goes to stderr. Nothing secret is printed: credentials and tokens are reported by name, never by value. `datalayer agent-shield …` is the same application, as a group of the Datalayer CLI.
+Everything the proxy writes to its stdout is the protocol; what it says to a person goes to stderr. Nothing secret is printed: credentials and tokens are reported by name, never by value. `datalayer shield …` and `agent shield …` are the same application, as a group of the Datalayer CLI and of the agent CLI.
 
 **Built:** every command above. **Not built:** `report` (the Shield report on request).
+
+## Policies per person, team and organization
+
+On Datalayer a policy is kept per subject, as a layer: an organization's, a team's, your own. Each layer only narrows what is above it. `agent-shield policies` reads and writes the layers of the signed-in person: the key is the Datalayer CLI's sign-in, or `DATALAYER_API_KEY`; IAM is `--iam-url` or `DATALAYER_IAM_URL`.
+
+Who may write which is IAM's rule: you write your own layer, a team's owner the team's, an organization's owner the organization's and its teams'. Nobody writes another person's layer: what an organization decides for one person is said by the team that person is in, and a team is as small as needed.
+
+Every change is checked before it is sent, shown as what it adds, changes and removes, and kept only on your word (`--yes` skips the question, `--dry-run` keeps nothing). A write replaces the version that was read: when somebody changed the layer meanwhile, it is refused.
+
+The accounting case, from the examples:
+
+```bash
+agent-shield policies examples ls
+agent-shield policies assign accounting-organization --org books
+agent-shield policies assign accounting-collaborators --team collaborators --org books
+# The owner's grant: Collaborators draft an entry, each one approved; posting stays refused.
+agent-shield policies tool odoo_accounting_create_draft_journal_entry ask --team collaborators --org books
+# What the agent may buy: 300 EUR a month each, from one supplier, nobody asked within budget.
+agent-shield policies purchasing --org books --amount 300 --suppliers supplies.example --within-budget allow
+```
+
+| Example | For | What it does |
+|---|---|---|
+| `accounting-organization` | organization | Every tool; a person is asked before an entry is posted or anything destructive runs. |
+| `accounting-collaborators` | team | Members read invoices, and neither draft nor post. |
+| `accounting-collaborators-drafting` | team | Members draft an entry, each one approved; posting stays refused. |
+| `purchasing-supplies` | organization | 300 EUR a month for each person, listed suppliers; within budget nobody is asked, the rest is refused. |
+| `purchasing-ask-owner` | organization | 1,000 EUR a week for all, any supplier; each purchase approved, the owner asked over budget. |
+| `organization-governance` | organization | Clients, providers, environments, daily caps, sign-in length, skills, guards. |
+| `team-budget` | team | A smaller day, fewer calls, two sandboxes at once. |
+| `personal-careful` | person | Asked before anything destructive, one client only. |
+| `shield-organization` | organization | The Shield's document: rules, limits, hosts fetched, MCP servers, harnesses, firewall, rates, who resolves a deferral. |
+| `shield-team` | team | The Shield for a team's agents: nothing deleted, sent or bought, a smaller spend. |
+
+Names of tools, clients, providers, environments, skills and hosts in the examples are samples.
+
+In the Datalayer CLI and the agent CLI the same commands are the group `shield`: `datalayer shield policies ls`, `agent shield policies ls`.

@@ -38,13 +38,17 @@ dependencies = [
 agent-shield = "agent_shield.cli:main"
 
 # The Datalayer CLI discovers its extensions through this group: installing
-# agent-shield beside it is what makes `datalayer agent-shield` exist there.
+# agent-shield beside it is what makes `datalayer shield` exist there.
 [project.entry-points."datalayer.cli"]
 agent-shield = "agent_shield.reactor_extension:plugin"
 
-# And through the reactor's own CLI group: `reactor agent-shield` wherever both
+# And through the reactor's own CLI group: `reactor shield` wherever both
 # are installed, with the same plugin doing the extending.
 [project.entry-points."datalayer.reactor.cli"]
+agent-shield = "agent_shield.reactor_extension:plugin"
+
+# And the agent CLI's: `agent shield` wherever both are installed.
+[project.entry-points."agent.cli"]
 agent-shield = "agent_shield.reactor_extension:plugin"
 
 [project.optional-dependencies]
@@ -153,6 +157,7 @@ ignore = ["FBT001", "FBT002", "FBT003", "N818"]
 # C901/E501: the setup command is one long walk, and its sentences are not wrapped.
 "agent_shield/cli.py" = ["B008", "UP045", "S603", "S607", "C901", "E501"]
 "agent_shield/aarm/cli.py" = ["B008", "UP045", "E501"]
+"agent_shield/policies_cli.py" = ["B008", "UP045", "E501"]
 # AARM's test names and expectations are its own sentences, kept whole.
 "agent_shield/aarm/selftest.py" = ["E501"]
 "tests/fixtures/*" = ["T201", "C901", "S101"]
