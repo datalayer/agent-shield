@@ -343,27 +343,88 @@ def install_adapter(entry: Harness, base: Path | None = None) -> Path:
 ABOUT_NAME = "Agent Shield"
 ABOUT_SAYS = "A runtime firewall for every agent."
 ABOUT_DOES = (
-    "Sits between an agent and what it acts on, decides each action by policy",
-    "(allow, ask, deny), and keeps a signed audit of every decision.",
+    "Sits between an agent and what it acts on,",
+    "decides each action by policy (allow, ask, deny),",
+    "and keeps a signed audit of every decision.",
 )
 ABOUT_SITE = "https://agent-shield.datalayer.tech"
-ABOUT_SHIELD = r"""
-    .-----------------.
-    |        |        |
-    |        |        |
-    |--------+--------|
-    |        |        |
-     \       |       /
-      \      |      /
-       '.    |    .'
-         '-. | .-'
-            'v'
-""".strip("\n")
+ABOUT_DATALAYER = "https://datalayer.ai"
+
+# The shield, every row 21 cells wide: rows 1 to 5 hold the check mark between the two walls.
+ABOUT_SHIELD = (
+    "█▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀█",
+    "█              ▄▀   █",
+    "█            ▄▀     █",
+    "█   ▀▄     ▄▀       █",
+    "█     ▀▄ ▄▀         █",
+    "█       ▀           █",
+    "▀█▄               ▄█▀",
+    "  ▀█▄           ▄█▀  ",
+    "    ▀█▄       ▄█▀    ",
+    "      ▀█▄   ▄█▀      ",
+    "        ▀█▄█▀        ",
+    "          ▀          ",
+)
+ABOUT_CHECK_ROWS = range(1, 6)
+# The same shield for a terminal that cannot draw blocks.
+ABOUT_SHIELD_ASCII = (
+    ".-------------------.",
+    "|              ./   |",
+    "|            ./     |",
+    "|   \\.     ./       |",
+    "|     \\. ./         |",
+    "|       v           |",
+    "'\\                 /'",
+    "  '\\             /'  ",
+    "    '\\         /'    ",
+    "      '\\     /'      ",
+    "        '\\ /'        ",
+    "          v          ",
+)
+ABOUT_GAP = "   "
 
 
 def about_lines() -> list[str]:
-    """What ``about`` prints under the shield: the name, the version, what it is, where it is documented."""
-    return [f"{ABOUT_NAME} {__version__}", ABOUT_SAYS, "", *ABOUT_DOES, "", f"Docs: {ABOUT_SITE}"]
+    """What ``about`` says beside the shield: the name and version, what it is, what it does, where to read more."""
+    return [
+        f"{ABOUT_NAME}  {__version__}",
+        ABOUT_SAYS,
+        "",
+        *ABOUT_DOES,
+        "",
+        f"Docs       {ABOUT_SITE}",
+        f"Datalayer  {ABOUT_DATALAYER}",
+    ]
+
+
+def _draws_blocks() -> bool:
+    """Whether the output can draw the block shield (its encoding holds the characters)."""
+    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+    try:
+        "".join(ABOUT_SHIELD).encode(encoding)
+    except (LookupError, UnicodeEncodeError):
+        return False
+    return True
+
+
+def _shield_row(row: str, index: int) -> str:
+    """One row of the shield in its colours: the walls cyan, the check mark green."""
+    wall = {"fg": typer.colors.CYAN, "bold": True}
+    if index not in ABOUT_CHECK_ROWS:
+        return typer.style(row, **wall)
+    check = typer.style(row[1:-1], fg=typer.colors.GREEN, bold=True)
+    return typer.style(row[0], **wall) + check + typer.style(row[-1], **wall)
+
+
+def _about_text(line: str, index: int) -> str:
+    """One line of the text in its colours: the name bold, the labels of the links dim."""
+    if index == 0:
+        name, _, version = line.partition("  ")
+        return typer.style(name, bold=True) + "  " + typer.style(version, fg=typer.colors.CYAN)
+    for label in ("Docs", "Datalayer"):
+        if line.startswith(label + " "):
+            return typer.style(f"{label:<11}", dim=True) + typer.style(line[11:], underline=True)
+    return line
 
 
 @app.command()
@@ -372,15 +433,36 @@ def about(
 ) -> None:
     """Show the Shield's name, its version and what it does."""
     if as_json:
-        said = {"name": ABOUT_NAME, "version": __version__, "about": ABOUT_SAYS, "docs": ABOUT_SITE}
+        said = {
+            "name": ABOUT_NAME,
+            "version": __version__,
+            "about": ABOUT_SAYS,
+            "docs": ABOUT_SITE,
+            "datalayer": ABOUT_DATALAYER,
+        }
         typer.echo(json.dumps(said))
         return
-    typer.echo(typer.style(ABOUT_SHIELD, fg=typer.colors.CYAN, bold=True))
+    shield = ABOUT_SHIELD if _draws_blocks() else ABOUT_SHIELD_ASCII
+    text = about_lines()
+    width = len(shield[0])
+    beside = shutil.get_terminal_size().columns >= width + len(ABOUT_GAP) + 2 + max(len(line) for line in text)
     typer.echo("")
-    name, *rest = about_lines()
-    typer.echo(typer.style(name, bold=True))
-    for line in rest:
-        typer.echo(line)
+    if not beside:
+        # A narrow terminal: the shield, then the text under it.
+        for index, row in enumerate(shield):
+            typer.echo("  " + _shield_row(row, index))
+        typer.echo("")
+        for index, line in enumerate(text):
+            typer.echo("  " + _about_text(line, index))
+        typer.echo("")
+        return
+    top = (len(shield) - len(text)) // 2
+    for index, row in enumerate(shield):
+        at = index - top
+        line = _about_text(text[at], at) if 0 <= at < len(text) else ""
+        drawn = _shield_row(row if line else row.rstrip(), index)
+        typer.echo("  " + drawn + (ABOUT_GAP + line if line else ""))
+    typer.echo("")
 
 
 @app.command()

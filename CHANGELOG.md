@@ -8,7 +8,7 @@
 
 ## 0.2.36
 
-- `agent-shield about`: the name, the version, what the Shield does and where it is documented, under a shield drawn in ASCII; `--json` for the same as data.
+- `agent-shield about`: a shield with its check mark, drawn in blocks (plain ASCII where the terminal cannot), beside the name, the version, what the Shield does and the links to its docs and to datalayer.ai; under it on a narrow terminal; `--json` for the same as data.
 
 ## 0.2.35
 

@@ -245,15 +245,24 @@ def test_every_description_keeps_the_house_style():
 
 def test_about_says_the_name_the_version_and_draws_a_shield():
     from agent_shield.__version__ import __version__
-    from agent_shield.cli import ABOUT_SHIELD, app
+    from agent_shield.cli import ABOUT_SHIELD, ABOUT_SHIELD_ASCII, about_lines, app
 
     said = CliRunner().invoke(app, ["about"])
     assert said.exit_code == 0, said.output
-    assert f"Agent Shield {__version__}" in said.output
-    assert "A runtime firewall for every agent." in said.output
-    assert ABOUT_SHIELD in said.output
-    # A shield a terminal draws: plain ASCII, no line wider than the text under it.
-    assert ABOUT_SHIELD.isascii() and max(len(line) for line in ABOUT_SHIELD.splitlines()) <= 24
+    assert f"Agent Shield  {__version__}" in said.output
+    for line in about_lines():
+        assert line in said.output
+    assert "https://agent-shield.datalayer.tech" in said.output and "https://datalayer.ai" in said.output
+    drawn = ABOUT_SHIELD if ABOUT_SHIELD[0] in said.output else ABOUT_SHIELD_ASCII
+    for row in drawn:
+        assert row.rstrip() in said.output
+
+    # Both shields are one grid: every row as wide as the first, the plain one in ASCII.
+    for shield in (ABOUT_SHIELD, ABOUT_SHIELD_ASCII):
+        assert len(shield) == 12 and {len(row) for row in shield} == {21}
+    assert all(row.isascii() for row in ABOUT_SHIELD_ASCII)
+    # Beside the shield, the text fits an 80-column terminal.
+    assert 2 + 21 + 3 + max(len(line) for line in about_lines()) <= 80
 
     as_json = CliRunner().invoke(app, ["about", "--json"])
     assert json.loads(as_json.output) == {
@@ -261,4 +270,5 @@ def test_about_says_the_name_the_version_and_draws_a_shield():
         "version": __version__,
         "about": "A runtime firewall for every agent.",
         "docs": "https://agent-shield.datalayer.tech",
+        "datalayer": "https://datalayer.ai",
     }
