@@ -13,6 +13,7 @@ title: CLI
 | `agent-shield serve --host HOST --port PORT --token-env NAME --harness ID --bridge --workspace DIR --policy FILE --audit FILE --env NAME --idle SECONDS --dogwood FILE.dw --dogwood-mode enforce\|log_only --verbose -- <command>` | The proxy as a server over WebSocket and ACP Streamable HTTP, one harness per connection; `--harness` (repeatable) serves the register's at `/acp/<id>`; `--bridge` relays with no Shield (the sidecar). `--dogwood` as for `run`, local-only. |
 | `agent-shield connect URL --token-env NAME` | A served Shield as a local stdio agent. |
 | `agent-shield log --last N --json --audit FILE` | The audit's last rows. |
+| `agent-shield about --json` | The Shield's name, its version and what it does, under a shield drawn in ASCII. |
 | `agent-shield policy show --policy FILE --workspace DIR` | Every line of the policy in force and where it came from; the registration and what a standalone Shield cannot have; PAP's availability. |
 | `agent-shield policy schema` | The JSON Schema. |
 | `agent-shield policy init --force` | The default policy (a path may follow). |

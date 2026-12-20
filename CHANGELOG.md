@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 0.2.36
+
+- `agent-shield about`: the name, the version, what the Shield does and where it is documented, under a shield drawn in ASCII; `--json` for the same as data.
+
 ## 0.2.35
 
 - **`agent-shield policies`:** the policy layers of the signed-in person on Datalayer, their own, their teams' and their organizations': `ls`, `rules`, `show`, `in-force`, `assign` (an example or a file, `--merge`), `tool` (allow, ask, deny, inherit), `set` and `unset` (every rule a layer holds, a document read from a file), `purchasing`, `rm`. Each change is checked before it is sent, shown, and replaces the version that was read (`agent_shield.saas.layers`).

@@ -241,3 +241,24 @@ def test_every_description_keeps_the_house_style():
     assert reactor_cli.help_style_violations(host) == []
     listing = runner.invoke(host, ["--help"], env={"COLUMNS": "120", "NO_COLOR": "1", "TERM": "dumb"}).output
     assert "A runtime firewall for every agent." in listing and "Run any ACP agent" not in listing
+
+
+def test_about_says_the_name_the_version_and_draws_a_shield():
+    from agent_shield.__version__ import __version__
+    from agent_shield.cli import ABOUT_SHIELD, app
+
+    said = CliRunner().invoke(app, ["about"])
+    assert said.exit_code == 0, said.output
+    assert f"Agent Shield {__version__}" in said.output
+    assert "A runtime firewall for every agent." in said.output
+    assert ABOUT_SHIELD in said.output
+    # A shield a terminal draws: plain ASCII, no line wider than the text under it.
+    assert ABOUT_SHIELD.isascii() and max(len(line) for line in ABOUT_SHIELD.splitlines()) <= 24
+
+    as_json = CliRunner().invoke(app, ["about", "--json"])
+    assert json.loads(as_json.output) == {
+        "name": "Agent Shield",
+        "version": __version__,
+        "about": "A runtime firewall for every agent.",
+        "docs": "https://agent-shield.datalayer.tech",
+    }

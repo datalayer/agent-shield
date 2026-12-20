@@ -340,6 +340,49 @@ def install_adapter(entry: Harness, base: Path | None = None) -> Path:
     return executable
 
 
+ABOUT_NAME = "Agent Shield"
+ABOUT_SAYS = "A runtime firewall for every agent."
+ABOUT_DOES = (
+    "Sits between an agent and what it acts on, decides each action by policy",
+    "(allow, ask, deny), and keeps a signed audit of every decision.",
+)
+ABOUT_SITE = "https://agent-shield.datalayer.tech"
+ABOUT_SHIELD = r"""
+    .-----------------.
+    |        |        |
+    |        |        |
+    |--------+--------|
+    |        |        |
+     \       |       /
+      \      |      /
+       '.    |    .'
+         '-. | .-'
+            'v'
+""".strip("\n")
+
+
+def about_lines() -> list[str]:
+    """What ``about`` prints under the shield: the name, the version, what it is, where it is documented."""
+    return [f"{ABOUT_NAME} {__version__}", ABOUT_SAYS, "", *ABOUT_DOES, "", f"Docs: {ABOUT_SITE}"]
+
+
+@app.command()
+def about(
+    as_json: bool = typer.Option(False, "--json", help="Print the name, the version and the description as JSON."),
+) -> None:
+    """Show the Shield's name, its version and what it does."""
+    if as_json:
+        said = {"name": ABOUT_NAME, "version": __version__, "about": ABOUT_SAYS, "docs": ABOUT_SITE}
+        typer.echo(json.dumps(said))
+        return
+    typer.echo(typer.style(ABOUT_SHIELD, fg=typer.colors.CYAN, bold=True))
+    typer.echo("")
+    name, *rest = about_lines()
+    typer.echo(typer.style(name, bold=True))
+    for line in rest:
+        typer.echo(line)
+
+
 @app.command()
 def setup(
     harness: str = typer.Option(
