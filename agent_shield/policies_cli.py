@@ -2,10 +2,12 @@
 #
 # BSD 3-Clause License
 
-"""`agent-shield policies`: the policies of the people, teams and organizations the caller reaches.
+"""`agent-shield policies`: the policies of the people, teams, organizations and agents the caller reaches.
 
 A policy is kept per subject, as a layer: an organization's, a team's, the
-caller's own. Each only narrows what is above it. The commands list the
+caller's own, an agent's own. Each only narrows what is above it. An agent
+runs for one entity (a team, an organization or a person): that entity's
+layers apply, then the agent's own, which only narrows. The commands list the
 layers the signed-in person may read, show one, assign a whole document (an
 example or a file) to a subject, change one rule or one tool's word, set the
 organization's purchasing rule, and remove a layer. Every change is shown
@@ -13,6 +15,8 @@ before it is kept, and replaces the version that was read.
 
 A person's own layer is theirs alone to write. What an organization decides
 for one person is said by the team they are in: a team is as small as needed.
+An agent's layer is written by the agent's owner: `--agent UID` names the
+agent, and IAM decides who may write it.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import yaml
 from agent_shield.policy import edited_rules, layer_tools
 from agent_shield.policy.examples import EXAMPLES, example
 from agent_shield.saas.layers import (
+    AGENT,
     ORGANIZATION,
     PERSONAL,
     RULE_SAYS,
@@ -44,10 +49,10 @@ from agent_shield.saas.layers import (
 policies_app = typer.Typer(
     name="policies",
     help=(
-        "The policies of the people, teams and organizations you reach on Datalayer: list them, show one, "
+        "The policies of the people, teams, organizations and agents you reach on Datalayer: list them, show one, "
         "assign a document, change a rule or a tool, set purchasing, remove one; and examples to start from."
     ),
-    short_help="Policies per person, team and organization on Datalayer.",
+    short_help="Policies per person, team, organization and agent on Datalayer.",
     no_args_is_help=True,
 )
 examples_app = typer.Typer(
@@ -59,6 +64,7 @@ IamUrl = typer.Option("", "--iam-url", help="Where IAM is. Default: DATALAYER_IA
 Me = typer.Option(False, "--me", help="Your own layer.")
 Org = typer.Option("", "--org", help="An organization of yours, by handle or uid.")
 Team = typer.Option("", "--team", help="A team of yours, by handle or uid (with --org when two share a handle).")
+Agent = typer.Option("", "--agent", help="An agent, by uid: its own layer, which its owner writes.")
 Yes = typer.Option(False, "--yes", "-y", help="Keep the change without asking.")
 DryRun = typer.Option(False, "--dry-run", help="Show the change and keep nothing.")
 
@@ -100,18 +106,23 @@ def _named(subjects: list[Subject], scope: str, word: str, organization: str = "
     return found[0]
 
 
-def _target(subjects: list[Subject], me: bool, org: str, team: str) -> Subject:
-    """The one subject the options name: --me, --org, or --team (which --org may narrow)."""
+def _target(layers: Layers, me: bool, org: str, team: str, agent: str) -> Subject:
+    """The one subject the options name: --me, --org, --team (which --org may narrow), or --agent."""
+    if agent:
+        if me or org or team:
+            refuse("--agent is the agent's own layer: it goes with none of --me, --org or --team")
+        # The agents a person reaches are not memberships: the agent is named by its uid, and IAM decides.
+        return Subject(AGENT, agent)
     if me and (org or team):
         refuse("--me is your own layer: it goes with neither --org nor --team")
+    if not (me or org or team):
+        refuse("say whose policy: --me, --org, --team or --agent")
+    subjects = _subjects(layers)
     if me:
         return subjects[0]
     if team:
         return _named(subjects, TEAM, team, org)
-    if org:
-        return _named(subjects, ORGANIZATION, org)
-    refuse("say whose policy: --me, --org or --team")
-    raise AssertionError  # pragma: no cover
+    return _named(subjects, ORGANIZATION, org)
 
 
 def _read(layers: Layers, subject: Subject) -> Layer:
@@ -124,6 +135,10 @@ def _read(layers: Layers, subject: Subject) -> Layer:
 
 def _whose(subject: Subject) -> str:
     return "your own layer" if subject.scope == PERSONAL else f"the {subject.scope} {subject.label}"
+
+
+def _target_of(layers: Layers, me: bool, org: str, team: str, agent: str) -> Layer:
+    return _read(layers, _target(layers, me, org, team, agent))
 
 
 def _yaml(rules: Any) -> str:
@@ -157,7 +172,8 @@ def _keep(layers: Layers, layer: Layer, rules: dict[str, Any], *, yes: bool, dry
     if dry_run:
         say(f"dry run: {_whose(subject)} is left as it was")
         return
-    if not subject.writes:
+    # An agent's layer is its owner's to write, and no membership says who that is: IAM decides.
+    if subject.scope != AGENT and not subject.writes:
         say(f"your roles in {subject.label} do not say you may write its policy: IAM decides")
     if not yes and not typer.confirm(f"Keep this as {_whose(subject)}?", err=True):
         refuse("nothing was changed", 1)
@@ -233,12 +249,13 @@ def policies_show(
     me: bool = Me,
     org: str = Org,
     team: str = Team,
+    agent: str = Agent,
     iam_url: str = IamUrl,
     as_json: bool = typer.Option(False, "--json", help="As JSON."),
 ) -> None:
     """One layer's rules as they are kept, and each tool's word in it."""
     layers = _layers(iam_url)
-    layer = _read(layers, _target(_subjects(layers), me, org, team))
+    layer = _target_of(layers, me, org, team, agent)
     if as_json:
         typer.echo(
             json.dumps(
@@ -263,14 +280,17 @@ def policies_show(
 
 
 @policies_app.command("in-force")
-def policies_in_force(iam_url: str = IamUrl) -> None:
-    """What applies to you now: Shield documents and permission layers, as JSON."""
+def policies_in_force(
+    agent: str = typer.Option("", "--agent", help="An agent, by uid: what applies to it, not to you."),
+    iam_url: str = IamUrl,
+) -> None:
+    """What applies to you, or to one agent: Shield documents and permission layers, as JSON."""
     layers = _layers(iam_url)
-    me = _subjects(layers)[0]
     try:
-        typer.echo(json.dumps(layers.in_force(me.uid), indent=2))
+        answer = layers.in_force_for_agent(agent) if agent else layers.in_force(_subjects(layers)[0].uid)
     except LayersUnavailable as unavailable:
         refuse(str(unavailable), 1)
+    typer.echo(json.dumps(answer, indent=2))
 
 
 # -- writing -------------------------------------------------------------------------------
@@ -284,6 +304,7 @@ def policies_assign(
     me: bool = Me,
     org: str = Org,
     team: str = Team,
+    agent: str = Agent,
     merge: bool = typer.Option(
         False, "--merge", help="Keep the layer's other rules: only the document's rules change."
     ),
@@ -291,7 +312,7 @@ def policies_assign(
     dry_run: bool = DryRun,
     iam_url: str = IamUrl,
 ) -> None:
-    """Assign a policy to yourself, a team or an organization: the document becomes its layer."""
+    """Assign a policy to you, a team, an organization or an agent: it becomes its layer."""
     if source in EXAMPLES:
         rules, scope = example(source).rules, example(source).scope
     else:
@@ -302,7 +323,7 @@ def policies_assign(
         if not isinstance(rules, dict):
             refuse(f"{path} is not a mapping of rules")
     layers = _layers(iam_url)
-    layer = _read(layers, _target(_subjects(layers), me, org, team))
+    layer = _target_of(layers, me, org, team, agent)
     if scope and scope != layer.subject.scope:
         refuse(f"{source} is a policy for a {scope}, and this is {_whose(layer.subject)}")
     _keep(layers, layer, {**layer.rules, **rules} if merge else rules, yes=yes, dry_run=dry_run)
@@ -317,13 +338,14 @@ def policies_tool(
     me: bool = Me,
     org: str = Org,
     team: str = Team,
+    agent: str = Agent,
     yes: bool = Yes,
     dry_run: bool = DryRun,
     iam_url: str = IamUrl,
 ) -> None:
     """One tool's word in one layer, and nothing else changed."""
     layers = _layers(iam_url)
-    layer = _read(layers, _target(_subjects(layers), me, org, team))
+    layer = _target_of(layers, me, org, team, agent)
     try:
         rules = edited_rules(layer.rules, tool, decision)
     except ValueError as refused:
@@ -340,6 +362,7 @@ def policies_set(
     me: bool = Me,
     org: str = Org,
     team: str = Team,
+    agent: str = Agent,
     yes: bool = Yes,
     dry_run: bool = DryRun,
     iam_url: str = IamUrl,
@@ -348,7 +371,7 @@ def policies_set(
     if rule not in RULES:
         refuse(f"{rule!r} is not a rule of a layer: `policies rules` lists them")
     layers = _layers(iam_url)
-    layer = _read(layers, _target(_subjects(layers), me, org, team))
+    layer = _target_of(layers, me, org, team, agent)
     _keep(layers, layer, {**layer.rules, rule: _value(value)}, yes=yes, dry_run=dry_run)
 
 
@@ -358,13 +381,14 @@ def policies_unset(
     me: bool = Me,
     org: str = Org,
     team: str = Team,
+    agent: str = Agent,
     yes: bool = Yes,
     dry_run: bool = DryRun,
     iam_url: str = IamUrl,
 ) -> None:
     """Take one rule out of one layer: it then says nothing about it."""
     layers = _layers(iam_url)
-    layer = _read(layers, _target(_subjects(layers), me, org, team))
+    layer = _target_of(layers, me, org, team, agent)
     if rule not in layer.rules:
         refuse(f"{_whose(layer.subject)} has no {rule}", 1)
     _keep(layers, layer, {key: kept for key, kept in layer.rules.items() if key != rule}, yes=yes, dry_run=dry_run)
@@ -410,10 +434,12 @@ def policies_purchasing(
 
 
 @policies_app.command("rm")
-def policies_rm(me: bool = Me, org: str = Org, team: str = Team, yes: bool = Yes, iam_url: str = IamUrl) -> None:
+def policies_rm(
+    me: bool = Me, org: str = Org, team: str = Team, agent: str = Agent, yes: bool = Yes, iam_url: str = IamUrl
+) -> None:
     """Remove a whole layer: it then narrows nothing."""
     layers = _layers(iam_url)
-    layer = _read(layers, _target(_subjects(layers), me, org, team))
+    layer = _target_of(layers, me, org, team, agent)
     if not layer.written:
         refuse(f"{_whose(layer.subject)} has no policy", 1)
     _keep(layers, layer, {}, yes=yes, dry_run=False)

@@ -8,8 +8,10 @@
  * Per tool, per person: *allow*, *ask* or *deny* (shown as Off), said at
  * layers, as `agent_shield.policy.tools` decides it in Python.
  *
- * The layers are the organization's, its team's, then the person's own
- * (`toolLayers`). Each layer is a small document of tool rules:
+ * The layers are the organization's, its team's, the person's own, then the
+ * agent's own when the call is an agent's (`toolLayers`). An agent runs for
+ * one entity (a team, an organization or a person): only that entity's layers
+ * apply, then the agent's. Each layer is a small document of tool rules:
  *
  *     {
  *       "toolDenylist": ["odoo_accounting_post_journal_entry"],
@@ -29,10 +31,11 @@ import type { Verdict } from './policy.js';
 export const LEVEL_ORGANIZATION = 'organization';
 export const LEVEL_TEAM = 'team';
 export const LEVEL_PERSONAL = 'personal';
-export const TOOL_LEVELS = [LEVEL_PERSONAL, LEVEL_ORGANIZATION, LEVEL_TEAM] as const;
+export const LEVEL_AGENT = 'agent';
+export const TOOL_LEVELS = [LEVEL_PERSONAL, LEVEL_ORGANIZATION, LEVEL_TEAM, LEVEL_AGENT] as const;
 export type ToolLevel = (typeof TOOL_LEVELS)[number];
-/** The levels in the order they narrow: what an organization says, a team and a person only tighten. */
-export const LEVELS_STRICTEST_FIRST: readonly ToolLevel[] = [LEVEL_ORGANIZATION, LEVEL_TEAM, LEVEL_PERSONAL];
+/** The levels in the order they narrow: what an organization says, a team, a person and an agent only tighten. */
+export const LEVELS_STRICTEST_FIRST: readonly ToolLevel[] = [LEVEL_ORGANIZATION, LEVEL_TEAM, LEVEL_PERSONAL, LEVEL_AGENT];
 
 /** What a layer says of one tool. */
 export type ToolDecision = Verdict;
@@ -67,17 +70,20 @@ export interface ToolVerdict {
   layer: string;
   rule: string;
   detail: string;
-  /** The layer's subject: the organization's, the team's or the person's uid; empty for the default. */
+  /** The layer's subject: the organization's, the team's, the person's or the agent's uid; empty for the default. */
   subject: string;
 }
 
 /** `<layer>: <rule>`, what an audit row says. */
 export const verdictReason = (verdict: Pick<ToolVerdict, 'layer' | 'rule'>): string => `${verdict.layer}: ${verdict.rule}`;
 
-/** The layers a call's tool rules come from, in the order they narrow: a team only within an organization. */
+/**
+ * The layers a call's tool rules come from, in the order they narrow: a team only within an organization,
+ * and the agent's own last, when the call is an agent's.
+ */
 export function toolLayers(
   personUid: string,
-  scope: { organizationUid?: string; teamUid?: string } = {}
+  scope: { organizationUid?: string; teamUid?: string; agentUid?: string } = {}
 ): Array<[ToolLevel, string]> {
   const layers: Array<[ToolLevel, string]> = [];
   if (scope.organizationUid) {
@@ -87,6 +93,9 @@ export function toolLayers(
     }
   }
   layers.push([LEVEL_PERSONAL, String(personUid ?? '')]);
+  if (scope.agentUid) {
+    layers.push([LEVEL_AGENT, scope.agentUid]);
+  }
   return layers;
 }
 
@@ -278,9 +287,11 @@ export const layerWords = (layer: string): string =>
       ? 'your team'
       : layer === LEVEL_PERSONAL
         ? 'you'
-        : layer === DEFAULT_LAYER
-          ? 'the default'
-          : layer || 'a rule';
+        : layer === LEVEL_AGENT
+          ? 'the agent'
+          : layer === DEFAULT_LAYER
+            ? 'the default'
+            : layer || 'a rule';
 
 /**
  * Whether a stricter level already decided a tool, so that `level`'s word

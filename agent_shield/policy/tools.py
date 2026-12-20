@@ -5,8 +5,11 @@
 """Per tool, per person: *allow*, *ask* or *deny*, said at layers.
 
 An MCP gateway decides each tool call from the layers that govern the
-caller, in the order they narrow: the organization's, its team's, then the
-person's own (:func:`tool_layers`). Each layer is a small document of tool
+caller, in the order they narrow: the organization's, its team's, the
+person's own, then the agent's own when the call is an agent's
+(:func:`tool_layers`). An agent runs for one entity (a team, an organization
+or a person), and only that entity's layers apply, then the agent's: its
+owner's other memberships do not. Each layer is a small document of tool
 rules:
 
     {
@@ -43,7 +46,10 @@ from .model import Verdict
 LEVEL_ORGANIZATION = "organization"
 LEVEL_TEAM = "team"
 LEVEL_PERSONAL = "personal"
-TOOL_LEVELS: tuple[str, ...] = (LEVEL_PERSONAL, LEVEL_ORGANIZATION, LEVEL_TEAM)
+LEVEL_AGENT = "agent"
+TOOL_LEVELS: tuple[str, ...] = (LEVEL_PERSONAL, LEVEL_ORGANIZATION, LEVEL_TEAM, LEVEL_AGENT)
+#: The levels in the order they narrow: each only tightens what the ones before it say.
+LEVELS_STRICTEST_FIRST: tuple[str, ...] = (LEVEL_ORGANIZATION, LEVEL_TEAM, LEVEL_PERSONAL, LEVEL_AGENT)
 
 #: What a layer says of one tool; ``inherit`` clears its word (:func:`edited_rules`).
 TOOL_DECISIONS: tuple[Verdict, ...] = ("allow", "ask", "deny")
@@ -72,7 +78,7 @@ class ToolVerdict:
     layer: str
     rule: str
     detail: str
-    #: The layer's subject: the organization's, the team's or the person's uid; empty for the default.
+    #: The layer's subject: the organization's, the team's, the person's or the agent's uid; empty for the default.
     subject: str = ""
 
     @property
@@ -90,11 +96,15 @@ class ToolVerdict:
         }
 
 
-def tool_layers(person_uid: str, *, organization_uid: str = "", team_uid: str = "") -> list[tuple[str, str]]:
+def tool_layers(
+    person_uid: str, *, organization_uid: str = "", team_uid: str = "", agent_uid: str = ""
+) -> list[tuple[str, str]]:
     """The layers a call's tool rules come from, in the order they narrow.
 
     The organization's and its team's when the call is made for an
-    organization (a team only within one), then always the person's own.
+    organization (a team only within one), then always the person's own,
+    then the agent's own when the call is an agent's: the innermost, it only
+    narrows.
     """
     layers: list[tuple[str, str]] = []
     if organization_uid:
@@ -102,6 +112,8 @@ def tool_layers(person_uid: str, *, organization_uid: str = "", team_uid: str = 
         if team_uid:
             layers.append((LEVEL_TEAM, team_uid))
     layers.append((LEVEL_PERSONAL, str(person_uid or "")))
+    if agent_uid:
+        layers.append((LEVEL_AGENT, agent_uid))
     return layers
 
 
@@ -225,6 +237,8 @@ __all__ = [
     "DEFAULT_LAYER",
     "DESTRUCTIVE_SENTINEL",
     "INHERIT",
+    "LEVELS_STRICTEST_FIRST",
+    "LEVEL_AGENT",
     "LEVEL_ORGANIZATION",
     "LEVEL_PERSONAL",
     "LEVEL_TEAM",

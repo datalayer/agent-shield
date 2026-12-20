@@ -13,7 +13,7 @@ An MCP gateway in front of an agent decides two things the policy document does 
 
 ## Allow, Ask or Off, per person and per tool
 
-Each tool gets one of three words at a layer: **allow** (it runs), **ask** (a person approves each call first) or **deny** (off). The layers are the organization's, its team's, then the person's own, in that order (`agent_shield.policy.tool_layers`). A layer is a small document:
+Each tool gets one of three words at a layer: **allow** (it runs), **ask** (a person approves each call first) or **deny** (off). The layers are the organization's, its team's, the person's own, then the agent's own when the call is an agent's, in that order (`agent_shield.policy.tool_layers`). An agent runs for one entity (a team, an organization or a person): only that entity's layers apply, then the agent's. A layer is a small document:
 
 ```json
 {

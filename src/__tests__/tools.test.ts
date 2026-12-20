@@ -36,6 +36,22 @@ test('an organization call reads the organization, its team, then the person', (
   assert.deepEqual(toolLayers('leo', { teamUid: 'team' }), [['personal', 'leo']]);
 });
 
+test("an agent's own layer comes last, after the entity it runs for, and only narrows", () => {
+  assert.deepEqual(toolLayers('sarah', { organizationUid: 'org', teamUid: 'team', agentUid: 'agent-1' }), [
+    ['organization', 'org'],
+    ['team', 'team'],
+    ['personal', 'sarah'],
+    ['agent', 'agent-1']
+  ]);
+  assert.deepEqual(toolLayers('sarah', { agentUid: 'agent-1' }), [
+    ['personal', 'sarah'],
+    ['agent', 'agent-1']
+  ]);
+  assert.equal(layerWords('agent'), 'the agent');
+  assert.equal(decidedAbove({ decision: 'deny', layer: 'team' }, 'agent'), true);
+  assert.equal(decidedAbove({ decision: 'deny', layer: 'agent' }, 'personal'), false);
+});
+
 test('what one layer says', () => {
   const denied = layerSays('x', { toolDenylist: ['x'] }, { layer: 'team', subject: 't' });
   assert.deepEqual([denied?.decision, denied?.rule, denied?.subject], ['deny', 'toolDenylist', 't']);

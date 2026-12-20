@@ -93,6 +93,24 @@ def test_a_refusal_on_the_persons_own_layer_wins_over_the_teams_allow() -> None:
     assert (drafted.decision, drafted.layer, drafted.subject) == ("deny", "personal", LEO)
 
 
+def test_the_accounting_agents_own_layer_never_posts_even_for_sarah_and_cannot_reopen_what_the_team_denies() -> None:
+    agent = "agent-accounting"
+    books = Books()
+    books.rules[("agent", agent)] = {"approvalPolicy": {READ: "allow", DRAFT: "allow"}, "toolDenylist": [POST]}
+
+    def through_the_agent(person: str, tool: str, *, team: str = ""):
+        layers = tool_layers(person, organization_uid=ORG, team_uid=team, agent_uid=agent)
+        return tool_verdict(tool, [(name, uid, books.rules.get((name, uid), {})) for name, uid in layers])
+
+    posted = through_the_agent(SARAH, POST)
+    assert (posted.decision, posted.layer, posted.subject) == ("deny", "agent", agent)
+    assert books.decide(SARAH, POST).decision == "allow"  # Sarah posts herself; the agent never does.
+    # The agent allows drafting; the team denies it to Leo, and the strictest word wins.
+    drafted = through_the_agent(LEO, DRAFT, team=TEAM)
+    assert (drafted.decision, drafted.layer, drafted.subject) == ("deny", "team", TEAM)
+    assert through_the_agent(LEO, READ, team=TEAM).decision == "allow"
+
+
 def test_a_tool_nobody_decided_falls_to_its_default() -> None:
     books = Books()
     said = books.decide(LEO, "odoo_accounting_list_journals", team=TEAM)

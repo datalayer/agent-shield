@@ -10,6 +10,9 @@ import pytest
 
 from agent_shield.policy import (
     DEFAULT_LAYER,
+    LEVEL_AGENT,
+    LEVELS_STRICTEST_FIRST,
+    TOOL_LEVELS,
     edited_rules,
     is_destructive,
     layer_says,
@@ -30,6 +33,32 @@ class TestTheLayers:
     def test_a_personal_call_reads_the_person_only_and_a_team_needs_its_organization(self) -> None:
         assert tool_layers("leo") == [("personal", "leo")]
         assert tool_layers("leo", team_uid="team") == [("personal", "leo")]
+
+    def test_an_agents_own_layer_comes_last_after_the_entity_it_runs_for(self) -> None:
+        assert tool_layers("sarah", organization_uid="org", team_uid="team", agent_uid="agent-1") == [
+            ("organization", "org"),
+            ("team", "team"),
+            ("personal", "sarah"),
+            ("agent", "agent-1"),
+        ]
+        assert tool_layers("sarah", agent_uid="agent-1") == [("personal", "sarah"), ("agent", "agent-1")]
+        assert tool_layers("sarah", agent_uid="") == [("personal", "sarah")]
+
+    def test_the_levels_name_the_agent_and_narrow_down_to_it(self) -> None:
+        assert set(TOOL_LEVELS) == set(LEVELS_STRICTEST_FIRST) == {"organization", "team", "personal", LEVEL_AGENT}
+        assert LEVELS_STRICTEST_FIRST[-1] == LEVEL_AGENT == "agent"
+
+    def test_an_agents_layer_only_narrows(self) -> None:
+        layers = tool_layers("sarah", organization_uid="org", agent_uid="agent-1")
+        rules = {
+            "organization": {"toolDenylist": ["post"]},
+            "personal": {},
+            "agent": {"approvalPolicy": {"post": "allow", "draft": "ask"}},
+        }
+        said = tool_verdict("post", [(n, u, rules[n]) for n, u in layers])
+        assert (said.decision, said.layer) == ("deny", "organization")
+        drafted = tool_verdict("draft", [(n, u, rules[n]) for n, u in layers])
+        assert (drafted.decision, drafted.layer, drafted.subject) == ("ask", "agent", "agent-1")
 
 
 class TestWhatOneLayerSays:

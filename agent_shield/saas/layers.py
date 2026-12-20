@@ -4,12 +4,19 @@
 
 """The policy layers a person may reach on Datalayer, read and written over HTTP.
 
-A layer is the policy of one subject: an organization, a team, or the person
-themself. IAM keeps them, composes them (each only narrows what is above it)
-and decides who may write which: a person their own, a team's owner the
-team's, an organization's owner the organization's and its teams'. Nobody
-writes another person's layer: what one person may do, as its organization
-decides it, is said by the team they are in.
+A layer is the policy of one subject: an organization, a team, the person
+themself, or one agent. IAM keeps them, composes them (each only narrows what
+is above it) and decides who may write which: a person their own, a team's
+owner the team's, an organization's owner the organization's and its teams',
+an agent's owner the agent's. Nobody writes another person's layer: what one
+person may do, as its organization decides it, is said by the team they are
+in.
+
+An agent runs for one entity: a team (its organization's layer and the
+team's apply), an organization (its layer), or a person (their own layer).
+Its owner's other memberships do not apply. The agent's own layer is the
+innermost: it only narrows what its entity says. The agents a person reaches
+are not listed here: one is addressed by its uid.
 
 This module is the client: who the caller is and what they are a member of,
 a layer's rules with their version, a write that names the version it
@@ -35,7 +42,10 @@ from agent_shield.policy.purchasing import PurchasingRefused
 ORGANIZATION = "organization"
 TEAM = "team"
 PERSONAL = "personal"
-SCOPES = (ORGANIZATION, TEAM, PERSONAL)
+AGENT = "agent"
+SCOPES = (ORGANIZATION, TEAM, PERSONAL, AGENT)
+#: The Shield document's own scope, by the layer that holds it: an agent's says `session`.
+SHIELD_SCOPE = {ORGANIZATION: "organization", TEAM: "team", AGENT: "session"}
 
 #: Where IAM is said, and the caller's key.
 IAM_URL_ENV = "DATALAYER_IAM_URL"
@@ -45,6 +55,8 @@ _ROUTE = "/api/iam/v1/mcp-policies/{scope}/{uid}"
 _MEMBERSHIPS = "/api/iam/v1/memberships"
 _IN_FORCE = "/api/iam/v1/mcp-policies/shield/accounts/{uid}"
 _PERMISSIONS = "/api/iam/v1/mcp-policies/agent-permissions/accounts/{uid}"
+_AGENT_IN_FORCE = "/api/iam/v1/mcp-policies/shield/agents/{uid}"
+_AGENT_PERMISSIONS = "/api/iam/v1/mcp-policies/agent-permissions/agents/{uid}"
 
 #: Every rule a layer may hold, by what its value is.
 LIST_RULES = ("toolDenylist", "toolAllowlist", "allowedClients", "allowedProviders", "allowedEnvironments")
@@ -92,7 +104,7 @@ class LayersUnavailable(RuntimeError):
 
 @dataclass(frozen=True)
 class Subject:
-    """Whose layer: an organization, a team, or the caller."""
+    """Whose layer: an organization, a team, the caller, or an agent."""
 
     scope: str
     uid: str
@@ -182,7 +194,7 @@ def _approvals(key: str, value: Any, _scope: str) -> Any:
 
 def _purchasing(_key: str, value: Any, scope: str) -> Any:
     if scope != ORGANIZATION:
-        raise LayerRefused("the purchasing rule is the organization's: a team or a person has none")
+        raise LayerRefused("the purchasing rule is the organization's: a team, a person or an agent has none")
     try:
         return purchasing_rule(value)
     except PurchasingRefused as refused:
@@ -190,11 +202,11 @@ def _purchasing(_key: str, value: Any, scope: str) -> Any:
 
 
 def _shield(key: str, value: Any, scope: str) -> Any:
-    if scope == PERSONAL:
-        raise LayerRefused("a Shield policy is an organization's or a team's: a person's layer has none")
-    said = _document(value, key).get("scope")
-    if said != scope:
-        raise LayerRefused(f"the Shield policy of a {scope} says `scope: {scope}`, not {said!r}")
+    if scope not in SHIELD_SCOPE:
+        raise LayerRefused("a Shield policy is an organization's, a team's or an agent's: a person's layer has none")
+    said, expected = _document(value, key).get("scope"), SHIELD_SCOPE[scope]
+    if said != expected:
+        raise LayerRefused(f"the {scope}'s Shield policy says `scope: {expected}`, not {said!r}")
     try:
         parse_policy(dict(value), f"the {scope}'s Shield policy")
     except PolicyRefused as refused:
@@ -330,9 +342,16 @@ class Layers:
 
     def in_force(self, account_uid: str) -> dict[str, Any]:
         """What applies to the account: the Shield documents and the permission layers, strictest first."""
-        quoted = urllib.parse.quote(account_uid, safe="")
-        _, shield = self._call("GET", _IN_FORCE.format(uid=quoted))
-        _, permissions = self._call("GET", _PERMISSIONS.format(uid=quoted))
+        return self._in_force(_IN_FORCE, _PERMISSIONS, account_uid)
+
+    def in_force_for_agent(self, agent_uid: str) -> dict[str, Any]:
+        """What applies to the agent: its entity's layers then its own, the Shield documents and permission layers."""
+        return self._in_force(_AGENT_IN_FORCE, _AGENT_PERMISSIONS, agent_uid)
+
+    def _in_force(self, shield_route: str, permissions_route: str, uid: str) -> dict[str, Any]:
+        quoted = urllib.parse.quote(uid, safe="")
+        _, shield = self._call("GET", shield_route.format(uid=quoted))
+        _, permissions = self._call("GET", permissions_route.format(uid=quoted))
         return {
             "shield": list((shield or {}).get("policies") or []),
             "permissions": list((permissions or {}).get("layers") or []),
@@ -358,6 +377,7 @@ def _refusal(error: urllib.error.HTTPError, method: str, path: str) -> str:
 
 
 __all__ = [
+    "AGENT",
     "IAM_URL_ENV",
     "KEY_ENVS",
     "ORGANIZATION",
@@ -365,6 +385,7 @@ __all__ = [
     "RULES",
     "RULE_SAYS",
     "SCOPES",
+    "SHIELD_SCOPE",
     "TEAM",
     "Layer",
     "LayerRefused",

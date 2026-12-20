@@ -56,6 +56,8 @@ class Iam:
             return 200, MEMBERSHIPS
         if "/accounts/" in route:
             return 200, {"policies": [{"scope": "organization"}], "layers": [{"scope": "team"}]}
+        if "/agents/" in route:
+            return 200, {"policies": [{"scope": "team"}, {"scope": "session"}], "layers": [{"scope": "agent"}]}
         key = route.removeprefix("/api/iam/v1/mcp-policies/")
         kept = self.kept.get(key)
         if method == "GET":
@@ -212,7 +214,7 @@ def test_every_example_is_a_layer_that_can_be_kept_for_its_scope_and_is_written_
         assert checked(item.rules, item.scope) == item.rules, name
         assert name in listed.stdout and set(item.rules) <= set(RULES)
         assert yaml.safe_load(item.document()) == item.rules
-    assert {item.scope for item in EXAMPLES.values()} == {"organization", "team", "personal"}
+    assert {item.scope for item in EXAMPLES.values()} == {"organization", "team", "personal", "agent"}
     assert set().union(*(item.rules for item in EXAMPLES.values())) >= {
         "approvalPolicy",
         "toolDenylist",
@@ -237,6 +239,48 @@ def test_every_example_is_a_layer_that_can_be_kept_for_its_scope_and_is_written_
     assert "kept as it is" in again.output
     assert run("examples", "show", "nothing").exit_code == 2
     assert set(RULE_SAYS) == set(RULES) and all(name in run("rules").stdout for name in RULES)
+
+
+def test_an_agents_own_layer_is_addressed_by_its_uid_without_memberships_and_only_narrows(iam: Iam):
+    agent = "a-accounting"
+    assert run("assign", "accounting-agent", "--agent", agent, "--yes").exit_code == 0
+    assert iam.kept[f"agent/{agent}"]["rules"] == example("accounting-agent").rules
+    # The agent is not a membership: writing its layer never lists them.
+    assert ("GET", "/api/iam/v1/memberships") not in iam.calls
+    assert run("tool", DRAFT_ENTRY, "deny", "--agent", agent, "--yes").exit_code == 0
+    assert run("set", "maxCallsPerMinute", "30", "--agent", agent, "--yes").exit_code == 0
+    assert run("unset", "maxCallsPerMinute", "--agent", agent, "--yes").exit_code == 0
+    shown = json.loads(run("show", "--agent", agent, "--json").stdout)
+    assert (shown["scope"], shown["uid"], shown["version"]) == ("agent", agent, 4)
+    assert DRAFT_ENTRY in shown["rules"]["toolDenylist"]
+
+    layers = tool_layers(SARAH, organization_uid=ORG, team_uid=TEAM, agent_uid=agent)
+    rules = [(n, u, (iam.kept.get(f"{n}/{u}") or {}).get("rules", {})) for n, u in layers]
+    assert tool_verdict(POST_ENTRY, rules).layer == "agent"
+
+    both = run("show", "--agent", agent, "--me")
+    assert both.exit_code == 2 and "--agent is the agent's own layer" in both.output
+    wrong = run("assign", "personal-careful", "--agent", agent, "--yes")
+    assert wrong.exit_code == 2 and "is a policy for a personal, and this is the agent a-accounting" in wrong.output
+    bought = run("set", "purchasing", "@/dev/null", "--agent", agent, "--yes")
+    assert bought.exit_code == 2
+    assert json.loads(run("in-force", "--agent", agent).stdout) == {
+        "shield": [{"scope": "team"}, {"scope": "session"}],
+        "permissions": [{"scope": "agent"}],
+    }
+    assert ("GET", f"/api/iam/v1/mcp-policies/shield/agents/{agent}") in iam.calls
+    assert ("GET", f"/api/iam/v1/mcp-policies/agent-permissions/agents/{agent}") in iam.calls
+    assert run("rm", "--agent", agent, "--yes").exit_code == 0 and f"agent/{agent}" not in iam.kept
+
+
+def test_an_agents_shield_says_scope_session_and_an_agent_buys_nothing_of_its_own():
+    assert checked({"shield": {"scope": "session", "limits": {"spend": {"soft": 1, "hard": 2}}}}, "agent")
+    with pytest.raises(LayerRefused, match="`scope: session`"):
+        checked({"shield": {"scope": "team"}}, "agent")
+    with pytest.raises(LayerRefused, match="an agent has none"):
+        checked({"purchasing": example("purchasing-supplies").rules["purchasing"]}, "agent")
+    with pytest.raises(LayerRefused, match="rate_limits"):
+        checked({"shield": {"scope": "session", "rate_limits": {"requests": {"rate": 1, "per": "minute"}}}}, "agent")
 
 
 def test_credentials_are_said_or_refused_in_a_sentence(monkeypatch):

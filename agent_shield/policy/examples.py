@@ -5,12 +5,13 @@
 """Policy examples: whole layers to start from, each for one scope.
 
 Each example is the rules of one layer (an organization's, a team's, a
-person's), written as it is kept. The accounting ones are the accounting
-case: one always-on Accounting Agent serves a small business, its owner has
-every tool and is asked before an entry is posted, the team *Collaborators*
-reads invoices and neither drafts nor posts, until the owner lets the team
-draft with her approval; what the agent may buy is the organization's
-purchasing rule.
+person's, an agent's), written as it is kept. The accounting ones are the
+accounting case: one always-on Accounting Agent serves a small business, its
+owner has every tool and is asked before an entry is posted, the team
+*Collaborators* reads invoices and neither drafts nor posts, until the owner
+lets the team draft with her approval; what the agent may buy is the
+organization's purchasing rule. The agent's own layer narrows what applies to
+it whoever talks to it: it never posts.
 
 Names of tools, clients, providers, environments, skills and hosts are
 samples: put yours.
@@ -41,8 +42,18 @@ class PolicyExample:
 
     def document(self) -> str:
         """The example as a file: what it is in comments, then its rules in YAML."""
-        head = f"# {self.name}: a policy for a {self.scope if self.scope != 'personal' else 'person'}.\n# {self.says}\n"
+        whose = _WHOSE[self.scope]
+        head = f"# {self.name}: a policy for {whose}.\n# {self.says}\n"
         return head + yaml.safe_dump(copy.deepcopy(self.rules), sort_keys=False, allow_unicode=True)
+
+
+#: Whose layer an example is, as its file's first line says it.
+_WHOSE = {
+    "organization": "an organization",
+    "team": "a team",
+    "personal": "a person",
+    "agent": "an agent, its own layer, under the entity it runs for",
+}
 
 
 _EXAMPLES: tuple[PolicyExample, ...] = (
@@ -165,6 +176,34 @@ _EXAMPLES: tuple[PolicyExample, ...] = (
                 ],
                 "limits": {"spend": {"soft": 500, "hard": 1000}},
             }
+        },
+    ),
+    PolicyExample(
+        "accounting-agent",
+        "agent",
+        "The Accounting Agent's own layer: it reads invoices, drafts an entry only with a person's approval, "
+        "never posts, whoever talks to it; a small spend, and one host fetched.",
+        {
+            "approvalPolicy": {READ_INVOICE: "allow", DRAFT_ENTRY: "ask"},
+            "toolDenylist": [POST_ENTRY],
+            "shield": {
+                "scope": "session",
+                "limits": {"spend": {"soft": 200, "hard": 500}},
+                "network": {"fetch": ["books.example.com"]},
+            },
+        },
+    ),
+    PolicyExample(
+        "agent-read-only",
+        "agent",
+        "An agent that only reads: its read tools run, nothing else is called, and anything destructive is asked.",
+        {
+            "toolAllowlist": [READ_INVOICE, "odoo_accounting_list_journals"],
+            "approvalPolicy": {
+                READ_INVOICE: "allow",
+                "odoo_accounting_list_journals": "allow",
+                "destructiveHint": "ask",
+            },
         },
     ),
 )
