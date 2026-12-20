@@ -40,6 +40,7 @@ firewall_app = typer.Typer(
     help="An agent's policy.shield enforced in its network namespace, every connection recorded.",
     short_help="Enforce an agent's policy.shield in its network namespace.",
     no_args_is_help=True,
+    pretty_exceptions_show_locals=False,
 )
 
 

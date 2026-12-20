@@ -27,6 +27,10 @@ Every action and decision is one JSON line of `~/.agent-shield/audit.jsonl` (`ag
 
 Who decided is `by`: `policy`, `person`, `agent` (a notification) or `shield`.
 
+A row about a call names it twice. `tool_call_id` is the harness's id, which some harnesses use again in a later turn. `call` is the Shield's own key, one per call in the session: a call's decision, its permission and its end carry the same one.
+
+A decision's row (`tool_call`, `permission`, and the `fs_read`, `fs_write` or `terminal` row the Shield decides itself) also names the Cedar call that was decided, `cedar`: its `principal`, `action` and `resource`, never its input. `agent-shield dogwood trace` reads these rows to write a session as a Dogwood trace ([Cedar and Dogwood](../policy/cedar-and-dogwood.mdx)).
+
 ## Redaction
 
 Every string of a row goes through `agent_shield.audit.redact` before it is written: credentials by shape (Anthropic and OpenAI keys, AWS keys, GitHub and Slack tokens, JWTs, bearer values, `key=`/`token=` pairs) and the Shield's own environment values whose names look like secrets, by value — so a key the agent echoes never lands in the log.

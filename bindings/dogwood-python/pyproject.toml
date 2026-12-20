@@ -1,0 +1,41 @@
+# Copyright (c) 2025-2026 Datalayer, Inc.
+#
+# BSD 3-Clause License
+
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "datalayer-agent-shield-dogwood"
+description = "Python binding to Dogwood's reference interpreter, for checking and comparing policy sets"
+authors = [{ name = "Datalayer", email = "info@datalayer.io" }]
+# The version is Cargo.toml's.
+dynamic = ["version"]
+readme = "README.md"
+requires-python = ">=3.10"
+license = "BSD-3-Clause AND Apache-2.0"
+license-files = ["LICENSE", "LICENSE-APACHE", "NOTICE"]
+keywords = ["Dogwood", "Cedar", "Policy", "Authorization", "Agents"]
+classifiers = [
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0"]
+
+[project.urls]
+Home = "https://github.com/datalayer/agent-shield"
+Documentation = "https://agent-shield.datalayer.tech"
+Dogwood = "https://github.com/dogwood-policy/dogwood"
+
+[tool.maturin]
+python-source = "python"
+module-name = "agent_shield_dogwood._native"
+locked = true
+
+[tool.pytest.ini_options]
+filterwarnings = ["error"]

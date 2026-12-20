@@ -241,3 +241,48 @@ def test_every_description_keeps_the_house_style():
     assert reactor_cli.help_style_violations(host) == []
     listing = runner.invoke(host, ["--help"], env={"COLUMNS": "120", "NO_COLOR": "1", "TERM": "dumb"}).output
     assert "A runtime firewall for every agent." in listing and "Run any ACP agent" not in listing
+
+
+def test_about_says_the_name_the_version_and_draws_a_shield():
+    from agent_shield.__version__ import __version__
+    from agent_shield.cli import ABOUT_SHIELD, ABOUT_SHIELD_ASCII, about_lines, app
+
+    said = CliRunner().invoke(app, ["about"])
+    assert said.exit_code == 0, said.output
+    assert f"Agent Shield  {__version__}" in said.output
+    for line in about_lines():
+        assert line in said.output
+    assert "https://agent-shield.datalayer.tech" in said.output and "https://datalayer.ai" in said.output
+    drawn = ABOUT_SHIELD if ABOUT_SHIELD[0] in said.output else ABOUT_SHIELD_ASCII
+    for row in drawn:
+        assert row.rstrip() in said.output
+
+    # Both shields are one grid: every row as wide as the first, the plain one in ASCII.
+    for shield in (ABOUT_SHIELD, ABOUT_SHIELD_ASCII):
+        assert len(shield) == 12 and {len(row) for row in shield} == {21}
+    assert all(row.isascii() for row in ABOUT_SHIELD_ASCII)
+    # Beside the shield, the text fits an 80-column terminal.
+    assert 2 + 21 + 3 + max(len(line) for line in about_lines()) <= 80
+
+    as_json = CliRunner().invoke(app, ["about", "--json"])
+    assert json.loads(as_json.output) == {
+        "name": "Agent Shield",
+        "version": __version__,
+        "about": "A runtime firewall for every agent.",
+        "docs": "https://agent-shield.datalayer.tech",
+        "datalayer": "https://datalayer.ai",
+    }
+
+
+def _groups(group, name: str):
+    """A Typer app and every group under it, each with the name it is called by."""
+    yield name, group
+    for below in group.registered_groups:
+        yield from _groups(below.typer_instance, f"{name} {below.name or below.typer_instance.info.name}")
+
+
+def test_no_command_group_shows_local_variables_when_it_crashes():
+    """A crash trace with the local variables can print a key."""
+    groups = dict(_groups(app, "agent-shield"))
+    assert {"agent-shield policies examples", "agent-shield dogwood", "agent-shield firewall"} <= set(groups)
+    assert [name for name, group in groups.items() if group.pretty_exceptions_show_locals] == []

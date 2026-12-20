@@ -1,0 +1,134 @@
+---
+sidebar_position: 5
+title: Policies by level
+---
+
+# Policies by level
+
+On Datalayer a policy is not one file. It is kept per subject, as a layer, at four levels: an organization, a team, a person, an agent. What applies to one call is the layers of whoever the agent runs for, read from the widest to the narrowest. This page says who writes each level, what each may say, and how they combine.
+
+:::note[Built]
+**Built:** the layers and their order (`agent_shield.policy.tool_layers`, `agent_shield.policy.tool_verdict`), the company a session works in (`agent_shield.policy.pinned_company`), the client that reads and writes them (`agent_shield.saas.layers.Layers`), the commands (`agent-shield policies`, `agent-shield dogwood assign`) and the examples (`agent-shield policies examples ls`). **Not built:** a rule for one member or one role inside a layer. A rule for a few people is a team's layer.
+:::
+
+## The four levels
+
+| Level | Who writes it | Who reads it | What it is for |
+|---|---|---|---|
+| Organization | The organization's owner | Every member | The widest rules: what any agent of the organization may ever do, and what it may buy. |
+| Team | The team's owner, or the organization's owner | Every member of the team | What the members of one team may have an agent do. |
+| Person | The person | The person | Your own caution, on top of everything else. |
+| Agent | The agent's owner | Whoever may open the agent | What this one agent may do, whoever talks to it. |
+
+A layer only narrows. A team cannot allow a tool its organization denies, a person cannot lift an approval their team asks for, and an agent's own layer cannot open what the entity it runs for closed. A write that would widen is refused, with the rule that refuses it.
+
+## Which layers apply to an agent
+
+An agent, always-on or not, runs for one entity, chosen when it is launched:
+
+| The agent runs for | Layers that apply, widest first |
+|---|---|
+| A team | The team's organization, the team, the agent |
+| An organization | The organization, the agent |
+| A person | The person, the agent |
+
+The other teams and organizations of the person who launched it do not apply: only the chosen entity does. `agent-shield policies in-force --agent AGENT_UID` prints what applies to one agent, with the level each rule comes from.
+
+## What a layer may say
+
+| Rule | What it says |
+|---|---|
+| `toolDenylist` | Tools nobody under this layer may call. |
+| `toolAllowlist` | The only tools that may be called. None said: every tool. |
+| `approvalPolicy` | Per tool, `allow` or `ask` (a person approves each call). `destructiveHint` covers every destructive tool. |
+| `allowedClients` | The MCP clients admitted, by client id or host. |
+| `allowedProviders` | The model providers agents may run on. |
+| `allowedEnvironments` | The environments agents may run in. |
+| `maxCallsPerMinute`, `maxCreditsPerDay`, `maxConcurrentSandboxes`, `gpuHoursPerMonth`, `storageBytes`, `sessionMaxHours` | Caps. The smallest of the layers wins. |
+| `ssoAdmitsWithoutConsent` | Whether single sign-on admits a member without the consent page. |
+| `environments` | What a custom environment may be built from. |
+| `agentProtocols` | Which agent protocols are on, and their terms. |
+| `purchasing` | What agents may buy: budget, suppliers, within budget, over budget. Organization only. |
+| `shield` | The Shield's own document: rules, limits, network, MCP servers, harnesses, firewall, rate limits, AARM, a Dogwood set. Organization, team and agent; never a person. |
+| `skills` | Skills denied, and the only ones allowed. |
+| `guards` | Guards required, and those turned off. A guard required above cannot be turned off below. |
+| `connectionSettings` | What a connection works on: `{odoo: {company: NAME or ID}}`, the one Odoo company. Organization, team and agent; never a person. An inner layer names the same company or none. |
+
+`agent-shield policies rules` prints the same list from the installed version.
+
+## One tool, decided across the layers
+
+For one tool, each layer says `deny`, `ask`, `allow`, or nothing. The strictest word wins: a `deny` anywhere refuses the call, an `ask` anywhere holds it for a person, and the call goes through only when no layer says otherwise.
+
+```bash
+# The organization asks before anything is posted.
+agent-shield policies assign accounting-organization --org books
+# One team reads, and neither drafts nor posts.
+agent-shield policies assign accounting-collaborators --team collaborators --org books
+# One tool's word, in one layer.
+agent-shield policies tool odoo_accounting_create_draft_journal_entry ask --team collaborators --org books
+# The agent's own layer: it never posts, whoever talks to it.
+agent-shield policies assign accounting-agent --agent AGENT_UID
+```
+
+A member of the team reads the team's layer and cannot change it:
+
+```bash
+agent-shield policies show --team collaborators --org books
+```
+
+## One company per team
+
+One organization may keep the books of several companies, and share one accounting agent with a team for each. The rule `connectionSettings` pins the one Odoo company a team, an organization or an agent works in:
+
+```yaml
+connectionSettings:
+  odoo:
+    company: Sample Company A   # a name (1 to 128 characters), or the company's id
+```
+
+A session pinned to a company works in it alone: listing the companies answers only that one, switching to another is refused, and a record of another company is refused as if it did not exist.
+
+- A person's own layer never holds the rule: who uses an agent does not choose the company it works in.
+- It only narrows. A team names its organization's company or none; an agent names its entity's company or none. Two pins agree when they are the same id, or the same name with case aside. A name and an id never agree, even when they are the same company; a name written only in digits is read as an id.
+- When two layers of one session pin different companies (a person in two teams, each pinned), nothing is picked: the session is refused.
+
+The examples `accounting-company-a` and `accounting-company-b` are the two teams of this case: each pins its company, allows five tools (listing the companies, the context, listing and reading invoices, posting one) and asks a person before an invoice is posted.
+
+```bash
+agent-shield policies assign accounting-company-a --team company-a --org sample
+agent-shield policies assign accounting-company-b --team company-b --org sample
+# Or the pin alone, by name or by id.
+agent-shield policies company "Sample Company A" --team company-a --org sample --dry-run
+agent-shield policies company --clear --team company-a --org sample
+```
+
+`agent_shield.policy.pinned_company` says which company the layers of a session pin, `None` when none does, and raises `SettingsDisagree` when two disagree; `settings_widening` says, in sentences, how an inner layer names another company than the one above it.
+
+## Write a layer
+
+Every change is checked before it is sent, shown as what it adds, changes and removes, and kept only on your word. `--dry-run` keeps nothing; `--yes` skips the question. A write replaces the version that was read: when somebody changed the layer meanwhile, the write is refused and nothing is lost.
+
+| To | Command |
+|---|---|
+| See the layers you can reach | `agent-shield policies ls` |
+| Read one layer | `agent-shield policies show --me \| --org NAME \| --team NAME \| --agent UID` |
+| Start from an example | `agent-shield policies examples ls`, then `examples show NAME` or `examples create NAME` |
+| Put a whole document in a layer | `agent-shield policies assign EXAMPLE-OR-FILE --team NAME --org NAME` |
+| Change one rule | `agent-shield policies set RULE VALUE …`, `agent-shield policies unset RULE …` |
+| Change one tool's word | `agent-shield policies tool TOOL allow\|ask\|deny\|inherit …` |
+| Pin the Odoo company | `agent-shield policies company NAME-OR-ID --team NAME …`, `--clear` to remove it |
+| Empty a layer | `agent-shield policies rm …` |
+
+The same commands are the group `shield` of the Datalayer CLI and of the agent CLI: `datalayer shield policies ls`, `agent shield policies ls`.
+
+## Rules in time
+
+A layer's `shield` document may hold a Dogwood set: rules that look back over the session, such as "an entry is posted only once it was drafted within the hour". See [Cedar and Dogwood](./cedar-and-dogwood) for the language, its limits and the commands.
+
+```bash
+agent-shield dogwood check accounting.dw
+agent-shield dogwood assign accounting.dw --org books --mode log_only
+```
+
+Start in `log_only`: the set decides nothing, and the audit says what it would have refused.

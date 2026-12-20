@@ -24,6 +24,7 @@ from agent_shield.acp.proxy import ShieldProxy
 from agent_shield.acp.workspace import Workspace
 from agent_shield.audit import AuditLog
 from agent_shield.policy import Dogwood, LoadedPolicy, Policy, Rule
+from agent_shield.policy.dogwood_trace import parse_trace, trace_of_audit
 
 PAY = "bank___pay"
 BALANCE = "bank___balance"
@@ -137,3 +138,39 @@ async def test_a_call_delivered_twice_is_one_decision(tmp_path: Path):
     assert _receipts(proxy) == ["STEP_UP", "ALLOW"]
     session = proxy.sessions["s1"]
     assert len(session.counted) == 1 and len(session.outcomes) == 1
+
+
+async def test_the_audits_trace_holds_every_call_of_a_reused_id(tmp_path: Path):
+    proxy, _ = _proxy(tmp_path)
+    proxy.audit.persist = True
+    for _turn in range(2):
+        await _say(proxy, "c1", "ls")
+        assert await _ask(proxy, "c1", "ls", command="ls") == "allow"
+        await _complete(proxy, "c1")
+        proxy.sessions["s1"].begin_turn()
+    # A third one, its input completed by an update: one call, decided again.
+    streamed = start_tool_call("c1", "Terminal", kind="execute", status="pending")
+    await proxy.inner._session_update(proxy.sessions["s1"], streamed)
+    refined = update_tool_call("c1", title="pwd", raw_input={"command": "pwd"})
+    await proxy.inner._session_update(proxy.sessions["s1"], refined)
+    assert await _ask(proxy, "c1", "pwd", command="pwd") == "allow"
+    await _complete(proxy, "c1")
+    rows = proxy.audit.rows()
+    called = [row for row in rows if row.get("tool_call_id")]
+    assert {row["tool_call_id"] for row in called} == {"c1"} and all(row.get("call") for row in called)
+    events = parse_trace(trace_of_audit(rows).text)
+    history = proxy.sessions["s1"].history.events
+    assert [e.kind for e in history] == ["request", "response"] * 3
+    assert [(e.kind, e.action, e.logged["requestId"]) for e in events] == [(e.kind, e.action, e.key) for e in history]
+
+
+async def test_a_call_only_its_permission_was_asked_for_is_in_the_audits_trace(tmp_path: Path):
+    proxy, _ = _proxy(tmp_path)
+    proxy.audit.persist = True
+    assert await _ask(proxy, "c1", "pay 5", kind="other", name=PAY, amount=5) == "allow"
+    assert await _ask(proxy, "c1", "pay 5000", kind="other", name=PAY, amount=5000) == "reject"
+    traced = trace_of_audit(proxy.audit.rows())
+    history = proxy.sessions["s1"].history.events
+    assert [e.kind for e in history] == ["request", "error"] and traced.unnamed == 0
+    events = parse_trace(traced.text)
+    assert [(e.kind, e.action, e.logged["requestId"]) for e in events] == [(e.kind, e.action, e.key) for e in history]

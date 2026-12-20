@@ -21,7 +21,9 @@ from acp.schema import AllowedOutcome, RequestPermissionResponse
 
 from agent_shield.aarm import FileDeferrals, LocalSigner, ReceiptLog
 from agent_shield.acp import StdioACPChannel
+from agent_shield.audit import AuditLog
 from agent_shield.policy import default_policy
+from agent_shield.policy.dogwood_trace import parse_trace, trace_of_audit
 
 FAKE = str(Path(__file__).parent / "fixtures" / "fake_agent.py")
 
@@ -145,6 +147,36 @@ async def test_a_deferred_action_waits_for_a_resolver_outside_the_session(tmp_pa
     assert final["decision"] == "ALLOW" and final["resolution"]["by"] == "security"
     assert final["requester"] == deferred["requester"] and final["agent"] == deferred["agent"]
     assert _verified(tmp_path)
+
+
+async def test_a_deferred_action_its_resolver_denies_is_an_error_in_the_audits_trace(tmp_path: Path):
+    document = _document(
+        context=[{"name": "writes after a read", "decision": "defer", "after": ["did:read"], "classes": ["write"]}],
+        resolvers=["security"],
+    )
+    workspace, launching = _launch(tmp_path, Client(), document)
+    store = FileDeferrals(tmp_path / "deferrals")
+
+    async def resolve() -> None:
+        while True:
+            for pending in store.pending():
+                store.resolve(pending["id"], "deny", by="security", method="cli")
+            await asyncio.sleep(0.05)
+
+    async with launching as channel:
+        await channel.initialize()
+        session = await channel.new_session(workspace)
+        await channel.prompt(session.session_id, [text_block("read")])
+        resolver = asyncio.create_task(resolve())
+        try:
+            await asyncio.wait_for(channel.prompt(session.session_id, [text_block("edit")]), timeout=60)
+        finally:
+            resolver.cancel()
+    assert not (workspace / "hello.txt").exists()
+    traced = trace_of_audit(AuditLog(tmp_path / "audit.jsonl").rows())
+    assert traced.unnamed == 0
+    writes = [e.kind for e in parse_trace(traced.text) if "edit" in e.action or "write" in e.action]
+    assert writes and set(writes) == {"error"}, traced.text
 
 
 async def test_a_mode_that_stops_asking_is_decided_before_the_harness_is_told(tmp_path: Path):

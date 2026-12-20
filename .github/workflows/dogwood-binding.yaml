@@ -1,0 +1,159 @@
+# Copyright (c) 2025-2026 Datalayer, Inc.
+# Distributed under the terms of the Modified BSD License.
+
+# The Python binding to Dogwood's reference interpreter (bindings/dogwood-python):
+# an abi3 wheel per platform, installed and tested where it was built, then the
+# Shield's evaluator against it (Dogwood's corpus, generated cases). A
+# `dogwood-v*` tag publishes the wheels to PyPI as datalayer-agent-shield-dogwood
+# with no stored token (OIDC trusted publishing, the `pypi-dogwood` environment).
+# The Shield's own release is release.yaml, on `v*`: neither starts the other.
+
+name: Dogwood Binding
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'dogwood-v*'
+    paths:
+      - 'bindings/dogwood-python/**'
+      - '.github/workflows/dogwood-binding.yaml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'bindings/dogwood-python/**'
+      - '.github/workflows/dogwood-binding.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dogwood-binding-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  # Dogwood v1.2.1, the release the binding holds.
+  DOGWOOD_REF: eea59a031e0d3429ac5c3b6deabda386e79a0a61
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bindings/dogwood-python
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked -- -D warnings
+      - name: Check the tag names the crate's version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          version="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          echo "tag=$GITHUB_REF_NAME crate=$version"
+          test "$GITHUB_REF_NAME" = "dogwood-v$version"
+
+  wheels:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, runner: ubuntu-latest, target: x86_64 }
+          - { name: linux-aarch64, runner: ubuntu-24.04-arm, target: aarch64 }
+          - { name: macos-aarch64, runner: macos-latest, target: aarch64 }
+          - { name: macos-x86_64, runner: macos-15-intel, target: x86_64 }
+          - { name: windows-x86_64, runner: windows-latest, target: x64 }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Build the wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: bindings/dogwood-python
+          target: ${{ matrix.target }}
+          rust-toolchain: stable
+          manylinux: auto
+          args: --release --locked --out dist
+
+      - name: Test the wheel
+        shell: bash
+        working-directory: bindings/dogwood-python
+        run: |
+          python -m pip install pytest dist/*.whl
+          python -m pytest tests -q
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: bindings/dogwood-python/dist/*.whl
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: bindings/dogwood-python
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: bindings/dogwood-python/dist/*.tar.gz
+
+  compare:
+    name: The Shield against the binding
+    needs: wheels
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: dogwood-policy/dogwood
+          ref: ${{ env.DOGWOOD_REF }}
+          path: dogwood-src
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          python-version: '3.13'
+          activate-environment: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-linux-x86_64
+          path: dist
+      - run: uv pip install '.[test]' dist/*.whl
+      - run: pytest tests/test_dogwood_differential.py tests/test_dogwood_reference.py -q
+      - run: python scripts/dogwood_conformance.py --dogwood-src dogwood-src --out conformance-cases
+      - run: python scripts/dogwood_differential.py --cases 3000
+
+  pypi:
+    if: startsWith(github.ref, 'refs/tags/dogwood-v')
+    needs: [lint, wheels, sdist, compare]
+    runs-on: ubuntu-latest
+    environment: pypi-dogwood
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true

@@ -1,0 +1,65 @@
+---
+sidebar_position: 4
+title: Tools per person, and purchasing
+---
+
+# Tools per person, and purchasing
+
+An MCP gateway in front of an agent decides two things the policy document does not: which tools each person may have the agent call, and what the agent may buy for the organization. Both decisions are pure functions of `agent_shield.policy`, so the gateway that enforces them and the page that shows them give the same answer.
+
+:::note[Built]
+**Built:** the layered tool decision (`agent_shield.policy.tool_verdict`, `agent_shield.policy.edited_rules`), the purchasing rule (`agent_shield.policy.purchasing_rule`), its ledger (`agent_shield.policy.ledger_reserved`, `agent_shield.policy.ledger_settled`) and one purchase decided (`agent_shield.policy.decide_purchase`). **Not built:** storing the layers and the ledgers, asking a person or an owner, and making the purchase: those are the gateway's.
+:::
+
+## Allow, Ask or Off, per person and per tool
+
+Each tool gets one of three words at a layer: **allow** (it runs), **ask** (a person approves each call first) or **deny** (off). The layers are the organization's, its team's, the person's own, then the agent's own when the call is an agent's, in that order (`agent_shield.policy.tool_layers`). An agent runs for one entity (a team, an organization or a person): only that entity's layers apply, then the agent's. A layer is a small document:
+
+```json
+{
+  "toolDenylist": ["odoo_accounting_post_journal_entry"],
+  "approvalPolicy": {"odoo_accounting_create_draft_journal_entry": "ask", "destructiveHint": "ask"}
+}
+```
+
+- A tool on `toolDenylist`, or left out of a non-empty `toolAllowlist`, is denied by that layer.
+- `approvalPolicy` says `ask` or `allow` of a tool. The `destructiveHint` key asks about every destructive tool the layer does not name itself.
+- The strictest word of all the layers wins: a refusal anywhere is a refusal, and a lower layer can tighten but never loosen. The answer names the layer and the rule that gave it.
+- A tool no layer names gets the default (allow, unless the gateway sets another).
+
+### An example: the Accounting Agent
+
+Sarah owns a small business; Leo is in its team *Collaborators*. The team reads invoices, and drafting and posting journal entries are off:
+
+| | Read an invoice | Draft an entry | Post an entry |
+|---|---|---|---|
+| Leo | allow | deny (team) | deny (team) |
+| Sarah | allow | allow | allow |
+
+Sarah turns drafting on, on **ask**, for the team (`edited_rules(team, "odoo_accounting_create_draft_journal_entry", "ask")`). Leo's next draft waits for an approval; posting stays off. Had the organization turned posting off, no team or person could turn it back on.
+
+## Purchasing
+
+An organization's owners write one `purchasing` rule:
+
+```json
+{
+  "budget": {"amount": 30000, "currency": "EUR", "period": "month", "counted": "person"},
+  "suppliers": {"allowed": "listed", "domains": ["supplies.example"]},
+  "within_budget": "ask",
+  "over_budget": "ask_owner"
+}
+```
+
+| Field | What it says |
+|---|---|
+| `budget.amount` | The budget, in the currency's minor units as ISO 4217 counts them: 30000 is 300.00 EUR, and 300 is 300 JPY. `policies purchasing --amount` takes the amount itself (300, 12.50) and refuses more decimals than the currency has. |
+| `budget.period` | `day`, `week` (from Monday) or `month`, in UTC calendar time. A new period starts a new budget. |
+| `budget.counted` | `person`: each person's own spending; `organization`: everyone's together. |
+| `suppliers` | `{"allowed": "any"}`, or `{"allowed": "listed", "domains": [...]}` with one supplier or several. Left out, any supplier. |
+| `within_budget` | `ask`: the person approves each purchase; `allow`: bought without asking. |
+| `over_budget` | `refuse`, or `ask_owner`: an owner of the organization decides whether to go over. |
+
+A purchase is decided in this order: a supplier not listed is refused; a purchase in another currency than the budget's is refused; a purchase over the budget is refused, or asked of the owners; within the budget, it is asked of the person, or bought when every organization of the person says `allow`. A person in several organizations is held to each one's rule.
+
+A purchase waiting for an approval holds its amount in the budget for 24 hours, once however often it is asked again, so two waiting purchases cannot both spend the same room; a declined purchase releases its hold, and a bought one is counted once.

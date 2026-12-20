@@ -1,0 +1,41 @@
+# Copyright (c) 2025-2026 Datalayer, Inc.
+#
+# BSD 3-Clause License
+
+[package]
+name = "agent-shield-dogwood"
+version = "0.1.0"
+edition = "2024"
+# Dogwood 1.2.1 uses `if let` guards, stable since Rust 1.95.
+rust-version = "1.95"
+description = "Python binding to Dogwood's reference interpreter, for checking and comparing policy sets"
+license = "BSD-3-Clause AND Apache-2.0"
+repository = "https://github.com/datalayer/agent-shield"
+publish = false
+
+[lib]
+name = "agent_shield_dogwood"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "=0.30.1", features = ["abi3-py310"] }
+# Dogwood v1.2.1, commit eea59a031e0d3429ac5c3b6deabda386e79a0a61 (github.com/dogwood-policy/dogwood):
+# the crates' sources are that commit's. Each crate of the workspace is named, so that none floats to
+# another 1.x (they ask for one another with a caret); Cargo.lock holds their checksums.
+# The features stay off: `net` (scripts reaching the network), `lean-frontend`, `experimental-arithmetic`.
+dogwood-ops = "=1.2.1"
+dogwood-formatter = "=1.2.1"
+dogwood-language = "=1.2.1"
+dogwood-syntax = "=1.2.1"
+miette = "7"
+serde_json = "1"
+
+[profile.release]
+# The panics become exceptions: they must unwind.
+panic = "unwind"
+strip = "symbols"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[workspace]

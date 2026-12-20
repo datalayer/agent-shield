@@ -39,6 +39,7 @@ aarm_app = typer.Typer(
     name="aarm",
     help="Run AARM's conformance tests, verify receipts, resolve what is suspended.",
     no_args_is_help=True,
+    pretty_exceptions_show_locals=False,
 )
 
 _MARK = {"pass": "✓", "fail": "✗", "na": "-"}

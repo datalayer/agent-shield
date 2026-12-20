@@ -9,10 +9,11 @@ title: CLI
 |---|---|
 | `agent-shield setup --harness claude-code --local --yes` | Finds node, the vendor CLIs and credentials; installs the pinned adapter into the Shield's prefix; writes the config and the default policy; prints the run line and the Zed snippet. |
 | `agent-shield setup --register --org UID --agent UID --iam-url URL --otel-url URL --key-env NAME` | The same, registered with Datalayer: the service agent's key read from the environment, exchanged at IAM, kept with the token in `credentials.yaml` (0600). |
-| `agent-shield run --workspace DIR --policy FILE --audit FILE --env NAME --pap COMPANY --verbose -- <command>` | The proxy: the agent behind the Shield on stdio. Registered, `--pap <domain>` (repeatable) lends the gateway's PAP toolset at that company with the Shield's own token, when the policy's `mcp.allow` names `pap_<domain>`; local-only, refused in a sentence. |
-| `agent-shield serve --host HOST --port PORT --token-env NAME --harness ID --bridge --workspace DIR --policy FILE --audit FILE --env NAME --idle SECONDS --verbose -- <command>` | The proxy as a server over WebSocket and ACP Streamable HTTP, one harness per connection; `--harness` (repeatable) serves the register's at `/acp/<id>`; `--bridge` relays with no Shield (the sidecar). |
+| `agent-shield run --workspace DIR --policy FILE --audit FILE --env NAME --pap COMPANY --dogwood FILE.dw --dogwood-mode enforce\|log_only --verbose -- <command>` | The proxy: the agent behind the Shield on stdio. Registered, `--pap <domain>` (repeatable) lends the gateway's PAP toolset at that company with the Shield's own token, when the policy's `mcp.allow` names `pap_<domain>`; local-only, refused in a sentence. `--dogwood` enforces a Dogwood set for this run on top of the policy document (refused when the document holds one). |
+| `agent-shield serve --host HOST --port PORT --token-env NAME --harness ID --bridge --workspace DIR --policy FILE --audit FILE --env NAME --idle SECONDS --dogwood FILE.dw --dogwood-mode enforce\|log_only --verbose -- <command>` | The proxy as a server over WebSocket and ACP Streamable HTTP, one harness per connection; `--harness` (repeatable) serves the register's at `/acp/<id>`; `--bridge` relays with no Shield (the sidecar). `--dogwood` as for `run`, local-only. |
 | `agent-shield connect URL --token-env NAME` | A served Shield as a local stdio agent. |
 | `agent-shield log --last N --json --audit FILE` | The audit's last rows. |
+| `agent-shield about --json` | The Shield's name, its version and what it does, under a shield drawn in ASCII. |
 | `agent-shield policy show --policy FILE --workspace DIR` | Every line of the policy in force and where it came from; the registration and what a standalone Shield cannot have; PAP's availability. |
 | `agent-shield policy schema` | The JSON Schema. |
 | `agent-shield policy init --force` | The default policy (a path may follow). |
@@ -20,7 +21,80 @@ title: CLI
 | `agent-shield upgrade --check` | A newer Shield or adapter; without `--check`, moves the adapters to the pinned versions. |
 | `agent-shield uninstall --yes` | Previews by default; keeps the audit and the policy. |
 | `agent-shield version` | The version. |
+| `agent-shield policies ls --json` | Every policy layer you reach on Datalayer: yours, your organizations', your teams', with your roles, whether you may write it, and its version. |
+| `agent-shield policies rules` | Every rule a layer may hold, and what it says. |
+| `agent-shield policies show --me \| --org NAME \| --team NAME \| --agent UID` | One layer as it is kept, and each tool's word in it. |
+| `agent-shield policies in-force --agent UID` | What applies to you now, or with `--agent` to that agent: the Shield documents and the permission layers. |
+| `agent-shield policies assign EXAMPLE-OR-FILE --me \| --org NAME \| --team NAME \| --agent UID --merge --dry-run --yes` | A whole policy becomes the subject's layer (`--merge` keeps its other rules). |
+| `agent-shield policies tool TOOL allow\|ask\|deny\|inherit --team NAME` | One tool's word in one layer (`--me`, `--org`, `--team` or `--agent`, as everywhere). |
+| `agent-shield policies set RULE VALUE --org NAME` · `unset RULE` | One rule: a cap, a list (`a,b`), or a document read from a file (`set shield @shield.yaml`). |
+| `agent-shield policies purchasing --org NAME --amount 300 --currency EUR --period month --counted person --suppliers DOMAINS --within-budget ask --over-budget refuse` | The organization's purchasing rule; `--clear` removes it. |
+| `agent-shield policies company NAME-OR-ID --org NAME \| --team NAME \| --agent UID --clear --dry-run --yes` | The one Odoo company the layer works in (`connectionSettings`); digits are an id; `--clear` removes the pin; never on your own layer. |
+| `agent-shield policies rm --team NAME --yes` | Removes a layer: it then narrows nothing. |
+| `agent-shield policies examples ls` · `show NAME` · `create [NAME…] --out DIR` | Policy examples, written as files to edit and assign. |
+| `agent-shield dogwood check FILE.dw --format human\|json --reference --dogwood-bin PATH --policy-schema FILE --event-schema FILE` | A Dogwood set read as the Shield reads it: each problem and warning, the policies, temporal clauses and operators; with `--reference`, Dogwood's own problems too, with their positions; exit 2 on a problem; `-` reads stdin. |
+| `agent-shield dogwood lower FILE.dw` | The set as standard Cedar, each temporal clause a `context.dogwood` slot. |
+| `agent-shield dogwood replay FILE.dw --trace trace.log --format human\|json --engine shield\|reference` | Each request of a Dogwood trace decided by the Shield, or by Dogwood with `--engine reference`, printed as Dogwood's verdict lines (or its JSON); exit 0 even on a deny. |
+| `agent-shield dogwood trace --audit FILE --session ID --out trace.log` | One session of the audit as a Dogwood trace. |
+| `agent-shield dogwood compare FILE.dw --trace trace.log --dogwood-bin PATH --policy-schema FILE --event-schema FILE --keep DIR` | Dogwood (its binding, else its CLI) and the Shield on the same inputs, each disagreement printed; exit 0 agree, 1 differ, 2 neither is installed. |
+| `agent-shield dogwood use FILE.dw --mode enforce\|log_only --policy FILE --workspace DIR --scope SCOPE` · `use --clear` | The set put into the local policy document's `dogwood` section, or taken out. |
+| `agent-shield dogwood assign FILE.dw --org NAME \| --team NAME \| --agent UID --mode enforce\|log_only --clear --dry-run --yes` | The set put into the Shield document of an organization, a team or an agent on Datalayer; `--me` is refused. |
 
-Everything the proxy writes to its stdout is the protocol; what it says to a person goes to stderr. Nothing secret is printed: credentials and tokens are reported by name, never by value. `datalayer agent-shield …` is the same application, as a group of the Datalayer CLI.
+Everything the proxy writes to its stdout is the protocol; what it says to a person goes to stderr. Nothing secret is printed: credentials and tokens are reported by name, never by value. `datalayer shield …` and `agent shield …` are the same application, as a group of the Datalayer CLI and of the agent CLI.
 
 **Built:** every command above. **Not built:** `report` (the Shield report on request).
+
+## Policies per person, team, organization and agent
+
+On Datalayer a policy is kept per subject, as a layer: an organization's, a team's, your own, an agent's own. Each layer only narrows what is above it. `agent-shield policies` reads and writes the layers of the signed-in person: the key is the Datalayer CLI's sign-in, or `DATALAYER_API_KEY`; IAM is `--iam-url` or `DATALAYER_IAM_URL`.
+
+Who may write which is IAM's rule: you write your own layer, a team's owner the team's, an organization's owner the organization's and its teams', an agent's owner the agent's. Nobody writes another person's layer: what an organization decides for one person is said by the team that person is in, and a team is as small as needed.
+
+An agent, always-on or not, runs for one entity, chosen when it is launched: a team, an organization, or a person. What applies to it is that entity's layers and then its own: for a team, the organization's layer, then the team's; for an organization, its layer; for a person, their own. Its owner's other teams and organizations do not apply. The agent's own layer is the innermost: it narrows what its entity says, never loosens it, and its owner can change it while the agent runs. `--agent UID` names the agent by its uid (the agents you reach are not listed here); IAM decides whether you may write its layer. An agent's layer holds no purchasing rule (that is the organization's), and its Shield document says `scope: session`.
+
+Every change is checked before it is sent, shown as what it adds, changes and removes, and kept only on your word (`--yes` skips the question, `--dry-run` keeps nothing). A write replaces the version that was read: when somebody changed the layer meanwhile, it is refused.
+
+The accounting case, from the examples:
+
+```bash
+agent-shield policies examples ls
+agent-shield policies assign accounting-organization --org books
+agent-shield policies assign accounting-collaborators --team collaborators --org books
+# The owner's grant: Collaborators draft an entry, each one approved; posting stays refused.
+agent-shield policies tool odoo_accounting_create_draft_journal_entry ask --team collaborators --org books
+# What the agent may buy: 300 EUR a month each, from one supplier, nobody asked within budget.
+agent-shield policies purchasing --org books --amount 300 --suppliers supplies.example --within-budget allow
+# The Accounting Agent's own layer: it never posts, whoever talks to it.
+agent-shield policies assign accounting-agent --agent AGENT_UID
+agent-shield policies in-force --agent AGENT_UID
+```
+
+The shared accounting case: one agent shared with two teams, each working in its own company.
+
+```bash
+agent-shield policies assign accounting-company-a --team company-a --org sample
+agent-shield policies assign accounting-company-b --team company-b --org sample
+agent-shield policies company "Sample Company A" --team company-a --org sample --dry-run
+```
+
+| Example | For | What it does |
+|---|---|---|
+| `accounting-organization` | organization | Every tool; a person is asked before an entry is posted or anything destructive runs. |
+| `accounting-collaborators` | team | Members read invoices, and neither draft nor post. |
+| `accounting-collaborators-drafting` | team | Members draft an entry, each one approved; posting stays refused. |
+| `accounting-company-a` | team | The shared accounting case, the team of Sample Company A: it works in that company alone, with five tools, and is asked before an invoice is posted. |
+| `accounting-company-b` | team | The same for Sample Company B. |
+| `purchasing-supplies` | organization | 300 EUR a month for each person, listed suppliers; within budget nobody is asked, the rest is refused. |
+| `purchasing-ask-owner` | organization | 1,000 EUR a week for all, any supplier; each purchase approved, the owner asked over budget. |
+| `organization-governance` | organization | Clients, providers, environments, daily caps, sign-in length, skills, guards. |
+| `team-budget` | team | A smaller day, fewer calls, two sandboxes at once. |
+| `personal-careful` | person | Asked before anything destructive, one client only. |
+| `shield-organization` | organization | The Shield's document: rules, limits, hosts fetched, MCP servers, harnesses, firewall, rates, who resolves a deferral. |
+| `shield-team` | team | The Shield for a team's agents: nothing deleted, sent or bought, a smaller spend. |
+| `accounting-agent` | agent | The Accounting Agent's own layer: reads invoices, drafts only with approval, never posts; a small spend, one host fetched. |
+| `agent-read-only` | agent | Only its read tools are called; anything destructive is asked. |
+| `shield-dogwood` | organization | The accounting case in time, in Dogwood: an entry is posted only once the session drafted it within the hour, at most 10 posted an hour. |
+
+Names of tools, clients, providers, environments, skills and hosts in the examples are samples.
+
+In the Datalayer CLI and the agent CLI the same commands are the group `shield`: `datalayer shield policies ls`, `agent shield policies ls`.
