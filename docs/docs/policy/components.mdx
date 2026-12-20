@@ -9,7 +9,7 @@ The npm package `@datalayer/agent-shield` lets a web page show and change the sa
 
 | Entry | What it gives | Needs |
 |---|---|---|
-| `@datalayer/agent-shield` | The models: the tool rules per layer, the `purchasing` rule, a form for it, money and periods, and the words a page shows. | Nothing: no React, no network. |
+| `@datalayer/agent-shield` | The models: the tool rules per layer, the `purchasing` rule, a form for it, money and periods, a Shield document's `dogwood` section, and the words a page shows. | Nothing: no React, no network. |
 | `@datalayer/agent-shield/react` | React components that draw those models. | `react`, `@primer/react`, `@primer/octicons-react`, `@datalayer/primer-addons` (peer dependencies). |
 
 ```bash
@@ -19,7 +19,7 @@ npm install react @primer/react @primer/octicons-react @datalayer/primer-addons
 ```
 
 :::note[Built]
-**Built:** the tool and purchasing models with the Python package's refusals and decisions, a purchasing form, a purchasing summary, this period's spending, the orders, and a per-tool decision editor. **Not built:** reading or saving anything: your page does that.
+**Built:** the tool and purchasing models with the Python package's refusals and decisions, a purchasing form, a purchasing summary, this period's spending, the orders, a per-tool decision editor, and a Dogwood set editor. **Not built:** reading or saving anything: your page does that. Parsing Dogwood in the browser: the Shield parses the set when the document is saved.
 :::
 
 The components fetch nothing, store nothing and open no other page. Your page reads the rules, passes them in, and saves what the components hand back. They are drawn with Primer and follow your page's theme, light or dark.
@@ -103,6 +103,51 @@ Each row shows the tool, an on/off switch, and *Allow* or *Ask* when on. Under t
 | `busyTool` | The tool whose change is being saved. |
 
 `ToolDecisionRow` draws one row. It also takes `badges` (shown under the name) and `actions` (more controls before the switches), so a page can add what it knows of a tool.
+
+## Dogwood
+
+A Shield document's `dogwood` section holds a Dogwood policy set and its mode ([Cedar and Dogwood](./cedar-and-dogwood.mdx)). The browser does not parse Dogwood. The model tells what it can without a parser, and the Shield refuses the rest, in its own sentences, when the document is saved:
+
+- `dogwoodFormOf(section)` gives the form, `{ policies, mode }` (an empty set, enforced, when there is none);
+- `dogwoodProblems(form)` lists, a sentence each: an empty set; a quote, a parenthesis, a brace or a bracket not closed; a policy that does not start with an annotation, `permit` or `forbid`, or does not end with `;`; more than 20 temporal policies; more than 3 temporal operators in one policy; a window over 24 hours, or written in a unit other than `s`, `m`, `h` or `d`; `||` inside a temporal block;
+- `dogwoodSummary(form)` gives the number of policies, of temporal ones, and their ids (`@id`, else `policy <n>` from 0, as the Shield names them);
+- `withDogwood(shieldDocument, form)` puts the section into a Shield document, every other section kept (`null` removes it); `dogwoodOf(shieldDocument)` reads it back.
+
+`MAX_TEMPORAL_POLICIES`, `MAX_TEMPORAL_OPERATORS` and `MAX_WINDOW_SECONDS` are the Python parser's numbers; a test of each package reads the other's.
+
+```tsx
+import { useState } from 'react';
+import { dogwoodFormOf, dogwoodOf, dogwoodProblems, withDogwood } from '@datalayer/agent-shield';
+import { DogwoodPolicyForm } from '@datalayer/agent-shield/react';
+
+export function TeamDogwood({ shield, save }: { shield: Record<string, unknown>; save: (next: Record<string, unknown>) => Promise<string[]> }) {
+  const [form, setForm] = useState(() => dogwoodOf(shield) ?? dogwoodFormOf(null));
+  const [refused, setRefused] = useState<string[]>([]);
+  return (
+    <>
+      <DogwoodPolicyForm value={form} onChange={setForm} errors={refused} />
+      <button disabled={dogwoodProblems(form).length > 0} onClick={async () => setRefused(await save(withDogwood(shield, form)))}>
+        Save
+      </button>
+    </>
+  );
+}
+```
+
+### `DogwoodPolicyForm`
+
+The set in a monospace editor, its mode (*Enforce* or *Log only*, with a line saying that a log-only set decides and records, and the action goes on to the rules), what the set holds, *Load an example*, and the problems under the editor: the browser's first, then the page's `errors`.
+
+| Prop | What it does |
+|---|---|
+| `value` | The form, from `dogwoodFormOf` or `dogwoodOf`. |
+| `onChange(next)` | Called with the whole form after each change. |
+| `errors` | The Shield's sentences about the set, from a save it refused; shown after the browser's own. |
+| `readOnly` | Shows the set, its mode and what it holds, for someone who may not change it. |
+| `disabled` | Shows the controls but takes no change, while saving. |
+| `example` | What *Load an example* inserts (`DOGWOOD_EXAMPLE` by default: an entry is posted only once the session drafted it within the hour). Into an empty set it is the set; otherwise it is added after it. |
+
+`DogwoodSetSummary` (`value`) draws the summary alone.
 
 ## Smaller parts
 

@@ -8,6 +8,7 @@
     agent-shield run [--workspace DIR] [--policy FILE] -- claude-agent-acp
     agent-shield log [--last 20] [--json]
     agent-shield policy show | schema | init | export --dogwood FILE
+    agent-shield dogwood check | lower | replay | trace | compare | use | assign
     agent-shield harnesses
     agent-shield upgrade [--check]
     agent-shield uninstall [--yes]
@@ -49,6 +50,7 @@ from agent_shield.config import (
     harness_prefix,
     home,
 )
+from agent_shield.dogwood_cli import dogwood_app
 from agent_shield.firewall.cli import firewall_app
 from agent_shield.policies_cli import policies_app
 from agent_shield.policy import (
@@ -92,6 +94,7 @@ app.add_typer(policy_app)
 app.add_typer(policies_app)
 app.add_typer(firewall_app)
 app.add_typer(aarm_app)
+app.add_typer(dogwood_app)
 
 
 def say(text: str) -> None:
@@ -171,6 +174,10 @@ def run(
         "--pap",
         help="A company (its domain) to lend the gateway's PAP toolset at; registered Shields only (repeatable).",
     ),
+    dogwood: Optional[Path] = typer.Option(
+        None, "--dogwood", help="A Dogwood policy set (.dw) enforced for this run, on top of the policy document."
+    ),
+    dogwood_mode: str = typer.Option("enforce", "--dogwood-mode", help="The set's mode: enforce, or log_only."),
 ) -> None:
     """Run an ACP agent behind the Shield: `agent-shield run -- claude-agent-acp`."""
     from agent_shield.acp.proxy import ProxyRefused, ShieldProxy, serve_stdio, stderr_passthrough
@@ -190,6 +197,8 @@ def run(
         loaded = load_policies(policy_path)
     except PolicyRefused as exc:
         refuse(str(exc))
+    if dogwood is not None:
+        loaded = _with_dogwood(loaded, dogwood, dogwood_mode)
     command, entry = _resolve_command(command, config)
     own_servers = _pap_lending(pap, [item.policy for item in loaded])
     say(
@@ -211,6 +220,37 @@ def run(
     except (ProxyRefused, ValueError) as exc:
         refuse(str(exc))
     asyncio.run(serve_stdio(proxy))
+
+
+def _with_dogwood(loaded: list[LoadedPolicy], path: Path, mode: str) -> list[LoadedPolicy]:
+    """The documents with a Dogwood set added to the strictest one, for this run alone.
+
+    Refused, in a sentence, when a document already carries a set: one set
+    per document, and the file's own is not replaced unsaid.
+    """
+    from pydantic import ValidationError
+
+    from agent_shield.policy import Dogwood
+
+    if mode not in ("enforce", "log_only"):
+        refuse(f"--dogwood-mode is enforce or log_only, not {mode!r}")
+    carrying = [item for item in loaded if item.policy.dogwood is not None]
+    if carrying:
+        refuse(
+            f"the {carrying[0].policy.scope} document of {carrying[0].origin} already holds a dogwood set: "
+            "remove it (`agent-shield dogwood use --clear`) or run without --dogwood"
+        )
+    if not path.is_file():
+        refuse(f"no Dogwood policy set {path}")
+    try:
+        section = Dogwood(policies=path.read_text(encoding="utf-8"), mode=mode)
+    except ValidationError as exc:
+        refuse(f"{path}: {exc.errors()[0]['msg'].removeprefix('Value error, ')}")
+    first, *rest = loaded
+    say(
+        f"agent-shield: the dogwood set {path} is {'enforced' if mode == 'enforce' else 'recorded, log only'} in the {first.policy.scope} document for this run"
+    )
+    return [LoadedPolicy(first.policy.model_copy(update={"dogwood": section}), f"{first.origin} + {path}"), *rest]
 
 
 def _pap_lending(companies: list[str], policies: list) -> Callable[[], Sequence[Any]] | None:
@@ -690,6 +730,10 @@ def serve(
     env: list[str] = typer.Option([], "--env", help="An environment variable name to pass to the agents."),
     idle: float = typer.Option(DEFAULT_IDLE_SECONDS, "--idle", help="Seconds an HTTP connection may sit idle."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Log at DEBUG; pass the agents' stderr through."),
+    dogwood: Optional[Path] = typer.Option(
+        None, "--dogwood", help="A Dogwood policy set (.dw) enforced on top of the policy document (local-only)."
+    ),
+    dogwood_mode: str = typer.Option("enforce", "--dogwood-mode", help="The set's mode: enforce, or log_only."),
 ) -> None:
     """Serve the proxy over WebSocket and ACP Streamable HTTP.
 
@@ -725,6 +769,11 @@ def serve(
     environments = {name: _agent_environment(entry, env) for name, (_, entry) in commands.items()}
     audit_log = AuditLog(audit)
     registration = None if bridge else _registration_or_none()
+    if dogwood is not None and (bridge or registration is not None):
+        refuse(
+            "--dogwood is a local-only Shield's: with --bridge no Shield decides, and a registered one takes its "
+            "documents from IAM (`agent-shield dogwood assign` puts a set there)"
+        )
     loaded: list[LoadedPolicy] = []
     managed = None
     if bridge:
@@ -758,6 +807,8 @@ def serve(
             loaded = load_policies(policy_path)
         except PolicyRefused as exc:
             refuse(str(exc))
+        if dogwood is not None:
+            loaded = _with_dogwood(loaded, dogwood, dogwood_mode)
         say(f"agent-shield {__version__}: policy {policy_path} (local-only); audit {audit or home() / AUDIT_FILE}")
 
     def factory_of(name: str):

@@ -23,12 +23,41 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
-import yaml
+from .files import dump_yaml
 
 #: The accounting case's three tools: read an invoice, draft an entry, post one.
 READ_INVOICE = "odoo_accounting_get_invoice"
 DRAFT_ENTRY = "odoo_accounting_create_draft_journal_entry"
 POST_ENTRY = "odoo_accounting_post_journal_entry"
+
+#: The accounting case in time, as a Dogwood set: the tools as Cedar actions (``<server>___<tool>``).
+DRAFT_ACTION = f'Datalayer::Action::"odoo___{DRAFT_ENTRY}"'
+POST_ACTION = f'Datalayer::Action::"odoo___{POST_ENTRY}"'
+#: How many entries the set lets the session post in an hour.
+POSTS_AN_HOUR = 10
+ACCOUNTING_DOGWOOD = f"""\
+@id("everything but posting an entry")
+permit (principal, action, resource)
+unless {{ action == {POST_ACTION} }};
+
+@id("an entry is posted only once drafted within the hour")
+permit (principal, action == {POST_ACTION}, resource)
+when temporal {{
+    formerly within 1h {DRAFT_ACTION}::response{{
+        eventResource: resource,
+        output.entryId: context.input.entryId
+    }}
+}};
+
+@id("at most {POSTS_AN_HOUR} entries posted an hour")
+forbid (principal, action == {POST_ACTION}, resource)
+when temporal {{
+    exists (n: Long).
+        (count for (t: Timepoint).
+            where (formerly within 1h ({POST_ACTION}::request{{ eventResource: resource }} && tp(t)))) == n
+        && n > {POSTS_AN_HOUR}
+}};
+"""
 
 
 @dataclass(frozen=True)
@@ -44,7 +73,7 @@ class PolicyExample:
         """The example as a file: what it is in comments, then its rules in YAML."""
         whose = _WHOSE[self.scope]
         head = f"# {self.name}: a policy for {whose}.\n# {self.says}\n"
-        return head + yaml.safe_dump(copy.deepcopy(self.rules), sort_keys=False, allow_unicode=True)
+        return head + dump_yaml(copy.deepcopy(self.rules))
 
 
 #: Whose layer an example is, as its file's first line says it.
@@ -179,6 +208,13 @@ _EXAMPLES: tuple[PolicyExample, ...] = (
         },
     ),
     PolicyExample(
+        "shield-dogwood",
+        "organization",
+        f"The accounting case in time, in Dogwood: an entry is posted only once the same session drafted it "
+        f"within the hour, and at most {POSTS_AN_HOUR} entries are posted an hour.",
+        {"shield": {"scope": "organization", "dogwood": {"mode": "enforce", "policies": ACCOUNTING_DOGWOOD}}},
+    ),
+    PolicyExample(
         "accounting-agent",
         "agent",
         "The Accounting Agent's own layer: it reads invoices, drafts an entry only with a person's approval, "
@@ -219,4 +255,15 @@ def example(name: str) -> PolicyExample:
     return PolicyExample(found.name, found.scope, found.says, copy.deepcopy(found.rules))
 
 
-__all__ = ["DRAFT_ENTRY", "EXAMPLES", "POST_ENTRY", "READ_INVOICE", "PolicyExample", "example"]
+__all__ = [
+    "ACCOUNTING_DOGWOOD",
+    "DRAFT_ACTION",
+    "DRAFT_ENTRY",
+    "EXAMPLES",
+    "POSTS_AN_HOUR",
+    "POST_ACTION",
+    "POST_ENTRY",
+    "READ_INVOICE",
+    "PolicyExample",
+    "example",
+]

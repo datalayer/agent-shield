@@ -419,6 +419,18 @@ The evidence map: AIUC-1's 55 controls, each with its collectors and its status 
 - `covering_standard` — The standard whose controls cover another's clauses, from the catalogue.
 - `answer_covered` — A clause answered through the controls that cover it: the weakest of them, bounded by the coverage.
 
+## `agent_shield.dogwood_cli`
+
+`agent-shield dogwood`: Dogwood policy sets checked, lowered, replayed, used and assigned.
+
+- `dogwood_check` — Read a set as the Shield does: its grammar, AgentCore's quotas, and its Cedar.
+- `dogwood_lower` — Print the set as standard Cedar: each temporal clause a context.dogwood slot.
+- `dogwood_replay` — Decide each request of a Dogwood trace with the Shield, as dogwood replay prints it.
+- `dogwood_trace` — Write one session of the Shield's audit as a Dogwood trace.
+- `dogwood_compare` — Replay a trace with Dogwood's CLI and with the Shield, and say where they differ.
+- `dogwood_use` — Put a set into the local policy document's dogwood section, or take it out.
+- `dogwood_assign` — Put a set into the Shield document of an organization, a team or an agent on Datalayer.
+
 ## `agent_shield.firewall`
 
 The firewall: an agent's ``policy.shield`` enforced in its pod and every connection recorded.
@@ -521,6 +533,26 @@ The Shield as a PAP company, standing in front of any agent, on PAP draft 0.4 (O
 - `ShieldedOperationExecutor` — ``pap.company.operationExecutor`` in place of the application's for its action: decided first.
 - `ShieldedCompanyAgent` — ``pap.company.agent`` in front of the application's: a turn is answered only when the policy lets it.
 - `ShieldCompanyPlugin` — A Reactor plugin wrapping an application's company contributions behind the Shield.
+
+## `agent_shield.policies_cli`
+
+`agent-shield policies`: the policies of the people, teams, organizations and agents the caller reaches.
+
+- `say`
+- `refuse`
+- `policies_ls` — Every layer you reach: yours, your organizations', your teams', with your roles.
+- `policies_rules` — Every rule a layer may hold, and what it says.
+- `policies_show` — One layer's rules as they are kept, and each tool's word in it.
+- `policies_in_force` — What applies to you, or to one agent: Shield documents and permission layers, as JSON.
+- `policies_assign` — Assign a policy to you, a team, an organization or an agent: it becomes its layer.
+- `policies_tool` — One tool's word in one layer, and nothing else changed.
+- `policies_set` — One rule of one layer: a cap, a list, or a document (`set shield @shield.yaml`).
+- `policies_unset` — Take one rule out of one layer: it then says nothing about it.
+- `policies_purchasing` — What the organization's agents may buy: how much, from whom, and who is asked.
+- `policies_rm` — Remove a whole layer: it then narrows nothing.
+- `examples_ls` — Every policy example: its name, whose layer it is, what it does.
+- `examples_show` — One example, as the file `create` writes.
+- `examples_create` — Write policy examples as files to edit, then assign them with `policies assign`.
 
 ## `agent_shield.policy`
 
@@ -659,6 +691,35 @@ Dogwood policy sets: the parser, AgentCore's quotas and the lowering to Cedar.
 - `cedar_problem` — Why ``cedarpy`` refuses the lowered set; ``None`` when it parses, or ``"unavailable"``.
 - `validate` — Validate a policy set as the policies spec reads it: problems, and what was not checked.
 
+## `agent_shield.policy.dogwood_trace`
+
+Dogwood's own files: event traces, verdicts, the schemas its CLI reads, and the audit as a trace.
+
+- `TraceRefused` — A trace, a verdict or a schema that cannot be read or written, said in a sentence.
+- `EntityRef` — An entity value, ``Ns::Type::"id"``, kept as its normalised uid.
+- `Dec` — A decimal value, kept as its text (the Shield compares decimals as text).
+- `TraceEvent` — One timepoint of a trace.
+- `parse_trace` — A trace, one event per non-blank line; ``TraceRefused`` names the first line that is not one.
+- `plain` — A trace value as the Shield reads it: an entity its uid, a decimal its text.
+- `literal` — A value in Dogwood's trace format.
+- `trace_line` — One event as the Shield writes it, in AgentCore's field names (:data:`AGENTCORE_EVENT_SCHEMA`).
+- `cedar_schema` — A Cedar schema for a set and its events: the entity types, and each action's input and output records.
+- `trace_schema` — The Cedar schema :func:`cedar_schema` gives for a set and a trace's events.
+- `needs_agentcore_schema` — Whether the events log AgentCore's field names, so Dogwood needs :data:`AGENTCORE_EVENT_SCHEMA`.
+- `Verdict` — What was decided at one request of a trace: allowed or not, by which policies, and why it failed closed.
+- `replay` — Decide each ``request`` of a trace with the Shield's evaluator, over the events before it.
+- `verdicts_of_lines` — The verdicts a ``dogwood replay`` printed (or an ``expected.out`` holds), by timestamp.
+- `run_reference` — Dogwood's verdict at each request of a trace, by timestamp: ``dogwood replay … --format json``.
+- `AuditTrace` — The audit of one session as a Dogwood trace, and what could not be carried.
+- `trace_of_audit` — One session of the audit as a Dogwood trace, the way the run-time history keeps it.
+
+## `agent_shield.policy.examples`
+
+Policy examples: whole layers to start from, each for one scope.
+
+- `PolicyExample` — A layer to start from: its name, whose layer it is, what it does, its rules.
+- `example` — The example of that name, its rules a copy; `KeyError` in a sentence when there is none.
+
 ## `agent_shield.policy.export_dogwood`
 
 A Shield document's rules and limits as a Dogwood policy set.
@@ -676,6 +737,7 @@ Policy documents on disk: ``agent-shield.yaml``.
 - `parse_policy` — One document from parsed YAML or JSON.
 - `parse_policies` — Every document of a file, strictest scope first.
 - `load_policies` — Read a policy file; a missing file is a refusal naming it.
+- `dump_yaml` — Data as YAML, keys in their order, a text of several lines as a ``\|`` block.
 - `dump_policy` — The document as YAML, as ``setup`` writes it.
 
 ## `agent_shield.policy.levels`
@@ -751,9 +813,9 @@ Per tool, per person: *allow*, *ask* or *deny*, said at layers.
 
 What agent-shield contributes to the Datalayer CLI, as a reactor plugin.
 
-- `AgentShieldCliExtension` — The plugin: registers the `agent-shield` group into the host CLI.
+- `AgentShieldCliExtension` — The plugin: registers the Shield's commands into the host CLI as the group `shield`.
 - `manifest`
-- `plugin` — What the `datalayer.cli` and `datalayer.reactor.cli` entry points resolve to.
+- `plugin` — What the `datalayer.cli`, `datalayer.reactor.cli` and `agent.cli` entry points resolve to.
 
 ## `agent_shield.register`
 
@@ -800,6 +862,18 @@ OpenFGA through IAM: the ``openfga-through-iam`` contribution to the port.
 
 - `evaluate_url`
 - `IamAuthorizer` — IAM's evaluation route, with the token: the one authorizer on Datalayer.
+
+## `agent_shield.saas.layers`
+
+The policy layers a person may reach on Datalayer, read and written over HTTP.
+
+- `LayerRefused` — A layer's document, or a word about it, that cannot be kept: said in a sentence.
+- `LayersUnavailable` — IAM did not answer, or refused: said in a sentence.
+- `Subject` — Whose layer: an organization, a team, the caller, or an agent.
+- `Layer` — A subject's rules as IAM keeps them; `version` 0 when nobody wrote one.
+- `credentials` — IAM's URL and the caller's key: as given, then the environment, then the Datalayer CLI's sign-in.
+- `checked` — A layer's rules as they may be sent, or `LayerRefused`: what can be told without IAM.
+- `Layers` — IAM's policy layers, with the caller's key.
 
 ## `agent_shield.saas.policies`
 

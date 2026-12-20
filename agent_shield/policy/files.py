@@ -82,10 +82,33 @@ def load_policies(path: Path) -> list[LoadedPolicy]:
     return parse_policies(data, str(path))
 
 
+class _Dumper(yaml.SafeDumper):
+    """YAML as ``safe_dump`` writes it, a text of several lines (a Cedar or Dogwood set) as a ``|`` block."""
+
+
+def _text(dumper: yaml.SafeDumper, value: str) -> yaml.ScalarNode:
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style="|" if "\n" in value else None)
+
+
+_Dumper.add_representer(str, _text)
+
+
+def dump_yaml(data: Any) -> str:
+    """Data as YAML, keys in their order, a text of several lines as a ``|`` block."""
+    return yaml.dump(data, Dumper=_Dumper, sort_keys=False, allow_unicode=True)
+
+
 def dump_policy(policy: Policy) -> str:
     """The document as YAML, as ``setup`` writes it."""
-    data = json.loads(policy.model_dump_json(exclude_none=True, exclude_defaults=True))
-    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    return dump_yaml(json.loads(policy.model_dump_json(exclude_none=True, exclude_defaults=True)))
 
 
-__all__ = ["LoadedPolicy", "PolicyRefused", "dump_policy", "load_policies", "parse_policies", "parse_policy"]
+__all__ = [
+    "LoadedPolicy",
+    "PolicyRefused",
+    "dump_policy",
+    "dump_yaml",
+    "load_policies",
+    "parse_policies",
+    "parse_policy",
+]

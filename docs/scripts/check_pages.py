@@ -46,16 +46,35 @@ NOT_BUILT = re.compile(r"\*\*Not built:\*\* ")
 
 
 def cli_sources() -> list[Path]:
-    """``agent_shield/cli.py`` and each subpackage's own ``cli.py`` (the firewall's
-    ``firewall_app``, added to the CLI with ``add_typer``)."""
-    return [CLI, *sorted(PACKAGE.glob("*/cli.py"))]
+    """``agent_shield/cli.py``, each subpackage's own ``cli.py`` (the firewall's
+    ``firewall_app``, added to the CLI with ``add_typer``) and each ``*_cli.py`` module
+    (``policies_app``, ``dogwood_app``)."""
+    return [CLI, *sorted(PACKAGE.glob("*/cli.py")), *sorted(PACKAGE.glob("*_cli.py"))]
+
+
+def _shared_options(trees: list[ast.Module]) -> dict[str, ast.Call]:
+    """The options a module declares once and its commands share (``Org = typer.Option(…)``), by name."""
+    shared: dict[str, ast.Call] = {}
+    for tree in trees:
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and len(node.targets) == 1:
+                func, target = node.value.func, node.targets[0]
+                if (
+                    isinstance(func, ast.Attribute)
+                    and func.attr in ("Option", "Argument")
+                    and isinstance(target, ast.Name)
+                ):
+                    shared[target.id] = node.value
+    return shared
 
 
 def cli_commands() -> dict[str, set[str]]:
     """Each command and the options it takes, from the Typer source."""
+    trees = [ast.parse(source.read_text(encoding="utf8")) for source in cli_sources()]
+    shared = _shared_options(trees)
     commands: dict[str, set[str]] = {}
-    for source in cli_sources():
-        commands.update(_commands_of(ast.parse(source.read_text(encoding="utf8"))))
+    for tree in trees:
+        commands.update(_commands_of(tree, shared))
     return commands
 
 
@@ -72,7 +91,7 @@ def cli_groups() -> set[str]:
     return groups
 
 
-def _commands_of(tree: ast.Module) -> dict[str, set[str]]:
+def _commands_of(tree: ast.Module, shared: dict[str, ast.Call] | None = None) -> dict[str, set[str]]:
     """The commands one module defines, named with their Typer group."""
     groups: dict[str, str] = {}
     for node in ast.walk(tree):
@@ -84,6 +103,14 @@ def _commands_of(tree: ast.Module) -> dict[str, set[str]]:
                         target = node.targets[0]
                         if isinstance(target, ast.Name):
                             groups[target.id] = str(keyword.value.value)
+    # A group added to another group of the module (`policies_app.add_typer(examples_app)`) is named under it.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_typer":
+            parent, child = node.func.value, node.args[0] if node.args else None
+            if isinstance(parent, ast.Name) and isinstance(child, ast.Name) and child.id in groups:
+                if groups.get(parent.id, "agent-shield") == "agent-shield":
+                    continue
+                groups[child.id] = f"{groups[parent.id]} {groups[child.id]}"
     commands: dict[str, set[str]] = {}
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef):
@@ -102,9 +129,15 @@ def _commands_of(tree: ast.Module) -> dict[str, set[str]]:
             for argument in node.args.args + node.args.kwonlyargs:
                 default = None
                 defaults = node.args.defaults
-                index = node.args.args.index(argument) - (len(node.args.args) - len(defaults)) if argument in node.args.args else -1
+                index = (
+                    node.args.args.index(argument) - (len(node.args.args) - len(defaults))
+                    if argument in node.args.args
+                    else -1
+                )
                 if 0 <= index < len(defaults):
                     default = defaults[index]
+                if isinstance(default, ast.Name) and shared and default.id in shared:
+                    default = shared[default.id]
                 if isinstance(default, ast.Call):
                     for arg in default.args:
                         if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.startswith("-"):
@@ -166,7 +199,14 @@ def check_page(page: Path, commands: dict[str, set[str]], names: set[str], group
                 problems.append(f"{where}: `agent-shield {command}` has no option {flag}")
     for found in MODULE.finditer(prose):
         dotted = found.group(0)[1:]
-        if dotted not in names and not any(dotted.startswith(name + ".") for name in names if name.count(".") >= 1 and dotted.count(".") > name.count(".") and name in names and dotted.rsplit(".", 1)[0] == name):
+        if dotted not in names and not any(
+            dotted.startswith(name + ".")
+            for name in names
+            if name.count(".") >= 1
+            and dotted.count(".") > name.count(".")
+            and name in names
+            and dotted.rsplit(".", 1)[0] == name
+        ):
             problems.append(f"{where}: `{dotted}` is not a module or a public name of the package")
     for found in LINK.finditer(text):
         target = (page.parent / found.group("target")).resolve()
@@ -193,7 +233,9 @@ def main() -> int:
     docs_version = json.loads((ROOT / "docs" / "package.json").read_text(encoding="utf8")).get("version")
     version = re.search(r"__version__\s*=\s*[\"']([^\"']+)", (PACKAGE / "__version__.py").read_text(encoding="utf8"))
     if version is None or docs_version != version.group(1):
-        problems.append(f"docs/package.json is version {docs_version}; the package is {version.group(1) if version else '?'}")
+        problems.append(
+            f"docs/package.json is version {docs_version}; the package is {version.group(1) if version else '?'}"
+        )
     for problem in problems:
         print(problem)
     print(f"{len(pages)} pages, {len(commands)} commands, {len(problems)} problems")

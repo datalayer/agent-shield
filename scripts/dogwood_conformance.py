@@ -52,7 +52,6 @@ import argparse
 import json
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections.abc import Iterable, Sequence
@@ -61,282 +60,25 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from agent_shield.policy import CedarCall, DogwoodRefused, Event, EventLog, evaluate, parse_set
-from agent_shield.policy.dogwood import cedar_problem, normalize_uid
+from agent_shield.policy import CedarCall, DogwoodRefused, EventLog, evaluate, parse_set
+from agent_shield.policy.dogwood import cedar_problem
+from agent_shield.policy.dogwood_trace import (
+    AGENTCORE_EVENT_SCHEMA,
+    KINDS,
+    TraceRefused,
+    cedar_schema,
+    parse_trace,
+    replay,
+    run_reference,
+    trace_line,
+    verdicts_of_lines,
+)
 
 T0 = datetime(2026, 11, 9, 9, 0, tzinfo=timezone.utc)
-KINDS = ("request", "response", "error")
-
-#: The event schema of the Shield's own cases: Dogwood's default layout in AgentCore's field names.
-AGENTCORE_EVENT_SCHEMA = """\
-decision event <A>::request {
-    ...inputs(A),
-    pin eventPrincipal: principalType(A) = principal,
-    eventResource: resourceType(A),
-    requestId: String,
-}
-
-event <A>::response {
-    ...inputs(A),
-    ...outputs(A),
-    pin eventPrincipal: principalType(A) = principal,
-    eventResource: resourceType(A),
-    requestId: String,
-}
-
-event <A>::error {
-    ...inputs(A),
-    pin eventPrincipal: principalType(A) = principal,
-    eventResource: resourceType(A),
-    requestId: String,
-}
-"""
 
 
 class CaseError(ValueError):
     """A case that cannot be written or replayed, said in a sentence."""
-
-
-# -- values in Dogwood's trace format --------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class EntityRef:
-    """An entity value, ``Ns::Type::"id"``, kept as its normalised uid."""
-
-    uid: str
-
-
-class Dec(str):
-    """A decimal value, kept as its text (the Shield compares decimals as text)."""
-
-
-_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_NUMBER = re.compile(r"-?\d+(\.\d+)?")
-
-
-class _Reader:
-    """A recursive-descent reader of one ``.log`` line (Dogwood's ``log_parse.rs``)."""
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.at = 0
-
-    def fail(self, said: str) -> CaseError:
-        return CaseError(f"{said} at column {self.at + 1} of {self.text[:80]!r}")
-
-    def ws(self) -> None:
-        while self.at < len(self.text) and self.text[self.at].isspace():
-            self.at += 1
-
-    def startswith(self, word: str) -> bool:
-        self.ws()
-        return self.text.startswith(word, self.at)
-
-    def take(self, word: str) -> None:
-        if not self.startswith(word):
-            raise self.fail(f"expected {word!r}")
-        self.at += len(word)
-
-    def ident(self) -> str:
-        self.ws()
-        found = _IDENT.match(self.text, self.at)
-        if not found:
-            raise self.fail("expected a name")
-        self.at = found.end()
-        return found.group()
-
-    def string(self) -> str:
-        self.take('"')
-        out: list[str] = []
-        escapes = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", '"': '"', "\\": "\\", "'": "'"}
-        while self.at < len(self.text):
-            ch = self.text[self.at]
-            self.at += 1
-            if ch == '"':
-                return "".join(out)
-            if ch == "\\" and self.at < len(self.text):
-                nxt = self.text[self.at]
-                self.at += 1
-                if nxt == "u" and self.text.startswith("{", self.at):
-                    end = self.text.index("}", self.at)
-                    out.append(chr(int(self.text[self.at + 1 : end].replace("_", ""), 16)))
-                    self.at = end + 1
-                else:
-                    out.append(escapes.get(nxt, "\\" + nxt))
-                continue
-            out.append(ch)
-        raise self.fail("an unclosed string")
-
-    def key(self) -> str:
-        return self.string() if self.startswith('"') else self.ident()
-
-    def entity(self) -> EntityRef:
-        parts = [self.ident()]
-        while self.startswith("::"):
-            self.take("::")
-            if self.startswith('"'):
-                return EntityRef(normalize_uid("::".join(parts) + "::" + json.dumps(self.string())))
-            parts.append(self.ident())
-        raise self.fail("expected an entity uid")
-
-    def entity_head(self) -> tuple[str, str]:
-        """``Ns::Action::"id"::kind``: the action's uid and the event kind."""
-        parts = [self.ident()]
-        while self.startswith("::"):
-            self.take("::")
-            if self.startswith('"'):
-                uid = normalize_uid("::".join(parts) + "::" + json.dumps(self.string()))
-                self.take("::")
-                return uid, self.ident()
-            parts.append(self.ident())
-        raise self.fail('expected an event head (Ns::Action::"id"::kind)')
-
-    def value(self) -> Any:
-        self.ws()
-        if self.startswith('"'):
-            return self.string()
-        if self.startswith("{"):
-            self.take("{")
-            record: dict[str, Any] = {}
-            while not self.startswith("}"):
-                name = self.key()
-                self.take(":")
-                if name in record:
-                    raise self.fail(f"the field {name!r} twice")
-                record[name] = self.value()
-                if not self.startswith("}"):
-                    self.take(",")
-            self.take("}")
-            return record
-        if self.startswith("["):
-            self.take("[")
-            items: list[Any] = []
-            while not self.startswith("]"):
-                items.append(self.value())
-                if not self.startswith("]"):
-                    self.take(",")
-            self.take("]")
-            return items
-        number = _NUMBER.match(self.text, self.at)
-        if number:
-            self.at = number.end()
-            return Dec(number.group()) if number.group(1) else int(number.group())
-        for word, meaning in (("true", True), ("false", False)):
-            found = _IDENT.match(self.text, self.at)
-            if found and found.group() == word:
-                self.at = found.end()
-                return meaning
-        return self.entity()
-
-    def args(self, closing: str = ")") -> dict[str, Any]:
-        found: dict[str, Any] = {}
-        while not self.startswith(closing):
-            name = self.key()
-            self.take(":")
-            if name in found:
-                raise self.fail(f"the field {name!r} twice")
-            found[name] = self.value()
-            if not self.startswith(closing):
-                self.take(",")
-        self.take(closing)
-        return found
-
-    def entities(self) -> dict[str, dict[str, Any]]:
-        found: dict[str, dict[str, Any]] = {}
-        while not self.startswith(")"):
-            ref = self.entity()
-            self.take(":")
-            attrs = self.value()
-            if not isinstance(attrs, dict):
-                raise self.fail(f"the attributes of {ref.uid} are not a record")
-            found[ref.uid] = attrs
-            if self.startswith("in"):
-                self.take("in")
-                self.value()  # the parents: the Shield's principal has none
-            if not self.startswith(")"):
-                self.take(",")
-        self.take(")")
-        return found
-
-
-@dataclass
-class TraceEvent:
-    """One timepoint of a ``.log`` trace."""
-
-    ts: int
-    action: str
-    kind: str
-    logged: dict[str, Any]
-    scope: dict[str, Any] = field(default_factory=dict)
-    request_context: dict[str, Any] = field(default_factory=dict)
-    entities: dict[str, dict[str, Any]] = field(default_factory=dict)
-
-
-def parse_trace(text: str) -> list[TraceEvent]:
-    """A ``.log`` trace, one event per non-blank line."""
-    events: list[TraceEvent] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        reader = _Reader(line)
-        reader.take("@")
-        ts = int(reader.text[reader.at :].split(None, 1)[0])
-        reader.at += len(str(ts))
-        scope: dict[str, Any] = {}
-        entities: dict[str, dict[str, Any]] = {}
-        request_context: dict[str, Any] = {}
-        if reader.startswith("scope("):
-            reader.take("scope(")
-            scope = reader.args()
-        if reader.startswith("entities("):
-            reader.take("entities(")
-            entities = reader.entities()
-        if reader.startswith("request_context("):
-            reader.take("request_context(")
-            request_context = reader.args()
-        head = reader.entity_head()
-        reader.take("(")
-        logged = reader.args()
-        events.append(TraceEvent(ts, head[0], head[1], logged, scope, request_context, entities))
-    return events
-
-
-def plain(value: Any) -> Any:
-    """A trace value as the Shield reads it: an entity its uid, a decimal its text."""
-    if isinstance(value, EntityRef):
-        return value.uid
-    if isinstance(value, dict):
-        return {k: plain(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [plain(v) for v in value]
-    if isinstance(value, Dec):
-        return str(value)
-    return value
-
-
-def literal(value: Any) -> str:
-    """A value in Dogwood's trace format."""
-    if isinstance(value, EntityRef):
-        return value.uid
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, Dec):
-        return str(value)
-    if isinstance(value, str):
-        escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
-        return f'"{escaped}"'
-    if isinstance(value, dict):
-        for key in value:
-            if not _IDENT.fullmatch(key):
-                raise CaseError(f"the field name {key!r} is not one a trace can carry")
-        return "{ " + ", ".join(f"{k}: {literal(v)}" for k, v in value.items()) + " }"
-    if isinstance(value, (list, tuple)):
-        return "[" + ", ".join(literal(v) for v in value) + "]"
-    raise CaseError(f"{value!r} is not a value a trace can carry")
 
 
 # -- a case and its two answers ---------------------------------------------------------------
@@ -385,25 +127,16 @@ def disagreements(case: Case, reference: dict[int, bool], whose: str) -> list[st
 
 def run_dogwood(binary: str, case: Case, where: Path) -> dict[int, bool]:
     """Dogwood's verdict at each request of the case's trace, by timestamp."""
-    command = [
-        binary,
-        "replay",
-        str(where / "policy.dw"),
-        "--policy-schema",
-        str(where / "schema.cedarschema"),
-        "--trace",
-        str(where / "trace.log"),
-        "--format",
-        "json",
-    ]
-    if case.event_schema is not None:
-        command += ["--event-schema", str(where / "events.dwschema")]
-    done = subprocess.run(command, capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        said = (done.stdout + done.stderr).strip().replace("\n", " ")
-        raise CaseError(f"{case.name}: Dogwood refuses the case (exit {done.returncode}): {said[:600]}")
-    report = json.loads(done.stdout)
-    return {int(v["timestamp"]): v["verdict"] == "allow" for v in report["verdicts"]}
+    try:
+        return run_reference(
+            binary,
+            where / "policy.dw",
+            where / "schema.cedarschema",
+            where / "trace.log",
+            where / "events.dwschema" if case.event_schema is not None else None,
+        )
+    except TraceRefused as refused:
+        raise CaseError(f"{case.name}: {refused}") from None
 
 
 # -- Dogwood's published examples --------------------------------------------------------------
@@ -413,15 +146,6 @@ _SKIPPED_FILES = {
     "providers.json": "information providers, which the Shield has none of",
     "requires-experimental-arithmetic": "Dogwood's experimental arithmetic, off in the CLI built here",
 }
-
-
-def _expected(text: str) -> dict[int, bool]:
-    found: dict[int, bool] = {}
-    for line in text.splitlines():
-        hit = re.match(r"@(-?\d+) \(time point \d+\): (ALLOW|DENY)", line.strip())
-        if hit:
-            found[int(hit.group(1))] = hit.group(2) == "ALLOW"
-    return found
 
 
 def example_case(where: Path) -> Case | str:
@@ -451,37 +175,11 @@ def example_case(where: Path) -> Case | str:
     if said is not None:
         return f"the Shield refuses it: Cedar refuses its lowering ({said.splitlines()[0]})"
     text = (where / "trace.log").read_text()
-    events = parse_trace(text)
-    shield: dict[int, bool] = {}
-    history: list[Event] = []
-    for n, event in enumerate(events):
-        principal = plain(event.logged.get("callerPrincipal", event.scope.get("principal")))
-        resource = plain(event.logged.get("callerResource", event.scope.get("resource")))
-        at = T0 + timedelta(seconds=event.ts)
-        if event.kind == "request":
-            scope_principal = plain(event.scope.get("principal", principal))
-            call = CedarCall(
-                principal=scope_principal,
-                action=event.action,
-                resource=plain(event.scope.get("resource", resource)),
-                context=plain(event.request_context),
-                principal_attrs=plain(event.entities.get(scope_principal, {})),
-            )
-            seen = [e for e in history if e.principal == scope_principal] if pinned else history
-            shield[event.ts] = evaluate(parsed, call, seen, at).allowed
-        history.append(
-            Event(
-                kind=event.kind,  # type: ignore[arg-type]
-                action=event.action,
-                principal=str(principal),
-                resource=str(resource),
-                at=at,
-                key=str(plain(event.logged.get("requestId", f"e{n}"))),
-                input=plain(event.logged.get("input", {})),
-                output=plain(event.logged.get("output", {})),
-            )
-        )
-    published = _expected((where / "expected.out").read_text()) if (where / "expected.out").exists() else None
+    try:
+        shield = {verdict.timestamp: verdict.allowed for verdict in replay(parsed, parse_trace(text), pinned=pinned)}
+    except TraceRefused as refused:
+        return f"the Shield refuses its trace: {refused}"
+    published = verdicts_of_lines((where / "expected.out").read_text()) if (where / "expected.out").exists() else None
     return Case(
         name=f"dogwood/{where.name}",
         policies=policies,
@@ -522,63 +220,12 @@ class Step:
     output: dict[str, Any] = field(default_factory=dict)
 
 
-def _cedar_type(value: Any, where: str) -> str:
-    if isinstance(value, bool):
-        return "Bool"
-    if isinstance(value, int):
-        return "Long"
-    if isinstance(value, str):
-        return "String"
-    if isinstance(value, dict):
-        return _record(value, where)
-    raise CaseError(f"{where}: {value!r} has no Cedar type here")
-
-
-def _record(fields: dict[str, Any], where: str) -> str:
-    return "{ " + ", ".join(f"{k}: {_cedar_type(v, f'{where}.{k}')}" for k, v in fields.items()) + " }"
-
-
-def _split(uid: str) -> tuple[str, str]:
-    """``Ns::Type::"id"`` as its namespace and its type."""
-    head = uid.partition('::"')[0]
-    namespace, _, kind = head.rpartition("::")
-    return namespace, kind
-
-
 def session_schema(name: str, policies: str, steps: Sequence[Step], principal: str, resource: str) -> str:
     """A Cedar schema for a session: its entity types, and each action's input and output records."""
-    actions: dict[str, dict[str, dict[str, Any]]] = {}
-    for uid in re.findall(r'[A-Za-z_][\w:]*::Action::"[^"]*"', policies):
-        actions.setdefault(normalize_uid(uid), {})
-    for step in steps:
-        shape = actions.setdefault(step.action, {})
-        for part, given in (("input", step.input), ("output", step.output)):
-            if not given:
-                continue
-            if part in shape and shape[part].keys() != given.keys():
-                raise CaseError(f"{name}: {step.action} is called with different {part} fields")
-            shape[part] = given
-    entity_types = sorted({_split(principal), _split(resource)})
-    namespaces = sorted({ns for ns, _ in entity_types} | {_split(a)[0] for a in actions})
-    blocks: list[str] = []
-    for ns in namespaces:
-        lines = [f"  entity {kind};" for space, kind in entity_types if space == ns]
-        for uid, shape in sorted(actions.items()):
-            if _split(uid)[0] != ns:
-                continue
-            context = []
-            if shape.get("input"):
-                context.append(f"input: {_record(shape['input'], f'{name} {uid} input')}")
-            context.append(f"output?: {_record(shape.get('output', {}), f'{name} {uid} output')}")
-            ident = json.dumps(json.loads(uid.partition("::Action::")[2]))
-            lines.append(
-                f"  action {ident} appliesTo {{\n"
-                f"    principal: [{'::'.join(_split(principal))}],\n"
-                f"    resource: [{'::'.join(_split(resource))}],\n"
-                f"    context: {{ {', '.join(context)} }}\n  }};"
-            )
-        blocks.append(f"namespace {ns} {{\n" + "\n".join(lines) + "\n}\n")
-    return "\n".join(blocks)
+    try:
+        return cedar_schema(policies, [(s.action, s.input, s.output) for s in steps], [principal], [resource], name)
+    except TraceRefused as refused:
+        raise CaseError(str(refused)) from None
 
 
 def _seconds(at: datetime, name: str) -> int:
@@ -586,20 +233,6 @@ def _seconds(at: datetime, name: str) -> int:
     if not seconds.is_integer():
         raise CaseError(f"{name}: two events share a second; give the steps distinct times")
     return int(seconds)
-
-
-def _trace_line(
-    ts: int, kind: str, action: str, principal: str, resource: str, key: str, inputs: dict, output: dict
-) -> str:
-    scope = f"scope(principal: {principal}, resource: {resource})"
-    logged = []
-    if inputs:
-        logged.append(f"input: {literal(inputs)}")
-    if output and kind == "response":
-        logged.append(f"output: {literal(output)}")
-    logged += [f"eventPrincipal: {principal}", f"eventResource: {resource}", f"requestId: {literal(key)}"]
-    context = f" request_context(input: {literal(inputs)})" if inputs and kind == "request" else ""
-    return f"@{ts} {scope}{context} {action}::{kind}({', '.join(logged)})"
 
 
 def session_cases(
@@ -625,10 +258,10 @@ def session_cases(
         at = T0 + timedelta(seconds=step.t)
         allowed = evaluate(parsed, call, log.events, at).allowed
         lines = [
-            _trace_line(_seconds(e.at, name), e.kind, e.action, e.principal, e.resource, e.key, e.input, e.output)
+            trace_line(_seconds(e.at, name), e.kind, e.action, e.principal, e.resource, e.key, e.input, e.output)
             for e in log.events
         ]
-        lines.append(_trace_line(step.t, "request", step.action, principal, resource, key, step.input, {}))
+        lines.append(trace_line(step.t, "request", step.action, principal, resource, key, step.input, {}))
         cases.append(
             Case(
                 name=f"{name}/{n:02d}",

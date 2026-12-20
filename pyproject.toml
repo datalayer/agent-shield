@@ -158,6 +158,9 @@ ignore = ["FBT001", "FBT002", "FBT003", "N818"]
 "agent_shield/cli.py" = ["B008", "UP045", "S603", "S607", "C901", "E501"]
 "agent_shield/aarm/cli.py" = ["B008", "UP045", "E501"]
 "agent_shield/policies_cli.py" = ["B008", "UP045", "E501"]
+"agent_shield/dogwood_cli.py" = ["B008", "UP045", "C901", "E501"]
+# Dogwood's trace lines are read by recursive descent, and the audit's rows walked by event (C901).
+"agent_shield/policy/dogwood_trace.py" = ["C901"]
 # AARM's test names and expectations are its own sentences, kept whole.
 "agent_shield/aarm/selftest.py" = ["E501"]
 "tests/fixtures/*" = ["T201", "C901", "S101"]

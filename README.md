@@ -169,6 +169,15 @@ soft then hard; `decide_budget` decides the next model request against them.
 A `harnesses` section says which harnesses a scope admits and whose
 credentials run them.
 
+A document's `dogwood` section holds a [Dogwood](https://github.com/dogwood-policy/dogwood)
+set: Cedar with `when temporal { … }` over the session's earlier events, the
+language AgentCore Policy uses. The Shield decides it over each session's
+history. `agent-shield dogwood` reads Dogwood's own files with it: `check`
+and `lower` a set, `replay` a trace (Dogwood's verdict lines), `trace` the
+audit of a session, `compare` with Dogwood's reference CLI, `use` a set in
+the local document, and `assign` it to an organization, a team or an agent
+on Datalayer.
+
 Managed from Datalayer (`agent_shield.saas`), the policy is pulled from IAM
 at the agent's creation, kept until its `expires`, refreshed every 30 s or
 when pushed, and **fails closed**: with IAM unreachable and no unexpired

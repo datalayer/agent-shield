@@ -17,6 +17,7 @@ on:
       - 'agent_shield/policy/dogwood.py'
       - 'agent_shield/policy/temporal.py'
       - 'agent_shield/policy/cedar.py'
+      - 'agent_shield/policy/dogwood_trace.py'
       - 'scripts/dogwood_conformance.py'
       - '.github/workflows/dogwood-conformance.yaml'
   pull_request:
@@ -26,6 +27,7 @@ on:
       - 'agent_shield/policy/dogwood.py'
       - 'agent_shield/policy/temporal.py'
       - 'agent_shield/policy/cedar.py'
+      - 'agent_shield/policy/dogwood_trace.py'
       - 'scripts/dogwood_conformance.py'
       - '.github/workflows/dogwood-conformance.yaml'
   workflow_dispatch:

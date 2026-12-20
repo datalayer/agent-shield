@@ -1016,8 +1016,24 @@ class ShieldProxy:
             sentence=decision.sentence,
             rule=decision.rule,
             scope=decision.scope,
+            cedar=_cedar_of(action, session.context),
         )
         return answer
+
+
+def _cedar_of(action: Action, context: Any) -> dict[str, str] | None:
+    """The Cedar call a decided action is, for its audit row: principal, action and resource (never its input).
+
+    What a Dogwood trace of the audit needs (``agent-shield dogwood trace``);
+    ``None`` for an action the dogwood sets do not decide (no class).
+    """
+    if action.action_class is None:
+        return None
+    try:
+        call = call_from_request(request_for(action, context))
+    except ValueError:
+        return None
+    return {"principal": call.principal, "action": call.action, "resource": call.resource}
 
 
 def _prompt_texts(prompt: Sequence[Any]) -> list[str]:
@@ -1309,6 +1325,7 @@ class _InnerClient:
             authorization=decision.authorization,
             model_version=decision.model_version,
             temporal=decision.temporal,
+            cedar=_cedar_of(action, session.context),
             by="policy",
         )
         if decision.verdict == "deny":
@@ -1541,6 +1558,7 @@ class _InnerClient:
             scope=decision.scope,
             decided_by=decision.decided_by,
             temporal=decision.temporal,
+            cedar=_cedar_of(action, session.context) if action.inside is not False else None,
             by="policy",
         )
         if decision.verdict == "deny":

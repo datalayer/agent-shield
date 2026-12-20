@@ -7,7 +7,7 @@ title: Cedar and Dogwood
 
 A policy document can say who may call what in **Cedar**, and what may happen given what already happened in the session in **Dogwood**. AgentCore Policy uses the same two languages to decide the tool calls that pass through an AgentCore Gateway. One document can be enforced by the Shield and by an AgentCore policy engine.
 
-**Built:** the `cedar` authorizer (a Cedar policy set behind the authorizer port), the document's `dogwood` section, decided over the session's history in `enforce` or `log_only` mode, and `agent-shield policy export --dogwood`, which writes a document's rules and limits as Dogwood. **Not built:** pushing a set to an AgentCore policy engine, Dogwood macros (`def temporal`, `def cedar`), and information providers such as guardrails.
+**Built:** the `cedar` authorizer (a Cedar policy set behind the authorizer port), the document's `dogwood` section, decided over the session's history in `enforce` or `log_only` mode, `agent-shield policy export --dogwood`, which writes a document's rules and limits as Dogwood, and `agent-shield dogwood`, which checks, lowers and replays a set in Dogwood's own files, writes the audit as a Dogwood trace, compares the Shield with Dogwood's CLI, and puts a set into a local document or into an organization's, a team's or an agent's Shield document on Datalayer. **Not built:** pushing a set to an AgentCore policy engine, Dogwood macros (`def temporal`, `def cedar`), and information providers such as guardrails.
 
 Both need `cedarpy` (Cedar 4): `pip install 'datalayer-agent-shield[cedar]'`. Without it, every action a set should decide is refused, and the refusal says why.
 
@@ -87,6 +87,132 @@ A set is refused when it is read if it breaks one of AgentCore's quotas:
 - more than 20 temporal policies;
 - more than 3 temporal operators (`formerly`, `previous`, `since`, `count`, `sum`) in one policy;
 - a window over 24 hours.
+
+## Dogwood from the command line
+
+`agent-shield dogwood` reads the files Dogwood's own CLI reads: a policy set (`.dw`) and a trace of events, one per line. It decides them with the Shield's parser and evaluator, the ones that decide a running session. The same commands are `datalayer shield dogwood …` and `agent shield dogwood …`. The outputs below were produced by running each command on the organization example `shield-dogwood` (`agent-shield policies examples show shield-dogwood`), its set saved as `accounting.dw`.
+
+### `check`
+
+Reads the set as the Shield reads it: the temporal grammar, AgentCore's quotas and, with `cedarpy`, the lowered Cedar. It prints each problem and warning, then the counts. It exits 2 on a problem. `-` reads the set from stdin, and `--format json` gives the same report as JSON.
+
+```text
+$ agent-shield dogwood check accounting.dw
+OK: 3 policies, 2 temporal, 2 temporal clauses, 3 temporal operators
+  an entry is posted only once drafted within the hour: 1 temporal operator, windows 1h
+  at most 10 entries posted an hour: 2 temporal operators, windows 1h
+
+$ agent-shield dogwood check wide.dw
+problem: policy 0 looks back 2d, over the 24-hour window AgentCore allows
+REFUSED: 1 policies, 1 temporal, 1 temporal clauses, 1 temporal operators
+  policy 0: 1 temporal operator, windows 2d
+```
+
+### `lower`
+
+The set as standard Cedar, each temporal clause a boolean slot under `context.dogwood`, as Dogwood lowers it:
+
+```text
+$ agent-shield dogwood lower accounting.dw
+@id("everything but posting an entry")
+permit (principal, action, resource) unless { action == Datalayer::Action::"odoo___odoo_accounting_post_journal_entry" };
+
+@id("an entry is posted only once drafted within the hour")
+permit (principal, action == Datalayer::Action::"odoo___odoo_accounting_post_journal_entry", resource) when { context.dogwood.p1c0 };
+
+@id("at most 10 entries posted an hour")
+forbid (principal, action == Datalayer::Action::"odoo___odoo_accounting_post_journal_entry", resource) when { context.dogwood.p2c0 };
+```
+
+### `replay`
+
+Decides each `request` of a trace over the events before it and prints Dogwood's verdict lines. `[rules: …]` gives the positions of the policies that decided, counted from 0. A deny the set could not decide, without `cedarpy` for example, is followed by `error: …`. The exit is 0 even on a deny, as Dogwood's is, and 2 on a set or a trace that cannot be read. The trace below posts an entry before it was drafted, drafts it, posts it, then posts another entry:
+
+```text
+$ head -2 trace.log
+@0 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"books") request_context(input: { entryId: "e1" }) Datalayer::Action::"odoo___odoo_accounting_post_journal_entry"::request(input: { entryId: "e1" }, eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"books", requestId: "r1")
+@10 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"books") request_context(input: { invoice: "inv-7" }) Datalayer::Action::"odoo___odoo_accounting_create_draft_journal_entry"::request(input: { invoice: "inv-7" }, eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"books", requestId: "r2")
+
+$ agent-shield dogwood replay accounting.dw --trace trace.log
+@0 (time point 0): DENY
+@10 (time point 1): ALLOW  [rules: 0]
+@20 (time point 3): ALLOW  [rules: 1]
+@30 (time point 4): DENY
+```
+
+`--format json` writes `{"verdicts": [{"timestamp", "time_point", "verdict", "rules", "errors"}, …]}`, with `verdict` `allow` or `deny`. Each request is handed the earlier events of its own principal, as Dogwood's default event schema pins them.
+
+### `trace`
+
+Writes one session of the Shield's audit as a Dogwood trace, the way the session's history keeps it. A decided call is a `request`. A call refused by the policy or by the person is an `error`. A permitted call that completed is a `response`, and one that failed is an `error`. `--audit` names the audit file, `--session` the session when it holds several, and `--out` the trace file.
+
+```text
+$ agent-shield dogwood trace --audit audit.jsonl --out session.log
+session s1: 3 events, written to session.log
+  decisions left out, their rows naming no Cedar call: 1
+  the audit keeps no call's input or output: the events carry neither
+
+$ cat session.log
+@1797757201 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"local") Datalayer::Action::"odoo___odoo_accounting_post_journal_entry"::error(eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"local", requestId: "c1")
+@1797757210 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"local") Datalayer::Action::"odoo___odoo_accounting_create_draft_journal_entry"::request(eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"local", requestId: "c2")
+@1797757215 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"local") Datalayer::Action::"odoo___odoo_accounting_create_draft_journal_entry"::response(eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"local", requestId: "c2")
+```
+
+What the trace cannot carry, because the audit does not keep it:
+
+- **a call's input and output.** The audit never keeps content, so a predicate on `input.*` or `output.*` finds nothing in a replay of the audit. It does find it in the session itself, where the history carries both.
+- **sub-second order.** A trace counts whole seconds, strictly increasing. An event in the same second as the one before is placed a second later, and the command says how many were.
+- **decisions written before audit rows carried `cedar`.** Since 0.2.35 a decision's row names the Cedar call that was decided (`cedar`: its principal, action and resource). Older rows are left out and counted.
+
+Timestamps are seconds since 1970. The events use AgentCore's field names (`eventPrincipal`, `eventResource`, `requestId`), so Dogwood reads them with the matching event schema, which `compare` writes.
+
+### `compare`
+
+Runs Dogwood's reference CLI (`dogwood replay … --format json`) and the Shield on the same set and trace, and prints each request where they disagree. It exits 0 when they agree, 1 when they do not (or when Dogwood refuses what the Shield reads), and 2 when the CLI is missing. Dogwood needs a Cedar schema. Without `--policy-schema`, one is written from the set and the trace: the principal and resource types, and each action's input and output records. With AgentCore's field names in the trace, the matching event schema is written too (`--event-schema` gives another). `--keep DIR` keeps the four files, so `dogwood replay` can be run on them by hand.
+
+```text
+$ agent-shield dogwood compare accounting.dw --trace trace.log
+agent-shield: Dogwood's CLI 'dogwood' is not found: build it in a Dogwood checkout with `cargo build -p dogwood-cli`, then pass --dogwood-bin
+```
+
+### `use`
+
+Puts the set into the local policy document's `dogwood` section. The document is validated with the set first, then rewritten whole, everything else kept. `--mode` is `enforce` or `log_only`, `--clear` removes the section, and `--scope` picks the document of a file that holds several. The file's comments are not kept.
+
+```text
+$ agent-shield dogwood use accounting.dw --policy agent-shield.yaml --mode log_only
+agent-shield.yaml: the session document holds accounting.dw, in log_only mode; the file's comments are not kept
+
+$ agent-shield dogwood use --clear --policy agent-shield.yaml
+agent-shield.yaml: the session document holds no dogwood set now; the file's comments are not kept
+```
+
+`agent-shield run` and `serve` also take `--dogwood FILE.dw` and `--dogwood-mode enforce|log_only`. The set is then enforced for that run, in the strictest document, without changing the file. Both refuse it when a document already holds a set. `serve` also refuses it with `--bridge` and when registered, because a registered Shield takes its documents from IAM.
+
+### `assign`
+
+Puts the set into the Shield document of an organization (`--org`), a team (`--team`, with `--org` when two teams share a name) or an agent (`--agent UID`) on Datalayer. When the layer has no Shield document yet, one is created with the scope that layer's document says (`organization`, `team`, or `session` for an agent). Its other sections are kept. The change is shown and kept only on your word, as with every `agent-shield policies` change: `--yes` skips the question, `--dry-run` keeps nothing, and `--clear` removes the set. A person's own layer holds no Shield document, so `--me` is refused. Here with the organization `books`, whose Shield document already lists the hosts its agents fetch:
+
+```text
+$ agent-shield dogwood assign accounting.dw --org books --dry-run
+the Shield document of the organization books: the dogwood set accounting.dw (3 policies, 2 temporal), in enforce mode; kept as they were: network
+~ shield: {"scope": "organization", "network": {"fetch": ["books.example.com"]}} -> {"scope": "organization", "network": {"fetch": ["books.example.com"]}, "dogwood": {"policies": "…", "mode": "enforce"}}
+dry run: the organization books is left as it was
+
+$ agent-shield dogwood assign accounting.dw --me
+agent-shield: a person's own layer holds no Shield document: assign the set to --org, --team or --agent
+```
+
+## What the Shield adds to Dogwood
+
+Dogwood's interpreter is a reference: its own README says it is not a production authorization engine. It keeps no audit, does not check timestamps, and does not authenticate events. It decides the trace it is given. The Shield is the enforcement point around the same language, and it supplies those parts:
+
+- **identity:** the principal is the account running a standalone Shield, or the service agent a registered Shield signed in as, never a name written in an event;
+- **timestamps:** the moment of each event is the Shield's clock, kept strictly increasing;
+- **the history:** one per session, written by the Shield as it decides and as calls complete, and bounded at 24 hours;
+- **the audit:** every decision is a row, with the set's answer in `temporal` and the Cedar call in `cedar`.
+
+What the Shield does not read: macros (`def temporal`, `def cedar`) and `?` parameters, which refuse the set when it is read, in a sentence; information providers, which the Shield has none of; and event kinds other than `request`, `response` and `error`. A predicate on another kind is read but never matches, because the Shield's history holds none, and `replay` refuses a trace that carries one.
 
 ## Export
 
