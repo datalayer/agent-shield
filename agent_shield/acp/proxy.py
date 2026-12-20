@@ -265,6 +265,10 @@ class SessionState:
         self.actions.pop(tool_call_id, None)
         return call
 
+    def harness_id(self, key: str) -> str:
+        """The id the harness gave the call ``key`` is; a call of the Shield's own is named by its key."""
+        return next((name for name, call in self.calls.items() if call.key == key), key)
+
     def call_for(self, tool_call_id: str, tool_call: Any, action: Action | None) -> Call:
         """The call a notification or a permission request is about: the running one, when it is the same.
 
@@ -926,7 +930,8 @@ class ShieldProxy:
         self.audit.write(
             "permission",
             session=session.session_id,
-            tool_call_id=key,
+            tool_call_id=session.harness_id(key),
+            call=key,
             kind=final.original.kind,
             **{"class": final.original.action_class},
             title=final.original.title,
@@ -934,7 +939,10 @@ class ShieldProxy:
             chosen="resolved",
             by="person" if (final.receipt or {}).get("resolution", {}).get("method") != "timeout" else "shield",
             sentence=final.sentence,
+            cedar=_cedar_of(final.original, session.context),
         )
+        if decision.verdict == "deny":
+            session.history.refused(key, datetime.now(timezone.utc))
         return decision
 
     def count(self, session: SessionState, action: Action, decision: Decision, key: str | None) -> None:
@@ -1004,6 +1012,7 @@ class ShieldProxy:
             "permission",
             session=session.session_id,
             tool_call_id=tool_call.tool_call_id,
+            call=key,
             kind=action.kind,
             **{"class": action.action_class},
             title=action.title,
@@ -1255,6 +1264,7 @@ class _InnerClient:
                         "tool_call",
                         session=session_id,
                         tool_call_id=event.tool_call_id,
+                        call=streamed.key if streamed is not None else None,
                         status=event.status,
                         diff=diff_summary(display.path, display.new_text, display.old_text),
                         by="agent",
@@ -1277,6 +1287,7 @@ class _InnerClient:
                     "tool_call",
                     session=session_id,
                     tool_call_id=event.tool_call_id,
+                    call=ending.key,
                     status=event.status,
                     decision=decision.verdict,
                     title=done.title if done is not None else None,
@@ -1309,6 +1320,7 @@ class _InnerClient:
             "tool_call",
             session=session.session_id,
             tool_call_id=call_id,
+            call=key,
             kind=action.kind,
             **{"class": action.action_class},
             title=action.title,
@@ -1389,6 +1401,7 @@ class _InnerClient:
                     "permission",
                     session=session_id,
                     tool_call_id=tool_call.tool_call_id,
+                    call=key,
                     kind=action.kind,
                     **{"class": action.action_class},
                     title=action.title,
@@ -1401,6 +1414,7 @@ class _InnerClient:
                     sentence=decision.sentence,
                     rule=decision.rule,
                     scope=decision.scope,
+                    cedar=_cedar_of(action, session.context),
                 )
                 return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
         if decision.verdict == "ask" and proxy.deferred(session, key):
@@ -1423,6 +1437,7 @@ class _InnerClient:
             "permission",
             session=session_id,
             tool_call_id=tool_call.tool_call_id,
+            call=key,
             kind=action.kind,
             **{"class": action.action_class},
             title=action.title,
@@ -1435,6 +1450,7 @@ class _InnerClient:
             sentence=decision.sentence,
             rule=decision.rule,
             scope=decision.scope,
+            cedar=_cedar_of(action, session.context),
         )
         if decision.decided_by == "limit":
             # A hard limit ends the turn, as on the tool call's own notification.

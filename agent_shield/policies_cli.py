@@ -29,7 +29,8 @@ from typing import Any
 import typer
 import yaml
 
-from agent_shield.policy import edited_rules, layer_tools
+from agent_shield.policy import edited_rules, layer_tools, minor_digits, parse_amount
+from agent_shield.policy.connections import is_setting_id
 from agent_shield.policy.examples import EXAMPLES, example
 from agent_shield.saas.layers import (
     AGENT,
@@ -55,9 +56,13 @@ policies_app = typer.Typer(
     ),
     short_help="Policies per person, team, organization and agent on Datalayer.",
     no_args_is_help=True,
+    pretty_exceptions_show_locals=False,
 )
 examples_app = typer.Typer(
-    name="examples", help="Policy examples: list them, show one, create their files.", no_args_is_help=True
+    name="examples",
+    help="Policy examples: list them, show one, create their files.",
+    no_args_is_help=True,
+    pretty_exceptions_show_locals=False,
 )
 policies_app.add_typer(examples_app)
 
@@ -398,7 +403,7 @@ def policies_unset(
 @policies_app.command("purchasing")
 def policies_purchasing(
     org: str = typer.Option(..., "--org", help="The organization, by handle or uid: the purchasing rule is its own."),
-    amount: float | None = typer.Option(None, "--amount", help="The budget, in the currency's units: 300 is 300.00."),
+    amount: str = typer.Option("", "--amount", help="The budget, in the currency's units: 300, or 12.50."),
     currency: str = typer.Option("EUR", "--currency", help="Three letters."),
     period: str = typer.Option("month", "--period", help="day, week or month."),
     counted: str = typer.Option(
@@ -417,13 +422,19 @@ def policies_purchasing(
     layer = _read(layers, _named(_subjects(layers), ORGANIZATION, org))
     rules = {key: kept for key, kept in layer.rules.items() if key != "purchasing"}
     if not clear:
-        if amount is None:
+        if not amount:
             refuse("say the budget with --amount, or --clear to remove the rule")
+        money = currency.strip().upper()
+        minor = parse_amount(amount, money)
+        if minor is None:
+            digits = minor_digits(money)
+            places = f"at most {digits} decimals" if digits else "no decimals"
+            refuse(f"--amount {amount!r} is not an amount in {money}: a positive number with {places}")
         domains = [] if suppliers == "any" else [item.strip() for item in suppliers.split(",") if item.strip()]
         rules["purchasing"] = {
             "budget": {
-                "amount": round(amount * 100),
-                "currency": currency.upper(),
+                "amount": minor,
+                "currency": money,
                 "period": period,
                 "counted": counted,
             },
@@ -455,7 +466,7 @@ def policies_company(
     rules = {key: kept for key, kept in layer.rules.items() if key != "connectionSettings"}
     if not clear:
         word = company.strip()
-        rules["connectionSettings"] = {"odoo": {"company": int(word) if word.isdecimal() else word}}
+        rules["connectionSettings"] = {"odoo": {"company": int(word) if is_setting_id(word) else word}}
     _keep(layers, layer, rules, yes=yes, dry_run=dry_run)
 
 

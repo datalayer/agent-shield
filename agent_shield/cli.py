@@ -85,10 +85,14 @@ app = typer.Typer(
     short_help="A runtime firewall for every agent.",
     no_args_is_help=True,
     add_completion=False,
+    pretty_exceptions_show_locals=False,
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 policy_app = typer.Typer(
-    name="policy", help="The policy in force: show it, its schema, write the default.", no_args_is_help=True
+    name="policy",
+    help="The policy in force: show it, its schema, write the default.",
+    no_args_is_help=True,
+    pretty_exceptions_show_locals=False,
 )
 app.add_typer(policy_app)
 app.add_typer(policies_app)
@@ -1013,7 +1017,7 @@ def _local_subject():
 
     try:
         who = getpass.getuser()
-    except Exception:  # noqa: BLE001 - no login name in some containers
+    except Exception:
         who = "local"
     return Subject(type="account", id=who or "local")
 

@@ -29,6 +29,7 @@ Decisions are stateless (the temporal ones are ``temporal.py``'s). Without
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -81,13 +82,38 @@ class Ext:
     arg: str
 
 
+_DECIMAL = re.compile(r"(-?)(\d+)\.(\d{1,4})", re.ASCII)
+
+
+def ten_thousandths(text: str) -> int | None:
+    """A decimal as Cedar holds it, in ten-thousandths; ``None`` for a text Cedar refuses."""
+    found = _DECIMAL.fullmatch(text)
+    if not found:
+        return None
+    units = int(found[2]) * 10_000 + int(found[3].ljust(4, "0"))
+    units = -units if found[1] else units
+    return units if -(2**63) <= units < 2**63 else None
+
+
+def number(value: float) -> int | Dec | str:
+    """A tool's JSON number as Cedar and the temporal clauses both read it.
+
+    A whole one is a long, one of at most four decimals a decimal. Cedar has
+    no value for any other: it stays its text, which equals no number.
+    """
+    if value.is_integer():
+        return int(value)
+    text = repr(value)
+    return Dec(text) if ten_thousandths(text) is not None else text
+
+
 def _entity_json(value: str) -> dict[str, Any]:
     kind, _, ident = value.partition('::"')
     return {"__entity": {"type": kind, "id": json.loads('"' + ident)}}
 
 
 def cedar_value(value: Any) -> Any:
-    """A value as Cedar's JSON takes it: no null, no float (a float becomes its text)."""
+    """A value as Cedar's JSON takes it: no null, and a float the :func:`number` it is."""
     if isinstance(value, Uid):
         return _entity_json(value)
     if isinstance(value, Dec):
@@ -97,7 +123,7 @@ def cedar_value(value: Any) -> Any:
     if isinstance(value, bool) or isinstance(value, (int, str)):
         return value
     if isinstance(value, float):
-        return int(value) if value.is_integer() else repr(value)
+        return cedar_value(number(value))
     if isinstance(value, Mapping):
         return {str(k): cedar_value(v) for k, v in value.items() if v is not None}
     if isinstance(value, (list, tuple)):

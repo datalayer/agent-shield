@@ -174,7 +174,8 @@ set: Cedar with `when temporal { … }` over the session's earlier events, the
 language AgentCore Policy uses. The Shield decides it over each session's
 history. `agent-shield dogwood` reads Dogwood's own files with it: `check`
 and `lower` a set, `replay` a trace (Dogwood's verdict lines), `trace` the
-audit of a session, `compare` with Dogwood's reference CLI, `use` a set in
+audit of a session, `compare` with Dogwood's reference interpreter (the
+`dogwood` extra: `pip install "datalayer-agent-shield[cedar,dogwood]"`), `use` a set in
 the local document, and `assign` it to an organization, a team or an agent
 on Datalayer.
 

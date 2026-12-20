@@ -29,12 +29,12 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .cedar import CedarCall, Dec, Ext, Uid
+from .cedar import CedarCall, Dec, Ext, Uid, number
 from .dogwood import DogwoodSet, Pred, _children, normalize_uid
 from .temporal import Event, EventLog, evaluate
 
@@ -277,40 +277,47 @@ class TraceEvent:
         return self.scope.get("resource")
 
 
+def _event(line: str) -> TraceEvent:
+    """The one event of a trace's line."""
+    reader = _Reader(line)
+    try:
+        reader.take("@")
+        head = reader.text[reader.at :].split(None, 1)[0]
+        ts = int(head)
+    except (TraceRefused, ValueError, IndexError):
+        raise TraceRefused("an event starts with @<timestamp>, a whole number") from None
+    reader.at += len(head)
+    scope: dict[str, Any] = {}
+    entities: dict[str, dict[str, Any]] = {}
+    request_context: dict[str, Any] = {}
+    if reader.startswith("scope("):
+        reader.take("scope(")
+        scope = reader.args()
+    if reader.startswith("entities("):
+        reader.take("entities(")
+        entities = reader.entities()
+    if reader.startswith("request_context("):
+        reader.take("request_context(")
+        request_context = reader.args()
+    action, kind = reader.entity_head()
+    reader.take("(")
+    logged = reader.args()
+    reader.ws()
+    if reader.at != len(reader.text):
+        # Dogwood reads past it; what it says would then be in no decision.
+        raise reader.fail("expected nothing after the event")
+    return TraceEvent(ts, action, kind, logged, scope, request_context, entities)
+
+
 def parse_trace(text: str) -> list[TraceEvent]:
     """A trace, one event per non-blank line; ``TraceRefused`` names the first line that is not one."""
     events: list[TraceEvent] = []
-    for number, line in enumerate(text.splitlines(), start=1):
-        line = line.strip()
-        if not line:
-            continue
-        reader = _Reader(line)
-        try:
-            reader.take("@")
-            head = reader.text[reader.at :].split(None, 1)[0]
-            ts = int(head)
-        except (TraceRefused, ValueError, IndexError):
-            raise TraceRefused(f"line {number}: an event starts with @<timestamp>, a whole number") from None
-        reader.at += len(head)
-        scope: dict[str, Any] = {}
-        entities: dict[str, dict[str, Any]] = {}
-        request_context: dict[str, Any] = {}
-        try:
-            if reader.startswith("scope("):
-                reader.take("scope(")
-                scope = reader.args()
-            if reader.startswith("entities("):
-                reader.take("entities(")
-                entities = reader.entities()
-            if reader.startswith("request_context("):
-                reader.take("request_context(")
-                request_context = reader.args()
-            action, kind = reader.entity_head()
-            reader.take("(")
-            logged = reader.args()
-        except TraceRefused as refused:
-            raise TraceRefused(f"line {number}: {refused}") from None
-        events.append(TraceEvent(ts, action, kind, logged, scope, request_context, entities))
+    for at, line in enumerate(text.splitlines(), start=1):
+        if line.strip():
+            try:
+                events.append(_event(line.strip()))
+            except TraceRefused as refused:
+                raise TraceRefused(f"line {at}: {refused}") from None
     return events
 
 
@@ -331,6 +338,10 @@ def literal(value: Any) -> str:
         return value.uid
     if isinstance(value, bool):
         return "true" if value else "false"
+    if value is None:
+        return "null"
+    if isinstance(value, float):
+        return literal(number(value))
     if isinstance(value, (int, Dec, Uid)):
         return str(value)
     if isinstance(value, Ext):
@@ -344,7 +355,8 @@ def literal(value: Any) -> str:
                 raise TraceRefused(f"the field name {key!r} is not one a trace can carry")
         return "{ " + ", ".join(f"{k}: {literal(v)}" for k, v in value.items()) + " }"
     if isinstance(value, (list, tuple)):
-        return "[" + ", ".join(literal(v) for v in value) + "]"
+        # A null is a field that is not there; a set holds none.
+        return "[" + ", ".join(literal(v) for v in value if v is not None) + "]"
     raise TraceRefused(f"{value!r} is not a value a trace can carry")
 
 
@@ -380,7 +392,23 @@ def _split(uid: str) -> tuple[str, str]:
     return namespace, kind
 
 
-def _cedar_type(value: Any, where: str) -> str:
+@dataclass(frozen=True)
+class _SetOf:
+    """A set's type: its elements' (``None`` while only empty ones were seen)."""
+
+    element: Any
+
+
+#: A record's fields: each its type (``None`` while only nulls were seen) and whether every sample has it.
+_Fields = dict[str, tuple[Any, bool]]
+
+
+def _type_of(value: Any, where: str) -> Any:
+    """What one value says of its type: a name, a :class:`_SetOf`, a record's fields, or ``None`` for a null."""
+    if value is None:
+        return None
+    if isinstance(value, float):
+        value = number(value)
     if isinstance(value, bool):
         return "Bool"
     if isinstance(value, int):
@@ -393,58 +421,84 @@ def _cedar_type(value: Any, where: str) -> str:
         return "::".join(_split(value.uid))
     if isinstance(value, str):
         return "String"
-    if isinstance(value, dict):
-        return _record(value, where)
-    if isinstance(value, list) and value:
-        return f"Set<{_cedar_type(value[0], f'{where}[0]')}>"
+    if isinstance(value, Mapping):
+        return {str(k): (_type_of(v, f"{where}.{k}"), v is not None) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        element = None
+        for item in value:
+            element = _merged(element, _type_of(item, f"{where}[]"), f"{where}[]")
+        return _SetOf(element)
     raise TraceRefused(f"{where}: {value!r} has no Cedar type here")
 
 
-def _record(fields: Mapping[str, Any], where: str, every: Collection[str] | None = None) -> str:
-    """The record type of some fields; one that is not in ``every``, the fields each event has, is optional."""
-    said = (
-        f"{k}{'' if every is None or k in every else '?'}: {_cedar_type(v, f'{where}.{k}')}" for k, v in fields.items()
-    )
-    return "{ " + ", ".join(said) + " }"
+def _merged(one: Any, other: Any, where: str) -> Any:
+    """The type two samples share; ``TraceRefused`` when they have none (Cedar has no unions)."""
+    if one is None or other is None:
+        return other if one is None else one
+    if isinstance(one, _SetOf) and isinstance(other, _SetOf):
+        return _SetOf(_merged(one.element, other.element, f"{where}[]"))
+    if isinstance(one, dict) and isinstance(other, dict):
+        fields: _Fields = {}
+        for name in {**one, **other}:
+            (left, in_left), (right, in_right) = one.get(name, (None, False)), other.get(name, (None, False))
+            fields[name] = (_merged(left, right, f"{where}.{name}"), in_left and in_right)
+        return fields
+    if one != other:
+        raise TraceRefused(f"{where}: {_written(one)} in one event, {_written(other)} in another")
+    return one
+
+
+def _written(kind: Any) -> str:
+    """A type as a Cedar schema writes it; one no sample told is a ``String``, which an empty set or a null fits."""
+    if kind is None:
+        return "String"
+    if isinstance(kind, _SetOf):
+        return f"Set<{_written(kind.element)}>"
+    if isinstance(kind, dict):
+        fields = (f"{name}{'' if always else '?'}: {_written(one)}" for name, (one, always) in sorted(kind.items()))
+        return "{ " + ", ".join(fields) + " }"
+    return str(kind)
 
 
 def cedar_schema(
     policies: str,
-    calls: Iterable[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
+    calls: Iterable[tuple[str, Mapping[str, Any] | None, Mapping[str, Any] | None]],
     principals: Iterable[str],
     resources: Iterable[str],
     where: str = "the trace",
 ) -> str:
     """A Cedar schema for a set and its events: the entity types, and each action's input and output records.
 
-    A field that only some of an action's events carry is optional, and so is
-    the input when an event has none: the audit's events, for example.
+    A field's type is what all of an action's events say of it: one that only
+    some carry, or that is null in one, is optional, and so is the input when
+    an event has none (the audit's events, for example).
 
     Parameters
     ----------
     policies : str
         The policy set: every action it names is declared.
     calls : iterable of (str, mapping, mapping)
-        Each event's action uid, input and output, as the trace carries them.
+        Each event's action uid, input and output, as the trace carries them
+        (``None`` for one it does not carry).
     principals, resources : iterable of str
         The entity uids the events are by and on.
     where : str
         What the sentences say the events are.
     """
-    actions: dict[str, dict[str, dict[str, Any]]] = {}
-    every: dict[tuple[str, str], set[str]] = {}
+    actions: dict[str, dict[str, _Fields]] = {}
     without_input: set[str] = set()
     for uid in re.findall(r'[A-Za-z_][\w:]*::Action::"[^"]*"', policies):
         actions.setdefault(normalize_uid(uid), {})
     for action, given_input, given_output in calls:
         shape = actions.setdefault(action, {})
         for part, given in (("input", given_input), ("output", given_output)):
-            if not given:
+            if given is None:
                 if part == "input":
                     without_input.add(action)
                 continue
-            shape.setdefault(part, {}).update(given)
-            every[action, part] = every.get((action, part), set(given)) & given.keys()
+            said = f"{where} {action} {part}"
+            kind = _type_of(given, said)
+            shape[part] = _merged(shape[part], kind, said) if part in shape else kind
     principal_types = sorted({_split(uid) for uid in principals})
     resource_types = sorted({_split(uid) for uid in resources})
     if not principal_types or not resource_types:
@@ -461,10 +515,8 @@ def cedar_schema(
                 continue
             context = []
             if shape.get("input"):
-                group = "input?" if uid in without_input else "input"
-                context.append(f"{group}: {_record(shape['input'], f'{where} {uid} input', every[uid, 'input'])}")
-            output = _record(shape.get("output", {}), f"{where} {uid} output", every.get((uid, "output")))
-            context.append(f"output?: {output}")
+                context.append(f"input{'?' if uid in without_input else ''}: {_written(shape['input'])}")
+            context.append(f"output?: {_written(shape.get('output', {}))}")
             ident = json.dumps(json.loads(uid.partition("::Action::")[2]))
             lines.append(
                 f"  action {ident} appliesTo {{\n"
@@ -478,7 +530,7 @@ def cedar_schema(
 
 def trace_schema(policies: str, events: Sequence[TraceEvent]) -> str:
     """The Cedar schema :func:`cedar_schema` gives for a set and a trace's events."""
-    calls = [(e.action, e.logged.get("input") or {}, e.logged.get("output") or {}) for e in events]
+    calls = [(e.action, e.logged.get("input"), e.logged.get("output")) for e in events]
     principals = [p.uid for p in (e.principal for e in events) if isinstance(p, EntityRef)]
     resources = [r.uid for r in (e.resource for e in events) if isinstance(r, EntityRef)]
     return cedar_schema(policies, calls, principals, resources)
@@ -689,7 +741,8 @@ def trace_of_audit(rows: Sequence[Mapping[str, Any]], session: str | None = None
     for row in rows:
         if row.get("session") != session or not isinstance(row.get("tool_call_id"), str):
             continue
-        key, at, event = row["tool_call_id"], _moment(row), row.get("event")
+        # The Shield's own key of the call: a harness may give one id to several calls.
+        key, at, event = str(row.get("call") or row["tool_call_id"]), _moment(row), row.get("event")
         cedar = row.get("cedar") if isinstance(row.get("cedar"), Mapping) else None
         if row.get("class") is not None and row.get("decision") is not None:
             if cedar is None:

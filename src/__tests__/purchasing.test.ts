@@ -225,6 +225,41 @@ test('over a budget with no owner to ask is refused', () => {
   assert.match(decision.sentence, /no owner to ask/);
 });
 
+test('an ownerless budget is refused whatever owners another one has', () => {
+  const orphan = policy('org-1', [], { budget: BUDGET, over_budget: 'ask_owner' });
+  const owned = policy('org-2', ['sarah'], { budget: BUDGET, over_budget: 'ask_owner' });
+  for (const policies of [[orphan, owned], [owned, orphan]]) {
+    const decision = decidePurchase(policies, buy({ 'org-1': false, 'org-2': false }));
+    assert.equal(decision.outcome, 'over_the_budget');
+    assert.match(decision.sentence, /no owner to ask/);
+    assert.equal(decision.organization, 'org-1');
+    assert.deepEqual(decision.owners, []);
+  }
+  // Within its budget, an organization with no owner has nothing to ask one.
+  const asked = decidePurchase([orphan, owned], buy({ 'org-1': true, 'org-2': false }));
+  assert.equal(asked.outcome, 'ask_owner');
+  assert.deepEqual(asked.owners, ['sarah']);
+});
+
+test('any key is held and counted as another, the names an object inherits included', () => {
+  for (const key of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    const [refused, none] = ledgerReserved({}, key, 100, { budget: 1, now: 0 });
+    assert.equal(refused, false, key);
+    assert.deepEqual(Object.keys(none), [], key);
+    const [held, entries] = ledgerReserved({}, key, 100, { budget: 100, now: 0 });
+    assert.equal(held, true, key);
+    assert.deepEqual(ledgerTotals(entries, 0), [0, 100], key);
+    assert.deepEqual(Object.keys(ledgerSettled(entries, key, 100, { bought: false, now: 1 })), [], key);
+    const bought = ledgerSettled(entries, key, 100, { bought: true, now: 1 });
+    assert.deepEqual(Object.keys(bought), [key], key);
+    assert.deepEqual(ledgerTotals(bought, 1), [100, 0], key);
+    // Kept as JSON and read back, it still counts.
+    const kept = JSON.parse(JSON.stringify(bought)) as typeof bought;
+    assert.equal(ledgerReserved(kept, 'p2', 1, { budget: 100, now: 2 })[0], false, key);
+  }
+  assert.throws(() => decidePurchase([policy('toString', ['sarah'], { budget: BUDGET })], buy({})), /toString was not counted/);
+});
+
 test('once an owner approved going over, the person is asked or it is allowed', () => {
   const asking = policy('org-1', ['sarah'], { budget: BUDGET, over_budget: 'ask_owner' });
   const allowing = policy('org-1', ['sarah'], { budget: BUDGET, over_budget: 'ask_owner', within_budget: 'allow' });

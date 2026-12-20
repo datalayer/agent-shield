@@ -69,6 +69,7 @@ dogwood_app = typer.Typer(
     ),
     short_help="Check, replay and assign Dogwood policy sets.",
     no_args_is_help=True,
+    pretty_exceptions_show_locals=False,
 )
 
 MODES = ("enforce", "log_only")

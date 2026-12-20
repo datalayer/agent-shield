@@ -75,6 +75,29 @@ test('two pins are the same as one id or one name with case aside; a name is nev
   assert.equal(sameSetting(A, B), false);
 });
 
+test('two names are the same as Python says, letter for letter', () => {
+  // The cases of `tests/test_accounting_shared_case.py`.
+  const cases: Array<[string | number, string, boolean]> = [
+    ['Straße', 'STRASSE', true],
+    ['ΟΔΟΣ', 'οδος', true],
+    ['ΟΔΟΣ', 'οδοσ', true],
+    ['ﬁnance', 'FINANCE', true],
+    ['İ', 'i̇', true],
+    ['KıTA', 'KITA', false],
+    ['ᏣᎳᎩ', 'ꮳꮃꭹ', true],
+    ['\u001fBooks\u0085', 'books', true],
+    ['\ufeffBooks', 'books', false],
+    [7, '007', true],
+    [7, '٧', false],
+    ['٧', '7', false],
+    ['٧', '٧', true]
+  ];
+  for (const [left, right, same] of cases) {
+    assert.equal(sameSetting(left, right), same, `${left} ${right}`);
+    assert.equal(sameSetting(right, left), same, `${right} ${left}`);
+  }
+});
+
 test("each session resolves to its team's company, the owner's to none, and a disagreement is refused", () => {
   const rules: Record<string, Record<string, unknown>> = {
     'organization:o': {},

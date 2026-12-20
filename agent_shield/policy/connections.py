@@ -95,11 +95,17 @@ def _setting(setting: Any, where: str) -> str | int:
     return name
 
 
+def is_setting_id(text: str) -> bool:
+    """Whether a pin written as text is an id: the digits 0 to 9 and nothing else."""
+    return text.isascii() and text.isdigit()
+
+
 def _setting_key(value: Any) -> tuple[str, Any]:
+    # `settingKey` in `src/connections.ts` gives the same for the same text.
     if isinstance(value, int) and not isinstance(value, bool):
         return ("id", value)
     text = str(value).strip()
-    return ("id", int(text)) if text.isdecimal() else ("name", text.casefold())
+    return ("id", int(text)) if is_setting_id(text) else ("name", text.casefold())
 
 
 def same_setting(left: Any, right: Any) -> bool:

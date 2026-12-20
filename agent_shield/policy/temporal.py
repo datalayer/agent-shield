@@ -33,13 +33,12 @@ action is let through to the rules — AgentCore's ``LOG_ONLY``.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from .cedar import CedarCall, Dec, Ext, Uid, cedar_decide
+from .cedar import CedarCall, Dec, Ext, Uid, cedar_decide, number, ten_thousandths
 from .dogwood import (
     MAX_WINDOW_SECONDS,
     SLOT_RECORD,
@@ -123,7 +122,9 @@ def _walk(value: Any, path: Sequence[str]) -> Any:
         if not isinstance(value, Mapping) or part not in value:
             return MISSING
         value = value[part]
-    return MISSING if value is None else value  # a null is a field that is not there
+    if value is None:
+        return MISSING  # a null is a field that is not there
+    return number(value) if isinstance(value, float) else value
 
 
 class EventLog:
@@ -211,19 +212,6 @@ class EventLog:
 # -- evaluating one temporal condition -------------------------------------------------------
 
 
-_DECIMAL = re.compile(r"(-?)(\d+)\.(\d{1,4})", re.ASCII)
-
-
-def _ten_thousandths(text: str) -> int | None:
-    """A decimal as Cedar holds it, in ten-thousandths; ``None`` for a text Cedar refuses."""
-    found = _DECIMAL.fullmatch(text)
-    if not found:
-        return None
-    units = int(found[2]) * 10_000 + int(found[3].ljust(4, "0"))
-    units = -units if found[1] else units
-    return units if _I64[0] <= units <= _I64[1] else None
-
-
 def _canonical(value: Any) -> Any:
     """A value in a form that is the same for any two values Dogwood finds equal, and for no others.
 
@@ -235,14 +223,14 @@ def _canonical(value: Any) -> Any:
     if isinstance(value, int):
         return ["long", value]
     if isinstance(value, float):
-        # A tool's JSON number: a whole one is a long, as Cedar is given it; another can only be a decimal.
-        return ["long", int(value)] if value.is_integer() else _canonical(Dec(repr(value)))
+        return _canonical(number(value))
     if isinstance(value, Dec):
-        units = _ten_thousandths(value)
+        units = ten_thousandths(value)
         return ["decimal", str(value) if units is None else units]
     if isinstance(value, Uid):
         return ["entity", str(value)]
     if isinstance(value, Ext):
+        # As written: Dogwood's validator refuses these types in a temporal clause, and its interpreter reads the text.
         return ["extension", value.function, value.arg]
     if isinstance(value, Mapping):
         return ["record", [[str(k), _canonical(v)] for k, v in sorted(value.items()) if v is not None]]

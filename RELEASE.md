@@ -66,14 +66,14 @@ so a release of the Shield never waits for a Rust build. The workflow
 `.github/workflows/dogwood-binding.yaml` checks that the tag names the version,
 builds and tests the wheels, and publishes them with the sdist.
 
-- Before the first tag, register the trusted publisher on PyPI (a pending one,
-  since the project does not exist): project `datalayer-agent-shield-dogwood`,
+- The trusted publisher on PyPI is: project `datalayer-agent-shield-dogwood`,
   owner `datalayer`, repository `agent-shield`, workflow
-  `dogwood-binding.yaml`, environment `pypi-dogwood`. Create that environment
-  in the repository's settings.
-- After the first release, add the extra to `pyproject.toml`:
-  `dogwood = ["datalayer-agent-shield-dogwood>=0.1.0,<0.2"]`. Before it, the
-  extra could not resolve.
+  `dogwood-binding.yaml`, environment `pypi-dogwood`. 0.1.0 was uploaded by
+  hand, from the wheels the workflow built; the tags publish the next ones.
+- A published version never changes: any change under `bindings/` is the next
+  version (`Cargo.toml` and `Cargo.lock`).
+- The Shield's `dogwood` extra asks for `>=0.1.0,<0.2`: a 0.2 of the binding
+  moves it in `pyproject.toml`.
 - To move to another Dogwood release, change the `dogwood-*` pins in
   `Cargo.toml` with `DOGWOOD_VERSION` and `DOGWOOD_REVISION` in `src/lib.rs`,
   and `DOGWOOD_REF` in `dogwood-conformance.yaml`.

@@ -71,6 +71,9 @@ register = ["agentspecs>=0.0.107"]
 pap = ["personal-agent-protocol>=0.32.0,<0.33"]
 # Cedar 4 in process: the `cedar` authorizer and the policy document's `dogwood` set.
 cedar = ["cedarpy>=4.12,<5"]
+# Dogwood's reference interpreter (bindings/dogwood-python): what `agent-shield dogwood`
+# checks and compares with. Never needed to enforce, so not in `all`.
+dogwood = ["datalayer-agent-shield-dogwood>=0.1.0,<0.2"]
 # One extra per harness. The adapters are Node packages, which
 # pip cannot install: `agent-shield setup --harness <id>` installs the pinned
 # one into the Shield's own prefix. The extras name the choice on the install

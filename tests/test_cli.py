@@ -272,3 +272,17 @@ def test_about_says_the_name_the_version_and_draws_a_shield():
         "docs": "https://agent-shield.datalayer.tech",
         "datalayer": "https://datalayer.ai",
     }
+
+
+def _groups(group, name: str):
+    """A Typer app and every group under it, each with the name it is called by."""
+    yield name, group
+    for below in group.registered_groups:
+        yield from _groups(below.typer_instance, f"{name} {below.name or below.typer_instance.info.name}")
+
+
+def test_no_command_group_shows_local_variables_when_it_crashes():
+    """A crash trace with the local variables can print a key."""
+    groups = dict(_groups(app, "agent-shield"))
+    assert {"agent-shield policies examples", "agent-shield dogwood", "agent-shield firewall"} <= set(groups)
+    assert [name for name, group in groups.items() if group.pretty_exceptions_show_locals] == []

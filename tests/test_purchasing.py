@@ -20,6 +20,7 @@ from agent_shield.policy import (
     ledger_reserved,
     ledger_settled,
     ledger_totals,
+    parse_amount,
     period_bounds,
     purchase_refusal,
     purchasing_rule,
@@ -140,6 +141,17 @@ class TestTheLedger:
         ok, _ = ledger_reserved(entries, "p4", 2000, budget=3000, now=10.0 + HOLD_SECONDS)
         assert ok
 
+    @pytest.mark.parametrize("key", ["toString", "constructor", "__proto__", "hasOwnProperty"])
+    def test_any_key_is_held_and_counted_as_another(self, key: str) -> None:
+        ok, entries = ledger_reserved({}, key, 100, budget=1, now=0.0)
+        assert not ok and list(entries) == []
+        ok, entries = ledger_reserved({}, key, 100, budget=100, now=0.0)
+        assert ok and ledger_totals(entries, 0.0) == (0, 100)
+        assert ledger_settled(entries, key, 100, bought=False, now=1.0) == {}
+        bought = ledger_settled(entries, key, 100, bought=True, now=1.0)
+        assert list(bought) == [key] and ledger_totals(bought, 1.0) == (100, 0)
+        assert not ledger_reserved(bought, "p2", 1, budget=100, now=2.0)[0]
+
     @pytest.mark.parametrize("amount", [-500, 12.5, True, "100"])
     def test_an_amount_that_is_not_a_whole_non_negative_number_is_refused(self, amount) -> None:
         # A negative hold would make room in the budget for every other purchase.
@@ -216,6 +228,29 @@ class TestOnePurchaseDecided:
         decision = decide_purchase([orphan], amount=1, currency="EUR", merchant="a.example", fits={"org-1": False})
         assert decision.outcome == "over_the_budget" and "no owner to ask" in decision.sentence
 
+    def test_an_ownerless_budget_is_refused_whatever_owners_another_one_has(self) -> None:
+        orphan = _policy("org-1", owners=(), budget=BUDGET, over_budget="ask_owner")
+        owned = _policy("org-2", owners=("sarah",), budget=BUDGET, over_budget="ask_owner")
+        for policies in ([orphan, owned], [owned, orphan]):
+            decision = decide_purchase(
+                policies,
+                amount=1,
+                currency="EUR",
+                merchant="a.example",
+                fits={"org-1": False, "org-2": False},
+            )
+            assert decision.outcome == "over_the_budget" and "no owner to ask" in decision.sentence
+            assert decision.organization == "org-1" and not decision.owners
+        # Within its budget, an organization with no owner has nothing to ask one.
+        asked = decide_purchase(
+            [orphan, owned],
+            amount=1,
+            currency="EUR",
+            merchant="a.example",
+            fits={"org-1": True, "org-2": False},
+        )
+        assert asked.outcome == "ask_owner" and asked.owners == ("sarah",)
+
     def test_once_an_owner_approved_going_over_the_person_is_asked_or_it_is_allowed(self) -> None:
         asking = _policy(budget=BUDGET, over_budget="ask_owner")
         allowing = _policy(budget=BUDGET, over_budget="ask_owner", within_budget="allow")
@@ -236,3 +271,31 @@ class TestOnePurchaseDecided:
     def test_a_negative_amount_is_refused(self) -> None:
         with pytest.raises(ValueError):
             decide_purchase([], amount=-1, currency="EUR", merchant="a.example", fits={})
+
+
+#: The cases of `src/__tests__/purchasingForm.test.ts`.
+AMOUNTS = [
+    ("300", "EUR", 30000),
+    ("12,50", "EUR", 1250),
+    (" 1 200.5 ", "EUR", 120050),
+    ("12.505", "EUR", None),
+    ("0", "EUR", None),
+    ("-1", "EUR", None),
+    ("1e3", "EUR", None),
+    ("abc", "EUR", None),
+    ("\u0663", "EUR", None),
+    ("90071992547409.92", "EUR", None),
+    ("300", "JPY", 300),
+    ("15.5", "JPY", None),
+    ("1.234", "KWD", 1234),
+    ("1.2345", "KWD", None),
+    ("7", "ISK", 7),
+    ("0.1234", "CLF", 1234),
+    ("12.5", "HUF", 1250),
+    ("3", "XYZ", 300),
+]
+
+
+@pytest.mark.parametrize(("typed", "currency", "minor"), AMOUNTS)
+def test_an_amount_is_read_in_its_currencys_minor_units(typed: str, currency: str, minor: int | None) -> None:
+    assert parse_amount(typed, currency) == minor

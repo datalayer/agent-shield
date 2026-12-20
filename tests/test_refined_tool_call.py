@@ -88,7 +88,7 @@ async def test_the_refinement_is_decided_again_with_the_command_and_the_completi
     from agent_shield.policy.dogwood_trace import parse_trace, trace_of_audit
 
     events = parse_trace(trace_of_audit(rows).text)
-    assert [(e.kind, e.logged["requestId"]) for e in events] == [("request", "c7"), ("response", "c7")]
+    assert [(e.kind, e.logged["requestId"]) for e in events] == [("request", "1:c7"), ("response", "1:c7")]
 
 
 async def test_a_deleting_command_is_a_delete_when_its_command_arrives(tmp_path: Path):

@@ -11,14 +11,15 @@ The last part runs the interpreter itself and is skipped without the binding
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from agent_shield.cli import app
-from agent_shield.policy import dogwood_reference, parse_set
-from agent_shield.policy.cedar import Dec, Ext, Uid, cedar_value
+from agent_shield.policy import dogwood_reference, evaluate, parse_set
+from agent_shield.policy.cedar import CedarCall, Dec, Ext, Uid, cedar_value
 from agent_shield.policy.dogwood_reference import EventsLeftOut, Reference, ReferenceMissing, verdicts_of_json
 from agent_shield.policy.dogwood_trace import (
     TraceRefused,
@@ -26,6 +27,7 @@ from agent_shield.policy.dogwood_trace import (
     parse_trace,
     plain,
     replay,
+    trace_line,
     trace_schema,
     unkept_fields,
 )
@@ -148,6 +150,63 @@ def test_the_schema_of_a_trace_makes_optional_what_some_events_lack():
     assert "input?: { x: String, y?: Long }" in schema
 
 
+@pytest.mark.parametrize("tail", [" garbage", " // later", ")", " " + event(1, "a").strip()])
+def test_a_line_holds_one_event_and_nothing_after_it(tail: str):
+    with pytest.raises(TraceRefused, match="line 2: .*after the event"):
+        parse_trace(event(0, "a") + event(1, "a").strip() + tail + "\n")
+
+
+def test_a_null_and_a_tools_number_are_written_and_read_back():
+    line = trace_line(
+        0, "request", 'Ns::Action::"a"', ANN, BOX, "k", {"x": None, "rate": 0.5, "n": 3.0, "l": [None, 1]}
+    )
+    assert parse_trace(line)[0].logged["input"] == {"x": None, "rate": Dec("0.5"), "n": 3, "l": [1]}
+
+
+@pytest.mark.parametrize(
+    ("given", "said"),
+    [
+        (('{ x: ["a"] }', "{ x: [] }"), "x: Set<String>"),
+        (("{ x: [] }", "{ x: [1] }"), "x: Set<Long>"),
+        (("{ x: null }", "{ x: 1 }"), "x?: Long"),
+        (("{ x: { a: 1, b: null } }", "{ x: { a: 2, c: true } }"), "x: { a: Long, b?: String, c?: Bool }"),
+        (("{ x: [{ a: 1 }, { b: 2 }] }", "{ x: [] }"), "x: Set<{ a?: Long, b?: Long }>"),
+        (("{ x: null }", "{ }"), "x?: String"),
+        (("{ }", "{ x: 1 }"), "x?: Long"),
+    ],
+)
+def test_a_schema_is_what_every_event_says_of_a_field(given: tuple[str, str], said: str):
+    for pair in (given, given[::-1]):
+        events = parse_trace(event(0, "a", given=pair[0]) + event(1, "a", given=pair[1]))
+        assert said in trace_schema("permit (principal, action, resource);", events)
+
+
+def test_a_field_of_two_types_has_no_schema():
+    events = parse_trace(event(0, "a", given="{ x: { y: 1 } }") + event(1, "a", given='{ x: { y: "1" } }'))
+    with pytest.raises(TraceRefused, match="input.x.y: Long in one event, String in another"):
+        trace_schema("permit (principal, action, resource);", events)
+
+
+@pytest.mark.parametrize(
+    ("value", "same"), [(0.5, True), (0.50, True), (0.25, False), (0.12345, False), ("0.5", False)]
+)
+def test_a_number_is_one_value_to_cedar_and_to_the_temporal_clauses(value: object, same: bool):
+    call = CedarCall(principal=ANN, action='Ns::Action::"a"', resource=BOX, context={"input": {"x": value}})
+    plain_set = 'permit (principal, action, resource) when { context.input.x == decimal("0.5") };'
+    temporal_set = """permit (principal, action, resource)
+when temporal { formerly within 1h Ns::Action::"a"::request{ input.x: decimal("0.5") } };"""
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert [evaluate(parse_set(text), call, [], now).allowed for text in (plain_set, temporal_set)] == [same, same]
+
+
+def test_a_whole_number_is_a_long_to_both():
+    call = CedarCall(principal=ANN, action='Ns::Action::"a"', resource=BOX, context={"input": {"x": 5.0}})
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    for condition in ("when { context.input.x > 3 }", "when temporal { context.input.x > 3 }"):
+        parsed = parse_set(f"permit (principal, action, resource) {condition};")
+        assert evaluate(parsed, call, [], now).allowed, condition
+
+
 def test_an_escape_the_parser_does_not_read_is_said(tmp_path: Path):
     path = tmp_path / "e.dw"
     path.write_text(r'permit (principal, action, resource) when temporal { context.input.x == "a\'b" };')
@@ -268,3 +327,22 @@ def test_compare_takes_a_trace_whose_events_lack_fields(tmp_path: Path):
     trace.write_text(PARTIAL, encoding="utf-8")
     done = runner.invoke(app, ["dogwood", "compare", str(policies), "--trace", str(trace)])
     assert done.exit_code == 0 and "agree on the 2 requests" in done.output, done.output
+
+
+DURATIONS = """namespace Ns {
+  entity User, Res;
+  action "a", "b" appliesTo { principal: User, resource: Res, context: { input: { x: duration }, output?: {} } };
+}"""
+
+
+@pytest.mark.parametrize(("now", "same"), [('duration("1h")', True), ('duration("60m")', False)])
+def test_an_extension_value_in_a_temporal_clause_is_its_text_as_in_dogwood(now: str, same: bool):
+    """Dogwood's validator refuses these types there, and its interpreter compares them as written."""
+    reference = pytest.importorskip("agent_shield_dogwood")
+    condition = 'formerly within 1h Ns::Action::"a"::response{ input.x: context.input.x }'
+    policies = f"permit (principal, action, resource) when temporal {{ {condition} }};"
+    trace = event(0, "a", "response", '{ x: duration("1h") }') + event(1, "b", given=f"{{ x: {now} }}")
+    assert [v.allowed for v in replay(parse_set(policies), parse_trace(trace))] == [same]
+    assert [v.allowed for v in reference.replay(policies, trace, DURATIONS).verdicts] == [same]
+    refused = reference.check(policies, policy_schema=DURATIONS)
+    assert not refused.ok and "do not support" in " ".join(d.message for d in refused.diagnostics)

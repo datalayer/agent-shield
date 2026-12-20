@@ -174,7 +174,7 @@ export function ToolDecisionRow({
           aria-labelledby={labelId}
           checked={on}
           disabled={readOnly || locked || busy}
-          onClick={() => onDecide(on ? 'deny' : own === 'deny' ? INHERIT : 'allow')}
+          onClick={() => onDecide(on ? 'deny' : 'allow')}
           statusLabelPosition="end"
         />
       </Box>

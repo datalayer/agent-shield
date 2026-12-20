@@ -53,7 +53,7 @@ An organization's owners write one `purchasing` rule:
 
 | Field | What it says |
 |---|---|
-| `budget.amount` | The budget, in the currency's minor units (30000 is 300.00). |
+| `budget.amount` | The budget, in the currency's minor units as ISO 4217 counts them: 30000 is 300.00 EUR, and 300 is 300 JPY. `policies purchasing --amount` takes the amount itself (300, 12.50) and refuses more decimals than the currency has. |
 | `budget.period` | `day`, `week` (from Monday) or `month`, in UTC calendar time. A new period starts a new budget. |
 | `budget.counted` | `person`: each person's own spending; `organization`: everyone's together. |
 | `suppliers` | `{"allowed": "any"}`, or `{"allowed": "listed", "domains": [...]}` with one supplier or several. Left out, any supplier. |

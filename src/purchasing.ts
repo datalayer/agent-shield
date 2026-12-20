@@ -82,6 +82,16 @@ const CURRENCY = /^[A-Z]{3}$/;
 const KEYS = ['budget', 'suppliers', 'within_budget', 'over_budget'] as const;
 const BUDGET_KEYS = ['amount', 'currency', 'period', 'counted'] as const;
 
+/** The currencies whose minor unit is not two digits (ISO 4217). `agent_shield/policy/purchasing.py` holds the same. */
+const MINOR_DIGITS = new Map<string, number>([
+  ...'BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF'.split(' ').map((code): [string, number] => [code, 0]),
+  ...'BHD IQD JOD KWD LYD OMR TND'.split(' ').map((code): [string, number] => [code, 3]),
+  ...'CLF UYW'.split(' ').map((code): [string, number] => [code, 4])
+]);
+
+/** How many digits the currency's minor unit has: 2 for EUR, 0 for JPY, 3 for KWD. */
+export const minorDigits = (currency: string): number => MINOR_DIGITS.get(currency) ?? 2;
+
 /** A `purchasing` rule that cannot be stored, said in a sentence. */
 export class PurchasingRefused extends Error {
   constructor(message: string) {
@@ -282,6 +292,15 @@ function amountOf(amount: unknown): number {
   return amount;
 }
 
+/** A purchase's key may be any text, the names an object inherits (`toString`, `__proto__`) included. */
+const has = (record: Readonly<Record<string, unknown>>, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(record, key);
+
+const put = (entries: Ledger, key: string, entry: LedgerEntry): void => {
+  // Assigned, `__proto__` would change the object instead of adding an entry.
+  Object.defineProperty(entries, key, { value: entry, enumerable: true, writable: true, configurable: true });
+};
+
 const live = (entry: LedgerEntry, now: number): boolean =>
   entry.state === BOUGHT || Number(entry.at || 0) + HOLD_SECONDS > now;
 
@@ -321,14 +340,14 @@ export function ledgerReserved(
 ): [boolean, Ledger] {
   const held = amountOf(amount);
   const after = liveEntries(entries, options.now);
-  if (key in after) {
+  if (has(after, key)) {
     return [true, after];
   }
   const [spent, holding] = ledgerTotals(after, options.now);
   if (!options.overBudgetAllowed && spent + holding + held > options.budget) {
     return [false, after];
   }
-  after[key] = { amount: held, state: HELD, at: options.now };
+  put(after, key, { amount: held, state: HELD, at: options.now });
   return [true, after];
 }
 
@@ -345,8 +364,8 @@ export function ledgerSettled(
   const settled = amountOf(amount);
   const after = liveEntries(entries, options.now);
   if (options.bought) {
-    after[key] = { amount: settled, state: BOUGHT, at: options.now };
-  } else if (after[key]?.state === HELD) {
+    put(after, key, { amount: settled, state: BOUGHT, at: options.now });
+  } else if (has(after, key) && after[key]?.state === HELD) {
     delete after[key];
   }
   return after;
@@ -442,22 +461,24 @@ export function decidePurchase(
     return refused;
   }
   const budgeted = policies.filter(policy => policy.rule.budget);
-  const missing = budgeted.filter(policy => !(policy.organization in purchase.fits)).map(policy => policy.organization);
+  const missing = budgeted.filter(policy => !has(purchase.fits, policy.organization)).map(policy => policy.organization);
   if (missing.length > 0) {
     throw new Error(`the budget of ${missing.join(', ')} was not counted for this purchase`);
   }
   const over = budgeted.filter(policy => !purchase.fits[policy.organization]);
   if (over.length > 0 && !purchase.ownerApproved) {
     const refusing = over.filter(policy => policy.rule.over_budget === 'refuse');
+    // Each budget is its own organization's: another one's owners cannot answer for it.
+    const ownerless = over.filter(policy => policy.owners.length === 0);
     const owners = Array.from(new Set(over.flatMap(policy => [...policy.owners]))).sort();
     const organizations = over.map(policy => policy.organization);
-    if (refusing.length > 0 || owners.length === 0) {
+    if (refusing.length > 0 || ownerless.length > 0) {
       return decision(
         'over_the_budget',
         "This purchase is over your organization's purchasing budget for the period" +
           (refusing.length > 0 ? '' : ', and it has no owner to ask') +
           '.',
-        { organization: (refusing[0] ?? over[0])!.organization, over: organizations }
+        { organization: (refusing[0] ?? ownerless[0])!.organization, over: organizations }
       );
     }
     return decision(

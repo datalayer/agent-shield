@@ -624,7 +624,9 @@ Cedar behind the authorizer port: the ``cedar`` authorizer.
 - `Uid` — An entity's uid, ``Ns::Type::"id"``: a value of its own, never equal to a string of the same text.
 - `Dec` — A Cedar decimal, kept as its text: two are equal when Cedar says they are (``1.5`` and ``1.50``).
 - `Ext` — A value of another of Cedar's extension types: ``datetime("…")``, ``duration("…")``, ``ip("…")``.
-- `cedar_value` — A value as Cedar's JSON takes it: no null, no float (a float becomes its text).
+- `ten_thousandths` — A decimal as Cedar holds it, in ten-thousandths; ``None`` for a text Cedar refuses.
+- `number` — A tool's JSON number as Cedar and the temporal clauses both read it.
+- `cedar_value` — A value as Cedar's JSON takes it: no null, and a float the :func:`number` it is.
 - `CedarCall` — One call as Cedar sees it: principal, action, resource, context, and the principal's attributes.
 - `call_from_request` — The Cedar call an AuthZen request is (the context ``request_for`` writes).
 - `CedarAnswer` — What Cedar decided: allowed or not, the policies that decided, and its errors.
@@ -650,6 +652,7 @@ What a connection works on, pinned at layers: one company per team.
 - `ConnectionSettingsRefused` — A `connectionSettings` rule that cannot be kept, said in a sentence.
 - `SettingsDisagree` — Two layers pin one connection's setting to different values: nothing is picked.
 - `connection_settings_rule` — The rule as it is kept, or :class:`ConnectionSettingsRefused` in a sentence.
+- `is_setting_id` — Whether a pin written as text is an id: the digits 0 to 9 and nothing else.
 - `same_setting` — Whether two pins name the same thing as written: one id, or one name with case aside.
 - `pinned_setting` — The value the layers (outermost first) pin one connection's setting to.
 - `pinned_company` — The Odoo company the layers pin a session to: :func:`pinned_setting` for ``odoo.company``.
@@ -804,6 +807,8 @@ What an organization lets its members' agents buy.
 
 - `PurchasingRefused` — A ``purchasing`` rule that cannot be stored, said in a sentence.
 - `purchasing_rule` — The rule as it is stored, its defaults filled in, or :class:`PurchasingRefused` naming what is wrong.
+- `minor_digits` — How many digits the currency's minor unit has (ISO 4217): 2 for EUR, 0 for JPY, 3 for KWD.
+- `parse_amount` — An amount typed in major units, in minor units; ``None`` when it is not a positive amount.
 - `supplier_refusal` — Why this rule does not let an agent buy from ``domain``, in one sentence; ``""`` when it may.
 - `period_bounds` — The UTC calendar period ``now`` falls in: its first instant, and the first of the next.
 - `subject_of` — Whose spending this purchase is summed with: the person's, or the organization's.

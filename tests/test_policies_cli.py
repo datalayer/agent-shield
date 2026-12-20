@@ -172,6 +172,19 @@ def test_set_unset_and_purchasing_change_one_rule_and_keep_the_others(iam: Iam):
     )
 
 
+def test_a_budget_is_kept_in_its_currencys_minor_units(iam: Iam):
+    def kept(amount: str, currency: str) -> int:
+        done = run("purchasing", "--org", "books", "--amount", amount, "--currency", currency, "--yes")
+        assert done.exit_code == 0, done.output
+        return iam.kept[f"organization/{ORG}"]["rules"]["purchasing"]["budget"]["amount"]
+
+    assert kept("300", "JPY") == 300 and kept("1.234", "kwd") == 1234 and kept("12.50", "EUR") == 1250
+    before = dict(iam.kept)
+    for amount, currency in (("15.5", "JPY"), ("12.505", "EUR"), ("0", "EUR"), ("much", "EUR")):
+        refused = run("purchasing", "--org", "books", "--amount", amount, "--currency", currency, "--yes")
+        assert refused.exit_code == 2 and "is not an amount" in refused.output and iam.kept == before
+
+
 def test_what_cannot_be_kept_is_refused_before_it_is_sent(iam: Iam, tmp_path: Path):
     zero = run("set", "maxCallsPerMinute", "0", "--me", "--yes")
     assert zero.exit_code == 2 and "1 or more" in zero.output

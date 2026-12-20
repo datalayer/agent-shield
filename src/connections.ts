@@ -68,7 +68,7 @@ function keptSetting(setting: unknown, where: string): PinnedSetting {
   if (typeof setting !== 'string') {
     throw new ConnectionSettingsRefused(`${where} is a company's name or its id`);
   }
-  const name = setting.trim();
+  const name = stripped(setting);
   if (!name || [...name].length > SETTING_MAX) {
     throw new ConnectionSettingsRefused(`${where} as a name is 1 to ${SETTING_MAX} characters`);
   }
@@ -109,12 +109,34 @@ export function connectionSettingsRule(value: unknown, scope?: string): Connecti
   return kept;
 }
 
+/** What Python's `str.strip` takes off, which is not quite what `trim` does. */
+const SPACES = '[\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+';
+const ENDS = new RegExp(`^${SPACES}|${SPACES}$`, 'g');
+const stripped = (text: string): string => text.replace(ENDS, '');
+
+/**
+ * A name with its case aside, as Python's `str.casefold` gives it: `Straße` is `STRASSE`.
+ * Letter by letter, since a word's own lower case depends on its neighbours (`ς`). The two
+ * exceptions are Unicode's: a dotless `ı` is not an `i`, and Cherokee folds to its capitals.
+ */
+const folded = (text: string): string =>
+  [...text]
+    .map(letter => {
+      if (letter === 'ı') {
+        return letter;
+      }
+      return /[\u13a0-\u13fd\uab70-\uabbf]/.test(letter)
+        ? letter.toUpperCase()
+        : letter.toLowerCase().toUpperCase().toLowerCase();
+    })
+    .join('');
+
 const settingKey = (value: unknown): string => {
   if (typeof value === 'number') {
     return `id:${value}`;
   }
-  const text = String(value).trim();
-  return /^[0-9]+$/.test(text) ? `id:${text.replace(/^0+(?=[0-9])/, '')}` : `name:${text.toLowerCase()}`;
+  const text = stripped(String(value));
+  return /^[0-9]+$/.test(text) ? `id:${text.replace(/^0+(?=[0-9])/, '')}` : `name:${folded(text)}`;
 };
 
 /** Whether two pins name the same thing as written: one id, or one name with case aside; a name is never an id. */

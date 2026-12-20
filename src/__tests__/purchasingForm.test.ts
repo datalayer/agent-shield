@@ -42,14 +42,30 @@ const RULE: PurchasingRule = {
 };
 
 test('money in minor units, typed and said', () => {
-  assert.equal(parseAmount('300', 'EUR'), 30000);
-  assert.equal(parseAmount('12,50', 'EUR'), 1250);
-  assert.equal(parseAmount('1 200.5', 'EUR'), 120050);
-  assert.equal(parseAmount('12.505', 'EUR'), null);
-  assert.equal(parseAmount('0', 'EUR'), null);
-  assert.equal(parseAmount('abc', 'EUR'), null);
-  assert.equal(parseAmount('1500', 'JPY'), 1500);
-  assert.equal(parseAmount('15.5', 'JPY'), null);
+  // The cases of `tests/test_purchasing.py`.
+  const amounts: Array<[string, string, number | null]> = [
+    ['300', 'EUR', 30000],
+    ['12,50', 'EUR', 1250],
+    [' 1 200.5 ', 'EUR', 120050],
+    ['12.505', 'EUR', null],
+    ['0', 'EUR', null],
+    ['-1', 'EUR', null],
+    ['1e3', 'EUR', null],
+    ['abc', 'EUR', null],
+    ['٣', 'EUR', null],
+    ['90071992547409.92', 'EUR', null],
+    ['300', 'JPY', 300],
+    ['15.5', 'JPY', null],
+    ['1.234', 'KWD', 1234],
+    ['1.2345', 'KWD', null],
+    ['7', 'ISK', 7],
+    ['0.1234', 'CLF', 1234],
+    ['12.5', 'HUF', 1250],
+    ['3', 'XYZ', 300]
+  ];
+  for (const [typed, currency, minor] of amounts) {
+    assert.equal(parseAmount(typed, currency), minor, `${typed} ${currency}`);
+  }
   assert.equal(amountText(30000, 'EUR'), '300');
   assert.equal(amountText(1250, 'EUR'), '12.50');
   assert.equal(formatMoney(30000, 'EUR'), '€300.00');

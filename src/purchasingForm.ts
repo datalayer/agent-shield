@@ -17,6 +17,7 @@ import {
   OVER_BUDGET,
   PURCHASING_RULE,
   isDomain,
+  minorDigits,
   type BudgetCounted,
   type BudgetPeriod,
   type OverBudget,
@@ -180,15 +181,6 @@ export const NEAR_RATIO = 0.8;
 
 // --- money ----------------------------------------------------------------------------------
 
-/** How many minor units a currency's major unit has (EUR 2, JPY 0). */
-export function minorDigits(currency: string): number {
-  try {
-    return new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
-  } catch {
-    return 2;
-  }
-}
-
 /** An amount typed in major units, in minor units; `null` when it is not a positive amount. */
 export function parseAmount(text: string, currency: string): number | null {
   const typed = text.trim().replace(/\s/g, '').replace(',', '.');
@@ -213,7 +205,12 @@ export function amountText(minor: number, currency: string): string {
 export function formatMoney(minor: number, currency: string, locale = 'en'): string {
   const digits = minorDigits(currency);
   try {
-    return new Intl.NumberFormat(locale, { style: 'currency', currency }).format(minor / 10 ** digits);
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits
+    }).format(minor / 10 ** digits);
   } catch {
     return `${currency} ${(minor / 10 ** digits).toFixed(digits)}`;
   }

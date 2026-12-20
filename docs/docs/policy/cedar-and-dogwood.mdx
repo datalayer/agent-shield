@@ -18,7 +18,7 @@ Both need `cedarpy` (Cedar 4): `pip install 'datalayer-agent-shield[cedar]'`. Wi
 | `principal` | `Datalayer::User::"<subject>"` (an agent is `Datalayer::Agent`, a deployment `Datalayer::Deployment`), with the attributes `org_uid`, `app_uid` and `agent_uid` |
 | `action` | `Datalayer::Action::"<server>___<tool>"`, AgentCore's naming for a Gateway's tools. The Shield's own actions are `Datalayer::Action::"shield___<kind>"` (for example `shield___terminal`, `shield___fs_read`) |
 | `resource` | `Datalayer::Runtime::"<runtime uid>"`, or `Datalayer::Runtime::"local"` for a standalone Shield |
-| `context.input` | the tool's arguments |
+| `context.input` | the tool's arguments; a number with one to four decimals is a Cedar `decimal`, a whole one a `Long`, any other its text |
 | `context.class`, `context.kind`, `context.path`, `context.inside`, `context.command`, `context.url` | the action as the Shield classes it, when it has them |
 
 Cedar denies by default, and a `forbid` overrides any `permit`.
@@ -155,9 +155,9 @@ session s1: 3 events, written to session.log
   the audit keeps no call's input or output: the events carry neither
 
 $ cat session.log
-@1797757201 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"local") Datalayer::Action::"odoo___odoo_accounting_post_journal_entry"::error(eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"local", requestId: "c1")
-@1797757210 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"local") Datalayer::Action::"odoo___odoo_accounting_create_draft_journal_entry"::request(eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"local", requestId: "c2")
-@1797757215 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"local") Datalayer::Action::"odoo___odoo_accounting_create_draft_journal_entry"::response(eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"local", requestId: "c2")
+@1797757201 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"local") Datalayer::Action::"odoo___odoo_accounting_post_journal_entry"::error(eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"local", requestId: "1:c1")
+@1797757210 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"local") Datalayer::Action::"odoo___odoo_accounting_create_draft_journal_entry"::request(eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"local", requestId: "2:c2")
+@1797757215 scope(principal: Datalayer::User::"leo", resource: Datalayer::Runtime::"local") Datalayer::Action::"odoo___odoo_accounting_create_draft_journal_entry"::response(eventPrincipal: Datalayer::User::"leo", eventResource: Datalayer::Runtime::"local", requestId: "2:c2")
 ```
 
 What the trace cannot carry, because the audit does not keep it:
@@ -207,7 +207,7 @@ agent-shield: a person's own layer holds no Shield document: assign the set to -
 
 ## The binding to Dogwood's reference
 
-Dogwood's reference interpreter is written in Rust. `agent_shield_dogwood` is one release of it (1.2.1) as a Python module, from the distribution `datalayer-agent-shield-dogwood` in the folder `bindings/dogwood-python`. It is optional and installed on its own: the Shield installs, checks and enforces without it.
+Dogwood's reference interpreter is written in Rust. `agent_shield_dogwood` is one release of it (1.2.1) as a Python module, from the distribution `datalayer-agent-shield-dogwood`: `pip install 'datalayer-agent-shield[cedar,dogwood]'`. It is optional, and left out of the `all` extra: the Shield installs, checks and enforces without it.
 
 ```python
 import agent_shield_dogwood as dogwood
@@ -231,6 +231,8 @@ Every argument is a text. The calls release the GIL. A set or a schema over 1 Mi
 Where the two differ on purpose:
 
 - **a trace is checked against its schema by Dogwood.** An event that does not conform is left out of the history. The Shield writes its own history and has no schema for it; `compare` says when Dogwood left an event out.
+- **text after an event** on a trace's line is refused by the Shield. Dogwood reads past it without a word.
+- **`datetime`, `duration` and `ip` values** do not belong in a temporal clause: Dogwood's validator refuses them there. Both engines compare them as written, so `duration("1h")` is not `duration("60m")`, while in a Cedar clause it is.
 - **what the Shield cannot answer, `replay` refuses:** a field its events do not carry, an entity with parents, timestamps that do not increase.
 - **arithmetic in a comparison** (`+`, `-`, `*`) is read by the Shield. Dogwood refuses it unless it is built with an experimental feature.
 - **AgentCore's quotas** are the Shield's check, not Dogwood's.

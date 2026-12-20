@@ -297,7 +297,9 @@ class Step:
 def session_schema(name: str, policies: str, steps: Sequence[Step], principal: str, resource: str) -> str:
     """A Cedar schema for a session: its entity types, and each action's input and output records."""
     try:
-        return cedar_schema(policies, [(s.action, s.input, s.output) for s in steps], [principal], [resource], name)
+        return cedar_schema(
+            policies, [(s.action, s.input or None, s.output or None) for s in steps], [principal], [resource], name
+        )
     except TraceRefused as refused:
         raise CaseError(str(refused)) from None
 

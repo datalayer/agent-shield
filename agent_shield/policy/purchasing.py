@@ -75,6 +75,18 @@ PurchaseOutcome = Literal[
 #: The outcomes that refuse the purchase: nothing is asked or bought.
 PURCHASE_REFUSALS: tuple[str, ...] = ("supplier_not_approved", "not_the_budget_currency", "over_the_budget")
 
+#: The currencies whose minor unit is not two digits (ISO 4217). `src/purchasing.ts` holds the same.
+MINOR_DIGITS: dict[str, int] = {
+    **dict.fromkeys(
+        "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF".split(),
+        0,
+    ),
+    **dict.fromkeys("BHD IQD JOD KWD LYD OMR TND".split(), 3),
+    **dict.fromkeys("CLF UYW".split(), 4),
+}
+#: The largest amount a page can hold exactly.
+_MAX_AMOUNT = 2**53 - 1
+
 _DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 _CURRENCY = re.compile(r"^[A-Z]{3}$")
 _KEYS = ("budget", "suppliers", "within_budget", "over_budget")
@@ -167,6 +179,25 @@ def purchasing_rule(value: Any) -> dict[str, Any]:
         elif "budget" in rule:
             rule[key] = default
     return rule
+
+
+def minor_digits(currency: str) -> int:
+    """How many digits the currency's minor unit has (ISO 4217): 2 for EUR, 0 for JPY, 3 for KWD."""
+    return MINOR_DIGITS.get(currency, 2)
+
+
+def parse_amount(text: str, currency: str) -> int | None:
+    """An amount typed in major units, in minor units; ``None`` when it is not a positive amount.
+
+    More digits than the currency has are refused, never rounded: ``15.5`` is no amount in JPY.
+    """
+    typed = re.sub(r"\s", "", text).replace(",", ".", 1)
+    digits = minor_digits(currency)
+    if not re.fullmatch(r"[0-9]+" + (rf"(\.[0-9]{{1,{digits}}})?" if digits else ""), typed):
+        return None
+    whole, _, fraction = typed.partition(".")
+    minor = int(whole + fraction.ljust(digits, "0"))
+    return minor if 0 < minor <= _MAX_AMOUNT else None
 
 
 def _host(domain: str) -> str:
@@ -360,15 +391,16 @@ def decide_purchase(
     over = [policy for policy in budgeted if not fits[policy.organization]]
     if over and not owner_approved:
         refusing = [policy for policy in over if policy.rule["over_budget"] == "refuse"]
-        owners = tuple(sorted({owner for policy in over for owner in policy.owners}))
+        # Each budget is its own organization's: another one's owners cannot answer for it.
+        ownerless = [policy for policy in over if not policy.owners]
         orgs = tuple(policy.organization for policy in over)
-        if refusing or not owners:
+        if refusing or ownerless:
             return PurchaseDecision(
                 "over_the_budget",
                 "This purchase is over your organization's purchasing budget for the period"
                 + ("" if refusing else ", and it has no owner to ask")
                 + ".",
-                organization=(refusing or over)[0].organization,
+                organization=(refusing or ownerless)[0].organization,
                 over=orgs,
             )
         return PurchaseDecision(
@@ -377,7 +409,7 @@ def decide_purchase(
             "an owner decides whether the agent buys it.",
             organization=over[0].organization,
             over=orgs,
-            owners=owners,
+            owners=tuple(sorted({owner for policy in over for owner in policy.owners})),
         )
     if policies and all(policy.rule.get("within_budget") == "allow" for policy in policies):
         return PurchaseDecision(
@@ -396,6 +428,7 @@ __all__ = [
     "DEFAULT_WITHIN_BUDGET",
     "HELD",
     "HOLD_SECONDS",
+    "MINOR_DIGITS",
     "OVER_BUDGET",
     "PERIODS",
     "PURCHASE_REFUSALS",
@@ -409,6 +442,8 @@ __all__ = [
     "ledger_reserved",
     "ledger_settled",
     "ledger_totals",
+    "minor_digits",
+    "parse_amount",
     "period_bounds",
     "purchase_refusal",
     "purchasing_rule",

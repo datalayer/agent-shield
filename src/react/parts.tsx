@@ -10,7 +10,7 @@
  * tokens only, so they follow the page's colour mode.
  */
 
-import type { JSX, ReactNode } from 'react';
+import type { JSX, KeyboardEvent, ReactNode } from 'react';
 import { Text } from '@primer/react';
 import { LockIcon } from '@primer/octicons-react';
 import { Box } from '@datalayer/primer-addons';
@@ -91,7 +91,8 @@ export interface SwitchOption<T extends string> {
 
 /**
  * A switch of a few positions, one chosen: the chosen one filled in its own
- * colour, the others quiet. Radio buttons to a keyboard and a screen reader.
+ * colour, the others quiet. Radio buttons to a keyboard and a screen reader:
+ * one tab stop, the arrows (and Home, End) moving the focus and the choice.
  */
 export function ChoiceSwitch<T extends string>({
   name,
@@ -108,6 +109,32 @@ export function ChoiceSwitch<T extends string>({
   disabled?: boolean;
   busy?: boolean;
 }): JSX.Element {
+  const chosenAt = options.findIndex(option => option.value === value);
+  const choose = (option: SwitchOption<T> | undefined): void => {
+    if (option && !busy && option.value !== value) {
+      onChange(option.value);
+    }
+  };
+  const move = (event: KeyboardEvent<HTMLElement>, index: number): void => {
+    const last = options.length - 1;
+    const steps: Record<string, number> = {
+      ArrowRight: index === last ? 0 : index + 1,
+      ArrowDown: index === last ? 0 : index + 1,
+      ArrowLeft: index === 0 ? last : index - 1,
+      ArrowUp: index === 0 ? last : index - 1,
+      Home: 0,
+      End: last
+    };
+    const next = steps[event.key];
+    if (next === undefined || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+    event.preventDefault();
+    if (!busy) {
+      (event.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+      choose(options[next]);
+    }
+  };
   return (
     <Box
       role="radiogroup"
@@ -132,8 +159,12 @@ export function ChoiceSwitch<T extends string>({
             role="radio"
             aria-checked={chosen}
             title={option.says}
-            disabled={disabled || busy}
-            onClick={() => (chosen ? undefined : onChange(option.value))}
+            tabIndex={index === Math.max(chosenAt, 0) ? 0 : -1}
+            disabled={disabled}
+            // Not `disabled` while a change is saved: the browser would take the focus away.
+            aria-disabled={busy || undefined}
+            onClick={() => choose(option)}
+            onKeyDown={(event: KeyboardEvent<HTMLElement>) => move(event, index)}
             sx={{
               appearance: 'none',
               border: 0,
@@ -148,7 +179,7 @@ export function ChoiceSwitch<T extends string>({
               bg: chosen ? option.color : 'transparent',
               cursor: disabled || busy ? 'not-allowed' : chosen ? 'default' : 'pointer',
               transition: 'background-color 120ms ease, color 120ms ease',
-              '&:hover:not(:disabled)': chosen ? {} : { bg: 'canvas.subtle', color: 'fg.default' },
+              '&:hover:not(:disabled):not([aria-disabled="true"])': chosen ? {} : { bg: 'canvas.subtle', color: 'fg.default' },
               '&:focus-visible': { outline: '2px solid', outlineColor: 'accent.fg', outlineOffset: '-2px' }
             }}
           >

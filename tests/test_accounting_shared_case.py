@@ -575,3 +575,26 @@ def test_the_rule_is_set_and_unset_like_any_other_and_never_on_a_persons_layer(i
     assert other.exit_code == 2 and "the connections it pins are odoo" in other.output
     assert "connectionSettings" in run("rules").stdout
     assert not iam.kept
+
+
+#: The cases of `src/__tests__/connections.test.ts`.
+SAME_NAMES = [
+    ("Straße", "STRASSE", True),
+    ("ΟΔΟΣ", "οδος", True),
+    ("ΟΔΟΣ", "οδοσ", True),
+    ("ﬁnance", "FINANCE", True),
+    ("İ", "i̇", True),
+    ("K\u0131TA", "KITA", False),
+    ("ᏣᎳᎩ", "ꮳꮃꭹ", True),
+    ("\u001fBooks\u0085", "books", True),
+    ("\ufeffBooks", "books", False),
+    (7, "007", True),
+    (7, "\u0667", False),
+    ("\u0667", "7", False),
+    ("\u0667", "\u0667", True),
+]
+
+
+@pytest.mark.parametrize(("left", "right", "same"), SAME_NAMES)
+def test_two_names_are_the_same_as_the_page_says(left, right, same: bool) -> None:
+    assert same_setting(left, right) is same and same_setting(right, left) is same
