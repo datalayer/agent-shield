@@ -429,7 +429,7 @@ The evidence map: AIUC-1's 55 controls, each with its collectors and its status 
 - `dogwood_lower` — Print the set as standard Cedar: each temporal clause a context.dogwood slot.
 - `dogwood_replay` — Decide each request of a Dogwood trace with the Shield, as dogwood replay prints it.
 - `dogwood_trace` — Write one session of the Shield's audit as a Dogwood trace.
-- `dogwood_compare` — Replay a trace with Dogwood's CLI and with the Shield, and say where they differ.
+- `dogwood_compare` — Replay a trace with Dogwood's reference and with the Shield, and say where they differ.
 - `dogwood_use` — Put a set into the local policy document's dogwood section, or take it out.
 - `dogwood_assign` — Put a set into the Shield document of an organization, a team or an agent on Datalayer.
 
@@ -621,6 +621,9 @@ Cedar behind the authorizer port: the ``cedar`` authorizer.
 
 - `uid` — ``Datalayer::&lt;kind>::"&lt;ident>"``, quoted as Cedar quotes it.
 - `action_uid` — The Cedar action of a call: the tool as AgentCore names it, else the Shield's own kind.
+- `Uid` — An entity's uid, ``Ns::Type::"id"``: a value of its own, never equal to a string of the same text.
+- `Dec` — A Cedar decimal, kept as its text: two are equal when Cedar says they are (``1.5`` and ``1.50``).
+- `Ext` — A value of another of Cedar's extension types: ``datetime("…")``, ``duration("…")``, ``ip("…")``.
 - `cedar_value` — A value as Cedar's JSON takes it: no null, no float (a float becomes its text).
 - `CedarCall` — One call as Cedar sees it: principal, action, resource, context, and the principal's attributes.
 - `call_from_request` — The Cedar call an AuthZen request is (the context ``request_for`` writes).
@@ -706,25 +709,36 @@ Dogwood policy sets: the parser, AgentCore's quotas and the lowering to Cedar.
 - `cedar_problem` — Why ``cedarpy`` refuses the lowered set; ``None`` when it parses, or ``"unavailable"``.
 - `validate` — Validate a policy set as the policies spec reads it: problems, and what was not checked.
 
+## `agent_shield.policy.dogwood_reference`
+
+Dogwood's reference interpreter, when it is there: for checking and comparing, never for enforcing.
+
+- `ReferenceMissing` — Neither the binding nor the CLI is installed, said in a sentence.
+- `EventsLeftOut` — Dogwood did not read every event of a trace, so its verdicts are over another history.
+- `Finding` — One thing Dogwood says about a set, and where it stands in its text.
+- `binding` — The binding's module, or ``None`` when it is not installed.
+- `event_schema_for` — The event schema a set or a trace needs: AgentCore's when it names AgentCore's fields, else Dogwood's own.
+- `Reference` — Dogwood's interpreter, through the binding or through its CLI.
+- `verdicts_of_json` — The verdicts ``dogwood replay --format json`` wrote.
+
 ## `agent_shield.policy.dogwood_trace`
 
 Dogwood's own files: event traces, verdicts, the schemas its CLI reads, and the audit as a trace.
 
 - `TraceRefused` — A trace, a verdict or a schema that cannot be read or written, said in a sentence.
 - `EntityRef` — An entity value, ``Ns::Type::"id"``, kept as its normalised uid.
-- `Dec` — A decimal value, kept as its text (the Shield compares decimals as text).
 - `TraceEvent` — One timepoint of a trace.
 - `parse_trace` — A trace, one event per non-blank line; ``TraceRefused`` names the first line that is not one.
-- `plain` — A trace value as the Shield reads it: an entity its uid, a decimal its text.
+- `plain` — A trace value as the Shield reads it: an entity its uid (a ``Uid``); the others as they are.
 - `literal` — A value in Dogwood's trace format.
 - `trace_line` — One event as the Shield writes it, in AgentCore's field names (:data:`AGENTCORE_EVENT_SCHEMA`).
 - `cedar_schema` — A Cedar schema for a set and its events: the entity types, and each action's input and output records.
 - `trace_schema` — The Cedar schema :func:`cedar_schema` gives for a set and a trace's events.
 - `needs_agentcore_schema` — Whether the events log AgentCore's field names, so Dogwood needs :data:`AGENTCORE_EVENT_SCHEMA`.
 - `Verdict` — What was decided at one request of a trace: allowed or not, by which policies, and why it failed closed.
+- `unkept_fields` — The fields the set's predicates name that no event of the Shield carries, so they never match.
 - `replay` — Decide each ``request`` of a trace with the Shield's evaluator, over the events before it.
 - `verdicts_of_lines` — The verdicts a ``dogwood replay`` printed (or an ``expected.out`` holds), by timestamp.
-- `run_reference` — Dogwood's verdict at each request of a trace, by timestamp: ``dogwood replay … --format json``.
 - `AuditTrace` — The audit of one session as a Dogwood trace, and what could not be carried.
 - `trace_of_audit` — One session of the audit as a Dogwood trace, the way the run-time history keeps it.
 

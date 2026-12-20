@@ -249,10 +249,11 @@ fn characters(text: &str, offset: usize) -> usize {
     text.char_indices().take_while(|(at, _)| *at < offset).count()
 }
 
-/// Whether an error's source is this text: miette reads a source back a span at a time.
+/// Whether an error's source is this text: miette reads a source back a span at a time, and refuses one
+/// that ends more than a byte past it.
 fn is_source(code: &dyn SourceCode, text: &str) -> bool {
     let read = |length: usize| code.read_span(&SourceSpan::from((0, length)), 0, 0);
-    read(text.len()).is_ok_and(|said| said.data() == text.as_bytes()) && read(text.len() + 1).is_err()
+    read(text.len()).is_ok_and(|said| said.data() == text.as_bytes()) && read(text.len() + 2).is_err()
 }
 
 impl Diagnostic {

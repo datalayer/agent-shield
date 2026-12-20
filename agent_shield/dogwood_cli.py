@@ -65,7 +65,7 @@ dogwood_app = typer.Typer(
     name="dogwood",
     help=(
         "Dogwood policy sets: check one, lower it to Cedar, replay a trace, write the audit as a trace, "
-        "compare with Dogwood's own CLI, use one locally or assign it on Datalayer."
+        "compare with Dogwood's own answers, use one locally or assign it on Datalayer."
     ),
     short_help="Check, replay and assign Dogwood policy sets.",
     no_args_is_help=True,

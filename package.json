@@ -1,6 +1,6 @@
 {
   "name": "@datalayer/agent-shield",
-  "version": "0.2.36",
+  "version": "0.2.37",
   "description": "Agent Shield: the policy document's types, the decisions' sentences, the tool and purchasing rules, and React components that show and define them.",
   "type": "module",
   "license": "BSD-3-Clause",

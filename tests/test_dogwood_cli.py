@@ -107,8 +107,8 @@ def test_replay_prints_dogwoods_verdict_lines_for_allow_then_deny(set_file: Path
     assert done.stdout.splitlines() == [
         "@0 (time point 0): DENY",
         "@10 (time point 1): ALLOW  [rules: 0]",
-        "@20 (time point 3): ALLOW  [rules: 1]",
-        "@30 (time point 4): DENY",
+        "@20 (time point 2): ALLOW  [rules: 1]",
+        "@30 (time point 3): DENY",
     ]
 
 
@@ -121,7 +121,8 @@ def test_replay_in_json_is_the_shape_the_conformance_script_reads(set_file: Path
         (20, "allow"),
         (30, "deny"),
     ]
-    assert verdicts[2]["rules"] == [1] and verdicts[0]["errors"] == []
+    # Dogwood's own names: what `dogwood replay --format json` writes.
+    assert verdicts[2] == {"index": 2, "timestamp": 20, "verdict": "allow", "determining_rules": [1], "errors": []}
 
 
 def test_replay_holds_the_posts_an_hour(set_file: Path, tmp_path: Path):
@@ -168,8 +169,11 @@ def test_compare_runs_the_reference_and_says_each_disagreement(set_file: Path, t
     fake = tmp_path / "dogwood"
     fake.write_text(
         "#!/bin/sh\n"
-        'echo \'{"verdicts": [{"timestamp": 0, "verdict": "allow"}, {"timestamp": 10, "verdict": "allow"}, '
-        '{"timestamp": 20, "verdict": "allow"}, {"timestamp": 30, "verdict": "deny"}]}\'\n'
+        'echo \'{"verdicts": ['
+        '{"index": 0, "timestamp": 0, "verdict": "allow", "determining_rules": [0], "errors": []}, '
+        '{"index": 1, "timestamp": 10, "verdict": "allow", "determining_rules": [2, 0], "errors": []}, '
+        '{"index": 2, "timestamp": 20, "verdict": "allow", "determining_rules": [1], "errors": []}, '
+        '{"index": 3, "timestamp": 30, "verdict": "allow", "determining_rules": [0], "errors": ["no such field"]}]}\'\n'
     )
     fake.chmod(0o755)
     kept = tmp_path / "kept"
@@ -177,7 +181,11 @@ def test_compare_runs_the_reference_and_says_each_disagreement(set_file: Path, t
         "compare", str(set_file), "--trace", str(_trace(tmp_path)), "--dogwood-bin", str(fake), "--keep", str(kept)
     )
     assert done.exit_code == 1
-    assert done.stdout.splitlines() == ["@0: Dogwood says ALLOW, the Shield says DENY"]
+    # At @30 Cedar allowed with an error beside it: a deny for both.
+    assert done.stdout.splitlines() == [
+        "@0: Dogwood says ALLOW, the Shield says DENY",
+        "@10: both say ALLOW, Dogwood by rules 0, 2, the Shield by rule 0",
+    ]
     assert sorted(p.name for p in kept.iterdir()) == ["events.dwschema", "policy.dw", "schema.cedarschema", "trace.log"]
     schema = (kept / "schema.cedarschema").read_text()
     assert 'action "odoo___odoo_accounting_post_journal_entry" appliesTo' in schema

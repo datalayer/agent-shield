@@ -105,7 +105,9 @@ class _Maker:
 
     def term(self, kind: str, bound: dict[str, str]) -> str:
         """A term of a type: a literal, the request's own field, a bound variable or a wildcard."""
-        ways = [self.pick(VALUES[kind]), self.pick(("*", "_"))]
+        ways = [self.pick(("*", "_"))]
+        if not kind.startswith("Set"):  # Dogwood takes no array written in a predicate
+            ways.append(self.pick(VALUES[kind]))
         ways += [f"context.input.{name}" for name, its in IN.items() if its == kind]
         ways += [name for name, its in bound.items() if its == kind] * 2
         return self.pick(ways)
@@ -127,7 +129,7 @@ class _Maker:
         if self.chance(0.2):
             said["callerResource"] = self.pick(("resource", 'Ns::Res::"r1"'))
         body = ", ".join(f"{path}: {term}" for path, term in said.items())
-        return f'Ns::Action::"{self.pick(ACTIONS)}"::{kind}' + (f"{{ {body} }}" if body else self.pick(("", "{}")))
+        return f'Ns::Action::"{self.pick(ACTIONS)}"::{kind}' + (f"{{ {body} }}" if body else "{}")
 
     def atom(self, depth: int, bound: dict[str, str]) -> str:
         """A condition that stands alone under ``!``, an operator or beside ``since``."""

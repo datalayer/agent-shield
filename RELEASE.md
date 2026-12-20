@@ -57,3 +57,23 @@ Both carry **one version**, the one the tag names.
 
 The registry matches the repository, the workflow filename and the
 environment exactly; renaming any of them means re-registering.
+
+## The binding to Dogwood's reference
+
+`bindings/dogwood-python` is a third package, `datalayer-agent-shield-dogwood`
+on PyPI. It has its own version (`Cargo.toml`) and its own tag, `dogwood-vX.Y.Z`,
+so a release of the Shield never waits for a Rust build. The workflow
+`.github/workflows/dogwood-binding.yaml` checks that the tag names the version,
+builds and tests the wheels, and publishes them with the sdist.
+
+- Before the first tag, register the trusted publisher on PyPI (a pending one,
+  since the project does not exist): project `datalayer-agent-shield-dogwood`,
+  owner `datalayer`, repository `agent-shield`, workflow
+  `dogwood-binding.yaml`, environment `pypi-dogwood`. Create that environment
+  in the repository's settings.
+- After the first release, add the extra to `pyproject.toml`:
+  `dogwood = ["datalayer-agent-shield-dogwood>=0.1.0,<0.2"]`. Before it, the
+  extra could not resolve.
+- To move to another Dogwood release, change the `dogwood-*` pins in
+  `Cargo.toml` with `DOGWOOD_VERSION` and `DOGWOOD_REVISION` in `src/lib.rs`,
+  and `DOGWOOD_REF` in `dogwood-conformance.yaml`.

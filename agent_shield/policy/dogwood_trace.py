@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -400,8 +400,12 @@ def _cedar_type(value: Any, where: str) -> str:
     raise TraceRefused(f"{where}: {value!r} has no Cedar type here")
 
 
-def _record(fields: Mapping[str, Any], where: str) -> str:
-    return "{ " + ", ".join(f"{k}: {_cedar_type(v, f'{where}.{k}')}" for k, v in fields.items()) + " }"
+def _record(fields: Mapping[str, Any], where: str, every: Collection[str] | None = None) -> str:
+    """The record type of some fields; one that is not in ``every``, the fields each event has, is optional."""
+    said = (
+        f"{k}{'' if every is None or k in every else '?'}: {_cedar_type(v, f'{where}.{k}')}" for k, v in fields.items()
+    )
+    return "{ " + ", ".join(said) + " }"
 
 
 def cedar_schema(
@@ -412,6 +416,9 @@ def cedar_schema(
     where: str = "the trace",
 ) -> str:
     """A Cedar schema for a set and its events: the entity types, and each action's input and output records.
+
+    A field that only some of an action's events carry is optional, and so is
+    the input when an event has none: the audit's events, for example.
 
     Parameters
     ----------
@@ -424,17 +431,20 @@ def cedar_schema(
     where : str
         What the sentences say the events are.
     """
-    actions: dict[str, dict[str, Mapping[str, Any]]] = {}
+    actions: dict[str, dict[str, dict[str, Any]]] = {}
+    every: dict[tuple[str, str], set[str]] = {}
+    without_input: set[str] = set()
     for uid in re.findall(r'[A-Za-z_][\w:]*::Action::"[^"]*"', policies):
         actions.setdefault(normalize_uid(uid), {})
     for action, given_input, given_output in calls:
         shape = actions.setdefault(action, {})
         for part, given in (("input", given_input), ("output", given_output)):
             if not given:
+                if part == "input":
+                    without_input.add(action)
                 continue
-            if part in shape and shape[part].keys() != given.keys():
-                raise TraceRefused(f"{where}: {action} is called with different {part} fields")
-            shape[part] = given
+            shape.setdefault(part, {}).update(given)
+            every[action, part] = every.get((action, part), set(given)) & given.keys()
     principal_types = sorted({_split(uid) for uid in principals})
     resource_types = sorted({_split(uid) for uid in resources})
     if not principal_types or not resource_types:
@@ -451,8 +461,10 @@ def cedar_schema(
                 continue
             context = []
             if shape.get("input"):
-                context.append(f"input: {_record(shape['input'], f'{where} {uid} input')}")
-            context.append(f"output?: {_record(shape.get('output', {}), f'{where} {uid} output')}")
+                group = "input?" if uid in without_input else "input"
+                context.append(f"{group}: {_record(shape['input'], f'{where} {uid} input', every[uid, 'input'])}")
+            output = _record(shape.get("output", {}), f"{where} {uid} output", every.get((uid, "output")))
+            context.append(f"output?: {output}")
             ident = json.dumps(json.loads(uid.partition("::Action::")[2]))
             lines.append(
                 f"  action {ident} appliesTo {{\n"

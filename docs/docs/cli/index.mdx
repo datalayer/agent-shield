@@ -32,11 +32,11 @@ title: CLI
 | `agent-shield policies company NAME-OR-ID --org NAME \| --team NAME \| --agent UID --clear --dry-run --yes` | The one Odoo company the layer works in (`connectionSettings`); digits are an id; `--clear` removes the pin; never on your own layer. |
 | `agent-shield policies rm --team NAME --yes` | Removes a layer: it then narrows nothing. |
 | `agent-shield policies examples ls` · `show NAME` · `create [NAME…] --out DIR` | Policy examples, written as files to edit and assign. |
-| `agent-shield dogwood check FILE.dw --format human\|json` | A Dogwood set read as the Shield reads it: each problem and warning, the policies, temporal clauses and operators; exit 2 on a problem; `-` reads stdin. |
+| `agent-shield dogwood check FILE.dw --format human\|json --reference --dogwood-bin PATH --policy-schema FILE --event-schema FILE` | A Dogwood set read as the Shield reads it: each problem and warning, the policies, temporal clauses and operators; with `--reference`, Dogwood's own problems too, with their positions; exit 2 on a problem; `-` reads stdin. |
 | `agent-shield dogwood lower FILE.dw` | The set as standard Cedar, each temporal clause a `context.dogwood` slot. |
-| `agent-shield dogwood replay FILE.dw --trace trace.log --format human\|json` | Each request of a Dogwood trace decided by the Shield, printed as Dogwood's verdict lines (or its JSON); exit 0 even on a deny. |
+| `agent-shield dogwood replay FILE.dw --trace trace.log --format human\|json --engine shield\|reference` | Each request of a Dogwood trace decided by the Shield, or by Dogwood with `--engine reference`, printed as Dogwood's verdict lines (or its JSON); exit 0 even on a deny. |
 | `agent-shield dogwood trace --audit FILE --session ID --out trace.log` | One session of the audit as a Dogwood trace. |
-| `agent-shield dogwood compare FILE.dw --trace trace.log --dogwood-bin PATH --policy-schema FILE --event-schema FILE --keep DIR` | Dogwood's own CLI and the Shield on the same inputs, each disagreement printed; exit 0 agree, 1 differ, 2 no CLI. |
+| `agent-shield dogwood compare FILE.dw --trace trace.log --dogwood-bin PATH --policy-schema FILE --event-schema FILE --keep DIR` | Dogwood (its binding, else its CLI) and the Shield on the same inputs, each disagreement printed; exit 0 agree, 1 differ, 2 neither is installed. |
 | `agent-shield dogwood use FILE.dw --mode enforce\|log_only --policy FILE --workspace DIR --scope SCOPE` · `use --clear` | The set put into the local policy document's `dogwood` section, or taken out. |
 | `agent-shield dogwood assign FILE.dw --org NAME \| --team NAME \| --agent UID --mode enforce\|log_only --clear --dry-run --yes` | The set put into the Shield document of an organization, a team or an agent on Datalayer; `--me` is refused. |
 

@@ -97,11 +97,10 @@ class Reference:
         self.module = None if binary else binding()
         self.binary = None if self.module else shutil.which(binary or "dogwood")
         if self.module is None and self.binary is None:
+            missing = f"Dogwood's CLI {binary!r} is not found" if binary else "Dogwood's reference is not installed"
             raise ReferenceMissing(
-                f"Dogwood's CLI {binary!r} is not found"
-                if binary
-                else f"Dogwood's reference is not installed: pip install {BINDING}, or build its CLI in a Dogwood "
-                "checkout with `cargo build -p dogwood-cli` and pass --dogwood-bin"
+                f"{missing}: pip install {BINDING}, or build the CLI in a Dogwood checkout with "
+                "`cargo build -p dogwood-cli` and pass --dogwood-bin"
             )
 
     @property

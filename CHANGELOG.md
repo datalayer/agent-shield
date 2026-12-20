@@ -6,6 +6,14 @@
 
 # Changelog
 
+## 0.2.37
+
+- **A Python binding to Dogwood's reference interpreter (`bindings/dogwood-python`):** the distribution `datalayer-agent-shield-dogwood`, imported as `agent_shield_dogwood`, holds Dogwood 1.2.1 (Apache-2.0, `NOTICE`) in an abi3 module: `check` (findings with their line and column), `format`, `lower` and `replay` (verdicts, deciding rules, errors, events left out), typed, with the GIL released, sizes limited and a Rust panic an exception. It is optional and released on its own (`dogwood-v*` tags, `.github/workflows/dogwood-binding.yaml`): the Shield enforces with its own evaluator, with or without it.
+- **`agent-shield dogwood`** asks the reference where that helps (`agent_shield.policy.dogwood_reference`): `check --reference` (with `--policy-schema` for the types), `replay --engine shield|reference`, and `compare`, which uses the binding when it is installed and the `dogwood` CLI otherwise or when `--dogwood-bin` names it. `compare` also says when both give a verdict by different rules, and takes a trace whose events do not all carry the same fields, such as the audit's.
+- **Compared with the reference for the first time**, over its published examples, its regression corpus and generated sets. Fixed in the Shield's evaluator, to what Dogwood and Cedar say: two decimals are equal as numbers (`1.5` and `1.50`), two arrays as sets (order and repetitions aside), a null member is absent, and an entity is never equal to a string of the same text. The same holds for what a `count` or a `sum` takes as distinct.
+- **Fixed in traces:** `datetime("…")`, `duration("…")`, `ip("…")`, `decimal("…")` and `null` are read (a trace holding one was refused), and Cedar is given decimals and entities as such, not as their text. Time points count the decisions, errors are indented, and `--format json` writes Dogwood's own names (`index`, `determining_rules`; before: `time_point`, `rules`). `replay` refuses a field the Shield's events do not carry (`check` warns) and an entity with parents, which it answered wrongly. `run_reference` is replaced by `Reference.replay`, where a decision with an error is a deny.
+- **`scripts/dogwood_conformance.py`** also takes Dogwood's regression corpus and compares the deciding rules; `scripts/dogwood_differential.py` compares the engines over generated cases and times them.
+
 ## 0.2.36
 
 - `agent-shield about`: a shield with its check mark, drawn in blocks (plain ASCII where the terminal cannot), beside the name, the version, what the Shield does and the links to its docs and to datalayer.ai; under it on a narrow terminal; `--json` for the same as data.

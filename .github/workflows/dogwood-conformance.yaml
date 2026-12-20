@@ -1,10 +1,12 @@
 name: Dogwood Conformance
 
 # The Shield's Dogwood evaluator against Dogwood's reference CLI: Dogwood's
-# published examples, the agentspecs organization examples and the sessions of
-# the temporal tests are replayed by `dogwood replay` and decided by
-# agent_shield.policy.temporal; a disagreement fails the job with a sentence
-# naming the case and both answers (scripts/dogwood_conformance.py).
+# published examples and its regression corpus, the agentspecs organization
+# examples and the sessions of the temporal tests are replayed by `dogwood
+# replay` and decided by agent_shield.policy.temporal; a disagreement fails the
+# job with a sentence naming the case and both answers
+# (scripts/dogwood_conformance.py). dogwood-binding.yaml does the same through
+# the Python binding.
 #
 # Dogwood (github.com/dogwood-policy/dogwood, Apache-2.0, Rust) is built here
 # from a pinned commit and is never a dependency of the package.
@@ -18,6 +20,7 @@ on:
       - 'agent_shield/policy/temporal.py'
       - 'agent_shield/policy/cedar.py'
       - 'agent_shield/policy/dogwood_trace.py'
+      - 'agent_shield/policy/dogwood_reference.py'
       - 'scripts/dogwood_conformance.py'
       - '.github/workflows/dogwood-conformance.yaml'
   pull_request:
@@ -28,13 +31,14 @@ on:
       - 'agent_shield/policy/temporal.py'
       - 'agent_shield/policy/cedar.py'
       - 'agent_shield/policy/dogwood_trace.py'
+      - 'agent_shield/policy/dogwood_reference.py'
       - 'scripts/dogwood_conformance.py'
       - '.github/workflows/dogwood-conformance.yaml'
   workflow_dispatch:
 
 env:
-  # Dogwood v1.1.1.
-  DOGWOOD_REF: ff158506cfd9c7871385ed3a87d7435505fd24b1
+  # Dogwood v1.2.1, the release the binding holds too (Rust 1.95 or later).
+  DOGWOOD_REF: eea59a031e0d3429ac5c3b6deabda386e79a0a61
 
 jobs:
   conformance:
