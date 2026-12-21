@@ -354,9 +354,13 @@ class Layers:
         )
         return int(policy.get("version") or 0)
 
-    def remove(self, subject: Subject) -> bool:
-        """Remove the subject's layer; whether there was one."""
-        status, _ = self._call("DELETE", _path(subject))
+    def remove(self, subject: Subject, *, replaces: int) -> bool:
+        """Remove the subject's layer as read at version `replaces`; whether there was one.
+
+        IAM refuses (409) when somebody changed the layer since it was read, as `write` is refused.
+        """
+        query = f"?expected_version={replaces}" if replaces else ""
+        status, _ = self._call("DELETE", _path(subject) + query)
         return status != 404
 
     def in_force(self, account_uid: str) -> dict[str, Any]:
