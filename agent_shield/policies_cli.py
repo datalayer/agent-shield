@@ -188,7 +188,7 @@ def _keep(layers: Layers, layer: Layer, rules: dict[str, Any], *, yes: bool, dry
             version = layers.write(subject, rules, replaces=layer.version)
             say(f"kept: {_whose(subject)}, version {version}")
         else:
-            layers.remove(subject)
+            layers.remove(subject, replaces=layer.version)
             say(f"removed: {_whose(subject)} holds no rule, so it narrows nothing")
     except (LayersUnavailable, LayerRefused) as failure:
         refuse(str(failure), 1)

@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 0.2.38
+
+- **A layer is removed only at the version it was read at:** `agent-shield policies rm`, and unsetting a layer's last rule, send the version they read; a layer another owner changed meanwhile is kept, and the command says so (409), as a write already did.
+
 ## 0.2.37
 
 - **A Python binding to Dogwood's reference interpreter (`bindings/dogwood-python`):** the distribution `datalayer-agent-shield-dogwood`, imported as `agent_shield_dogwood`, holds Dogwood 1.2.1 (Apache-2.0, `NOTICE`) in an abi3 module: `check` (findings with their line and column), `format`, `lower` and `replay` (verdicts, deciding rules, errors, events left out), typed, with the GIL released, sizes limited and a Rust panic an exception. It is optional and released on its own (`dogwood-v*` tags, `.github/workflows/dogwood-binding.yaml`): the Shield enforces with its own evaluator, with or without it.

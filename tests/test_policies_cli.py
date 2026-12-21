@@ -62,9 +62,13 @@ class Iam:
         kept = self.kept.get(key)
         if method == "GET":
             return (200, {**kept["rules"], "version": kept["version"]}) if kept else (404, None)
-        if method == "DELETE":
-            return (200, {}) if self.kept.pop(key, None) else (404, None)
         expected = int(query.removeprefix("expected_version=") or 0) if query else 0
+        if method == "DELETE":
+            if kept and expected and expected != kept["version"]:
+                raise LayersUnavailable(
+                    "somebody changed this layer meanwhile: read it again, then make the change", 409
+                )
+            return (200, {}) if self.kept.pop(key, None) else (404, None)
         if kept and expected != kept["version"]:
             raise LayersUnavailable("somebody changed this layer meanwhile: read it again, then make the change", 409)
         self.kept[key] = {"rules": body, "version": (kept["version"] if kept else 0) + 1}
@@ -284,6 +288,70 @@ def test_an_agents_own_layer_is_addressed_by_its_uid_without_memberships_and_onl
     assert ("GET", f"/api/iam/v1/mcp-policies/shield/agents/{agent}") in iam.calls
     assert ("GET", f"/api/iam/v1/mcp-policies/agent-permissions/agents/{agent}") in iam.calls
     assert run("rm", "--agent", agent, "--yes").exit_code == 0 and f"agent/{agent}" not in iam.kept
+
+
+def test_rm_removes_the_version_it_read_and_a_layer_changed_meanwhile_is_kept(iam: Iam, monkeypatch):
+    iam.kept[f"team/{TEAM}"] = {"rules": {"maxCallsPerMinute": 30}, "version": 3}
+    assert run("rm", "--team", TEAM, "--yes").exit_code == 0 and f"team/{TEAM}" not in iam.kept
+    assert ("DELETE", f"/api/iam/v1/mcp-policies/team/{TEAM}?expected_version=3") in iam.calls
+
+    # Another owner writes the layer after it was read, before the removal is sent: nothing is removed.
+    iam.kept[f"team/{TEAM}"] = {"rules": {"maxCallsPerMinute": 30}, "version": 3}
+    answer = iam.__call__
+
+    def raced(client: Layers, method: str, path: str, body: Any = None) -> tuple[int, Any]:
+        if method == "DELETE":
+            iam.kept[f"team/{TEAM}"] = {"rules": {"maxCallsPerMinute": 10}, "version": 4}
+        return answer(client, method, path, body)
+
+    monkeypatch.setattr(Layers, "_call", raced)
+    stale = run("rm", "--team", TEAM, "--yes")
+    assert stale.exit_code == 1 and "somebody changed this layer meanwhile" in stale.output
+    assert iam.kept[f"team/{TEAM}"] == {"rules": {"maxCallsPerMinute": 10}, "version": 4}
+    # Removing a layer's last rule is a removal too, and carries the version read.
+    iam.kept[f"team/{TEAM}"] = {"rules": {"maxCallsPerMinute": 10}, "version": 4}
+    monkeypatch.setattr(Layers, "_call", lambda client, method, path, body=None: iam(client, method, path, body))
+    assert run("unset", "maxCallsPerMinute", "--team", TEAM, "--yes").exit_code == 0
+    assert ("DELETE", f"/api/iam/v1/mcp-policies/team/{TEAM}?expected_version=4") in iam.calls
+
+
+def test_remove_sends_the_version_read_and_iam_refusing_it_is_the_writes_conflict(monkeypatch):
+    import io
+    import urllib.error
+    import urllib.request
+
+    from agent_shield.saas.layers import Subject
+
+    sent: list[tuple[str, str]] = []
+
+    def refused(request, timeout=0):
+        sent.append((request.get_method(), request.full_url))
+        raise urllib.error.HTTPError(request.full_url, 409, "Conflict", {}, io.BytesIO(b'{"detail": "changed"}'))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
+    layers = Layers("https://iam.example", "key")
+    with pytest.raises(LayersUnavailable, match="somebody changed this layer meanwhile") as conflict:
+        layers.remove(Subject("team", TEAM), replaces=7)
+    assert conflict.value.status == 409
+    with pytest.raises(LayersUnavailable, match="somebody changed this layer meanwhile"):
+        layers.write(Subject("team", TEAM), {"maxCallsPerMinute": 5}, replaces=7)
+    assert sent == [
+        ("DELETE", f"https://iam.example/api/iam/v1/mcp-policies/team/{TEAM}?expected_version=7"),
+        ("PUT", f"https://iam.example/api/iam/v1/mcp-policies/team/{TEAM}?expected_version=7"),
+    ]
+
+
+def test_a_layer_read_absent_is_never_removed(monkeypatch):
+    # Version 0 is a layer that was not there when read: nothing is sent, so a layer
+    # another owner created since is never deleted without a conflict.
+    import urllib.request
+
+    from agent_shield.saas.layers import Subject
+
+    sent: list[str] = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout=0: sent.append(request.get_method()))
+    assert Layers("https://iam.example", "key").remove(Subject("team", TEAM), replaces=0) is False
+    assert sent == []
 
 
 def test_an_agents_shield_says_scope_session_and_an_agent_buys_nothing_of_its_own():
