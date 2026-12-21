@@ -341,6 +341,19 @@ def test_remove_sends_the_version_read_and_iam_refusing_it_is_the_writes_conflic
     ]
 
 
+def test_a_layer_read_absent_is_never_removed(monkeypatch):
+    # Version 0 is a layer that was not there when read: nothing is sent, so a layer
+    # another owner created since is never deleted without a conflict.
+    import urllib.request
+
+    from agent_shield.saas.layers import Subject
+
+    sent: list[str] = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout=0: sent.append(request.get_method()))
+    assert Layers("https://iam.example", "key").remove(Subject("team", TEAM), replaces=0) is False
+    assert sent == []
+
+
 def test_an_agents_shield_says_scope_session_and_an_agent_buys_nothing_of_its_own():
     assert checked({"shield": {"scope": "session", "limits": {"spend": {"soft": 1, "hard": 2}}}}, "agent")
     with pytest.raises(LayerRefused, match="`scope: session`"):

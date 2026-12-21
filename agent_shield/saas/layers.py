@@ -358,9 +358,12 @@ class Layers:
         """Remove the subject's layer as read at version `replaces`; whether there was one.
 
         IAM refuses (409) when somebody changed the layer since it was read, as `write` is refused.
+        A layer read absent (version 0) is not removed: nothing is sent, so one another owner
+        created since is never deleted by somebody who never saw it.
         """
-        query = f"?expected_version={replaces}" if replaces else ""
-        status, _ = self._call("DELETE", _path(subject) + query)
+        if not replaces:
+            return False
+        status, _ = self._call("DELETE", _path(subject) + f"?expected_version={replaces}")
         return status != 404
 
     def in_force(self, account_uid: str) -> dict[str, Any]:
