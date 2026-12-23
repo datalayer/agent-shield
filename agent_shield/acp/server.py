@@ -2,7 +2,7 @@
 #
 # BSD 3-Clause License
 
-"""``agent-shield serve``: the proxy as a server, over WebSocket and ACP Streamable HTTP.
+"""``agent-shield server``: the proxy as a server, over WebSocket and ACP Streamable HTTP.
 
 One listener, two transports on one path, as the ecosystem's bridges speak
 them (``acp_rpc_bridge``'s Streamable HTTP, ACP Remote's WebSocket, and
@@ -105,7 +105,7 @@ class ServeRefused(RuntimeError):
 
 def _needs_aiohttp() -> None:
     if web is None:
-        raise ServeRefused("`agent-shield serve` needs `datalayer-agent-shield[serve]` (aiohttp)")
+        raise ServeRefused("`agent-shield server` needs `datalayer-agent-shield[serve]` (aiohttp)")
 
 
 # -- the backends: a Shield, or a bare relay ---------------------------------------------------

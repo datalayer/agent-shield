@@ -218,7 +218,7 @@ The proxy: an ACP agent on the Shield's stdio, in front of the agent it launched
 
 ## `agent_shield.acp.remote`
 
-``agent-shield connect &lt;url>``: a remote Shield (``serve``) as a local stdio agent.
+``agent-shield connect &lt;url>``: a remote Shield (``server``) as a local stdio agent.
 
 - `RemoteRefused` — A remote the mirror will not connect to, said in a sentence.
 - `remote_url` — The URL checked: ``ws``/``wss``, no token in it.
@@ -226,7 +226,7 @@ The proxy: an ACP agent on the Shield's stdio, in front of the agent it launched
 
 ## `agent_shield.acp.server`
 
-``agent-shield serve``: the proxy as a server, over WebSocket and ACP Streamable HTTP.
+``agent-shield server``: the proxy as a server, over WebSocket and ACP Streamable HTTP.
 
 - `ServeRefused` — What stops the server before it listens, said in a sentence.
 - `ShieldBackend` — A connection's Shield: a proxy of its own, the SDK's agent router in front of it.
@@ -275,7 +275,7 @@ The ``agent-shield`` command.
 - `yaml_checked_on`
 - `upgrade` — Move the adapters to the register's pinned versions.
 - `uninstall` — Preview what an uninstall would remove.
-- `serve` — Serve the proxy over WebSocket and ACP Streamable HTTP.
+- `server` — Serve the proxy over WebSocket and ACP Streamable HTTP.
 - `connect` — A remote Shield as a local stdio agent, for clients that only start commands.
 - `version` — The Shield's version.
 - `main`

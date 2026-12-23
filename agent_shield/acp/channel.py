@@ -16,7 +16,7 @@ one method the SDK's router does not know.
 The stdio channel launches the agent as a subprocess of the Shield and ends
 it cleanly (stdin closed, then a wait, then terminate, then kill). The
 WebSocket channel connects to an agent served at a URL — agent-runtimes'
-ACP route, or ``agent-shield serve`` once built — with the same interface.
+ACP route, or ``agent-shield server`` once built — with the same interface.
 """
 
 from __future__ import annotations

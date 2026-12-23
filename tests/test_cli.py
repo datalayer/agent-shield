@@ -130,9 +130,9 @@ def test_log_prints_the_rows_or_says_there_are_none(shield_home: Path):
 
 
 def test_serve_wants_one_command_or_a_harness(shield_home: Path):
-    result = runner.invoke(app, ["serve"])
+    result = runner.invoke(app, ["server"])
     assert result.exit_code == 2 and "one command after `--`" in result.output
-    result = runner.invoke(app, ["serve", "--harness", "claude-code", "--", "x"])
+    result = runner.invoke(app, ["server", "--harness", "claude-code", "--", "x"])
     assert result.exit_code == 2 and "not both" in result.output
 
 

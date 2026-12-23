@@ -83,21 +83,21 @@ Client, agentic.nvim, agent-client-kernel, a Telegram bridge such as
 acp-connector; the [works with](https://agent-shield.datalayer.tech/works-with/)
 page says what was tried, with versions and dates.
 
-## At an address: `serve`
+## At an address: `server`
 
 ```bash
 export SHIELD_TOKEN=$(openssl rand -hex 24)
-agent-shield serve --host 0.0.0.0 --port 8788 --token-env SHIELD_TOKEN -- claude-agent-acp   # one harness per connection
+agent-shield server --host 0.0.0.0 --port 8788 --token-env SHIELD_TOKEN -- claude-agent-acp   # one harness per connection
 agent-shield connect ws://host:8788/acp --token-env SHIELD_TOKEN                               # a served Shield as a local stdio agent
 ```
 
-`serve` is the same proxy as a server, over **WebSocket** and **ACP Streamable
+`server` is the same proxy as a server, over **WebSocket** and **ACP Streamable
 HTTP** on `/acp` — the transports the ecosystem's bridges converge on (ACP
 Remote, `acp_rpc_bridge`, the ACP project's RFD) — with the token in the
 `Authorization` header or, over WebSocket, in the first message, never in the
 address; `--harness <id>` serves the register's at `/acp/<id>`; `--bridge` is
 the same server with no Shield in it, the sidecar of a Datalayer runtime pod.
-The ACP TCK through `connect` against `serve`: `VERDICT: CONFORMANT`.
+The ACP TCK through `connect` against `server`: `VERDICT: CONFORMANT`.
 
 ## Registered with Datalayer
 
@@ -107,7 +107,7 @@ agent-shield setup --register --org <organization uid> --agent <service agent ui
 ```
 
 The key is exchanged at IAM for a token (`client_credentials`) and kept with
-it in `~/.agent-shield/credentials.yaml`, mode 0600, never shown; `serve` then
+it in `~/.agent-shield/credentials.yaml`, mode 0600, never shown; `server` then
 pulls its policies from IAM, fails closed without them, and exports its spans
 and counts to Datalayer's observability with that token. What a standalone
 Shield cannot have — the operator's network boundary and the companion's
@@ -198,11 +198,11 @@ register read from [agentspecs](https://github.com/datalayer/agentspecs)
 in front of the test agent (`VERDICT: CONFORMANT`); the audit; the
 `agent-shield` command; `@datalayer/agent-shield`'s policy types.
 
-Built in 0.1.7 (Phase 3's standalone side): `agent-shield serve` over
+Built in 0.1.7 (Phase 3's standalone side): `agent-shield server` over
 WebSocket and ACP Streamable HTTP, one harness per connection, the token in the
 header or the first message; `agent-shield connect`; the bridge
 of the `datalayer-harnesses` sidecar; `setup --register` through a
-service-agent key exchanged at IAM, the registered `serve` pulling its
+service-agent key exchanged at IAM, the registered `server` pulling its
 policies and exporting over OTEL; the TypeScript types
 generated from the schema, the `diff` and `terminal` displays, the report
 renderer; the documentation site built in CI, its policy reference

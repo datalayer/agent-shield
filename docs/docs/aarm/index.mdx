@@ -121,7 +121,7 @@ agent-shield aarm resolve <id> allow --by <resolver> --note "<why>"
 
 Receipts are kept in `~/.agent-shield/receipts.jsonl`, the key in `~/.agent-shield/keys/agent.ed25519` (owner only), the deferrals in `~/.agent-shield/deferrals/`; `AGENT_SHIELD_HOME` moves all three. A resolver the policy's `resolvers` does not name is refused.
 
-## Behind `run` and `serve`
+## Behind `run` and `server`
 
 Every decision of a coding agent's session is the mediator's. A step-up nobody answers in the policy's time is denied; a deferral waits for a resolver outside the session before a person is asked; a mode in which the agent stops asking (bypass, yolo, full auto, accept edits) is an action of kind `switch_mode`, decided before the agent is told, and only a rule that names that kind allows it. A coding agent runs its own tools, so an action a modification applies to is denied.
 

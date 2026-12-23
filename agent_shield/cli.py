@@ -12,7 +12,7 @@
     agent-shield harnesses
     agent-shield upgrade [--check]
     agent-shield uninstall [--yes]
-    agent-shield serve [--host 127.0.0.1] [--port 8788] [--token-env NAME] [--harness ID]... [--bridge] -- <command>
+    agent-shield server [--host 127.0.0.1] [--port 8788] [--token-env NAME] [--harness ID]... [--bridge] -- <command>
     agent-shield connect ws://host:port/acp [--token-env NAME]
 
 Everything the proxy writes to its stdout is the protocol; what it says to a
@@ -74,9 +74,9 @@ from agent_shield.registration import (
 from agent_shield.registration import register as register_shield
 from agent_shield.tracing import configure_export, flush_export, refresh_export_token
 
-#: Where `serve` listens by default.
+#: Where `server` listens by default.
 DEFAULT_PORT = 8788
-#: How long an HTTP connection of `serve` may sit idle (the server's default).
+#: How long an HTTP connection of `server` may sit idle (the server's default).
 DEFAULT_IDLE_SECONDS = 300.0
 
 app = typer.Typer(
@@ -759,7 +759,7 @@ def yaml_checked_on() -> str:
     return str((yaml.safe_load(REGISTER_PATH.read_text()) or {}).get("checked_on", "?"))
 
 
-# -- upgrade, uninstall, serve, version ----------------------------------------------------------
+# -- upgrade, uninstall, server, version ----------------------------------------------------------
 
 
 def _latest_on_pypi() -> str | None:
@@ -838,7 +838,7 @@ def uninstall(yes: bool = typer.Option(False, "--yes", "-y", help="Do it; withou
 
 
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
-def serve(
+def server(
     ctx: typer.Context,
     host: str = typer.Option("127.0.0.1", "--host", help="Where to listen; beyond the loopback a token is needed."),
     port: int = typer.Option(DEFAULT_PORT, "--port", help="The port; 0 picks a free one and says it."),
@@ -907,7 +907,7 @@ def serve(
     managed = None
     if bridge:
         say(
-            "agent-shield serve --bridge: no Shield here; every connection relayed verbatim to its harness (the runtime's Shield decides)"
+            "agent-shield server --bridge: no Shield here; every connection relayed verbatim to its harness (the runtime's Shield decides)"
         )
     elif registration is not None:
         managed = _managed_policies(registration)
@@ -978,7 +978,7 @@ def serve(
             refuse(str(exc))
         paths = ", ".join(f"/acp/{name}" if name else "/acp" for name in sorted(agents))
         say(
-            f"agent-shield serve: listening on {server.host}:{server.port} ({paths}; WebSocket and Streamable HTTP; "
+            f"agent-shield server: listening on {server.host}:{server.port} ({paths}; WebSocket and Streamable HTTP; "
             f"{'bearer token required' if token else 'no token: loopback only'})"
         )
         watcher = None
@@ -1008,7 +1008,7 @@ def serve(
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        say("agent-shield serve: stopped")
+        say("agent-shield server: stopped")
 
 
 def _local_subject():

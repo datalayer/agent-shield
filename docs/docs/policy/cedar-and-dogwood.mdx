@@ -189,7 +189,7 @@ $ agent-shield dogwood use --clear --policy agent-shield.yaml
 agent-shield.yaml: the session document holds no dogwood set now; the file's comments are not kept
 ```
 
-`agent-shield run` and `serve` also take `--dogwood FILE.dw` and `--dogwood-mode enforce|log_only`. The set is then enforced for that run, in the strictest document, without changing the file. Both refuse it when a document already holds a set. `serve` also refuses it with `--bridge` and when registered, because a registered Shield takes its documents from IAM.
+`agent-shield run` and `server` also take `--dogwood FILE.dw` and `--dogwood-mode enforce|log_only`. The set is then enforced for that run, in the strictest document, without changing the file. Both refuse it when a document already holds a set. `server` also refuses it with `--bridge` and when registered, because a registered Shield takes its documents from IAM.
 
 ### `assign`
 

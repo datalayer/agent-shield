@@ -1,15 +1,15 @@
 ---
 sidebar_position: 5
-title: Serve and registration
+title: Server and registration
 ---
 
-# Serve and registration
+# Server and registration
 
-`agent-shield serve` is the proxy as a server: the same Shield as `agent-shield run`, reached at an address instead of a pipe, **one harness per connection** — each connection gets a proxy of its own, which launches the agent on the client's `initialize` and ends it when the connection goes.
+`agent-shield server` is the proxy as a server: the same Shield as `agent-shield run`, reached at an address instead of a pipe, **one harness per connection** — each connection gets a proxy of its own, which launches the agent on the client's `initialize` and ends it when the connection goes.
 
 ```bash
-agent-shield serve --port 8788 -- claude-agent-acp                      # one agent at /acp
-agent-shield serve --port 8788 --harness claude-code --harness codex   # the register's, at /acp/claude-code and /acp/codex
+agent-shield server --port 8788 -- claude-agent-acp                      # one agent at /acp
+agent-shield server --port 8788 --harness claude-code --harness codex   # the register's, at /acp/claude-code and /acp/codex
 ```
 
 ## Two transports, one path
@@ -30,12 +30,12 @@ Beyond the loopback a token is required (`--token-env NAME`: the value is read f
 agent-shield connect ws://host:8788/acp --token-env SHIELD_TOKEN
 ```
 
-mirrors a served Shield on stdio — stdin's lines become frames, frames become lines, the token in the header — so an editor, a notebook or the ACP Test Compatibility Kit reaches a remote Shield as it would a local one. Nothing is decided in the mirror: the Shield at the other end decides. The TCK was run through it against `serve` on 15 October 2026: `VERDICT: CONFORMANT` (37 passed, 19 skipped for capabilities not advertised).
+mirrors a served Shield on stdio — stdin's lines become frames, frames become lines, the token in the header — so an editor, a notebook or the ACP Test Compatibility Kit reaches a remote Shield as it would a local one. Nothing is decided in the mirror: the Shield at the other end decides. The TCK was run through it against `server` on 15 October 2026: `VERDICT: CONFORMANT` (37 passed, 19 skipped for capabilities not advertised).
 
 ## The bridge
 
 ```bash
-agent-shield serve --bridge --port 8788 --harness claude-code --harness codex
+agent-shield server --bridge --port 8788 --harness claude-code --harness codex
 ```
 
 is the same server with **no Shield in it**: each connection's frames are relayed verbatim to a harness spawned for it. This is the `datalayer-harnesses` sidecar of a Datalayer runtime pod, where the runtime's own Shield decides and the sidecar only carries the adapters; it listens on the loopback, inside the pod, and is never given a token or an ingress.
@@ -44,7 +44,7 @@ is the same server with **no Shield in it**: each connection's frames are relaye
 
 A standalone Shield registers with a **service-agent key** of an organization — made by its administrator with `datalayer mcp service-agents create` — which is not a bearer token: `agent-shield setup --register --org <uid> --agent <uid>` reads it from `$AGENT_SHIELD_SERVICE_KEY` (`--key-env` names another variable), exchanges it once at IAM's token endpoint (`POST /api/iam/v1/oauth/token`, `grant_type=client_credentials`) to prove it, and keeps the key and the token in `~/.agent-shield/credentials.yaml`, mode 0600; neither is ever printed, and a credentials file with a looser mode is not read.
 
-From then on `serve`:
+From then on `server`:
 
 - pulls its policies from IAM (`GET /api/iam/v1/mcp-policies/shield/accounts/<agent uid>`) at start and every 30 seconds, keeps them until their `expires`, and puts a changed document in force in every open session at once; it **fails closed** — with IAM unreachable and no unexpired copy, every action is refused in a sentence naming IAM, and a registration IAM serves no document for does not start at all;
 - exchanges the key again before the token expires (an hour), for the policies and for the telemetry alike;
@@ -52,4 +52,4 @@ From then on `serve`:
 
 What a standalone Shield cannot have is said in one sentence, in `setup`, in `policy show` and here: *the operator's network boundary (the pod's egress table) and the companion's mounts are a Datalayer runtime's, and here the host's own firewall and filesystem stand in their place.* PAP through the Shield is said unavailable while local-only; registered, `agent-shield run --pap manzanita.examples.datalayer.run -- <agent>` lends the gateway's PAP toolset at that company (`https://mcp.datalayer.run/mcp?only=pap&pap-company=<domain>`, or `$DATALAYER_MCP_SERVER_URL`) as the MCP server `pap_<domain>`, reached with the registered Shield's own token — exchanged again as it nears its end, written nowhere — and only when the policy's `mcp.allow` names it: a flag never lends what the policy does not. The harness's own fetch to that company is refused; its PAP calls are classed and decided by the rules like any action.
 
-**Built:** `serve` over both transports with the token in the header or the first message, `connect`, `--bridge`, `setup --register` and the registered `serve` (proved against Datalayer's IAM with a throwaway service agent: the exchange, the policy route, the export accepted). IAM answers a service agent's Shield documents from what its key names (its organization, or its owner), not from memberships. **Not built:** a PAP call through a registered standalone Shield answered by a company: `run --pap manzanita.examples.datalayer.run` lent a test agent the gateway's `pap` toolset with a throwaway service agent's token (revoked after), its `pap_ask` reached the gateway, which attributed it to the service agent and asked the company, and the company refused the session (`invalid_client`), so an answer needs the service agent signed in there; the agent's own fetch to the company was refused; the mobile apps were not driven.
+**Built:** `server` over both transports with the token in the header or the first message, `connect`, `--bridge`, `setup --register` and the registered `server` (proved against Datalayer's IAM with a throwaway service agent: the exchange, the policy route, the export accepted). IAM answers a service agent's Shield documents from what its key names (its organization, or its owner), not from memberships. **Not built:** a PAP call through a registered standalone Shield answered by a company: `run --pap manzanita.examples.datalayer.run` lent a test agent the gateway's `pap` toolset with a throwaway service agent's token (revoked after), its `pap_ask` reached the gateway, which attributed it to the service agent and asked the company, and the company refused the session (`invalid_client`), so an answer needs the service agent signed in there; the agent's own fetch to the company was refused; the mobile apps were not driven.

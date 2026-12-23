@@ -146,7 +146,7 @@ async def test_each_proxied_prompt_is_a_turn_span(recording, tmp_path: Path):
     """A Shield in front of an agent sends each prompt as a `shield.turn` span, with how it stopped."""
     import sys
 
-    pytest.importorskip("aiohttp", reason="`serve` needs the serve extra")
+    pytest.importorskip("aiohttp", reason="`server` needs the serve extra")
     pytest.importorskip("websockets", reason="the WebSocket channel needs the websocket extra")
     from acp import text_block
 
@@ -216,7 +216,7 @@ async def test_a_host_opening_the_turns_span_itself_makes_one_span_per_turn(reco
     """A host that is the proxy and opens `shield.turn` itself runs the turn inside it: one span, never two."""
     import sys
 
-    pytest.importorskip("aiohttp", reason="`serve` needs the serve extra")
+    pytest.importorskip("aiohttp", reason="`server` needs the serve extra")
     pytest.importorskip("websockets", reason="the WebSocket channel needs the websocket extra")
     from acp import text_block
 
