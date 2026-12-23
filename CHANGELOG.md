@@ -6,6 +6,11 @@
 
 # Changelog
 
+## 0.2.39
+
+- **`agent-shield server`, not `serve`:** the proxy's server command (WebSocket and ACP Streamable HTTP, `--bridge` on a runtime's loopback) is `agent-shield server`; `serve` is no command and has no alias. Its messages, the docs (Server and registration) and the tests say `server`; the `[serve]` install extra keeps its name.
+- **A layer read absent (version 0) is never removed:** nothing is sent, so a layer created since is never deleted without being read.
+
 ## 0.2.38
 
 - **A layer is removed only at the version it was read at:** `agent-shield policies rm`, and unsetting a layer's last rule, send the version they read; a layer another owner changed meanwhile is kept, and the command says so (409), as a write already did.
