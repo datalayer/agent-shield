@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 0.2.40
+
+- **A long receipt log no longer refuses every decision:** the end of the log is read in 64 KiB blocks, and a block that started inside a character (an em dash of a decision's sentence) failed to decode, so each action was denied with *the Shield could not decide it (UnicodeDecodeError)* until the log grew past it. The cut first line of a block is now dropped before the lines are read.
+
 ## 0.2.39
 
 - **`agent-shield server`, not `serve`:** the proxy's server command (WebSocket and ACP Streamable HTTP, `--bridge` on a runtime's loopback) is `agent-shield server`; `serve` is no command and has no alias. Its messages, the docs (Server and registration) and the tests say `server`; the `[serve]` install extra keeps its name.
