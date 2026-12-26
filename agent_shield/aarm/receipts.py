@@ -260,12 +260,16 @@ def _tail(path: Path, count: int) -> list[str]:
         handle.seek(0, 2)
         end = handle.tell()
         data = b""
-        while end > 0 and len([line for line in data.splitlines() if line.strip()]) <= count:
+        while end > 0 and len([line for line in data.split(b"\n") if line.strip()]) <= count:
             start = max(0, end - 65536)
             handle.seek(start)
             data = handle.read(end - start) + data
             end = start
-    return [line for line in data.decode("utf-8").splitlines() if line.strip()][-count:]
+    lines = data.split(b"\n")
+    if end > 0:
+        # The read stopped inside the file: its first line is cut, and may start inside a character.
+        lines = lines[1:]
+    return [line.decode("utf-8") for line in lines if line.strip()][-count:]
 
 
 class ReceiptLog:

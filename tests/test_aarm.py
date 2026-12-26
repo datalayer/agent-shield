@@ -237,6 +237,31 @@ def test_two_logs_on_one_file_keep_one_chain(tmp_path):
     assert first.rows(last=2) == first.rows()[-2:]
 
 
+def test_the_log_s_end_is_read_whatever_character_a_block_starts_in(tmp_path):
+    """The end of a long log is read in blocks: a block that starts inside a character still reads, and still chains."""
+    from agent_shield.aarm.receipts import LocalSigner, ReceiptLog, _tail
+
+    path = tmp_path / "receipts.jsonl"
+    long = json.dumps({"says": "—" * 30000}, ensure_ascii=False)
+    starts = set()
+    # A 64 KiB block counted from the end starts on each of the three bytes of "—" in turn.
+    for pad in range(3):
+        last = json.dumps({"n": "last" + "y" * pad})
+        path.write_text(long + "\n" + last + "\n", "utf-8")
+        starts.add(path.read_bytes()[-65536])
+        assert _tail(path, 1) == [last]
+        assert _tail(path, 2) == [long, last]
+    assert starts == set("—".encode())
+
+    signer = LocalSigner(tmp_path / "keys" / "agent.ed25519")
+    log = ReceiptLog(tmp_path / "long.jsonl")
+    for n in range(40):
+        log.append({"n": n, "says": "leave it to me — " + "—" * (2000 + n)}, signer)
+    assert (tmp_path / "long.jsonl").stat().st_size > 65536
+    assert log.verify({signer.key_id: signer.public_key()}).ok
+    assert [row["seq"] for row in log.rows(last=3)] == [38, 39, 40]
+
+
 def test_the_proxy_takes_an_audit_that_is_no_file(tmp_path, monkeypatch):
     """A host's record has no path: the receipts go to the Shield's home."""
     from agent_shield.acp.proxy import ShieldProxy
