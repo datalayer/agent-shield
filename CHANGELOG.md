@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 0.2.41
+
+- **Faster `agent --help`:** the plugin lists `agent shield` (and `datalayer shield`, `reactor shield`) by its name and line through the reactor's `add_lazy_typer`; `agent_shield.cli` is imported when one of its commands runs. The host needs `datalayer_reactor>=1.5.12`.
+
 ## 0.2.40
 
 - **A long receipt log no longer refuses every decision:** the end of the log is read in 64 KiB blocks, and a block that started inside a character (an em dash of a decision's sentence) failed to decode, so each action was denied with *the Shield could not decide it (UnicodeDecodeError)* until the log grew past it. The cut first line of a block is now dropped before the lines are read.
