@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 0.2.42
+
+- **Tests without the reactor:** the host-registration test checks the entry points, then skips where `datalayer_reactor` is not installed, as the plugin's group is added through the reactor's `add_lazy_typer`.
+
 ## 0.2.41
 
 - **Faster `agent --help`:** the plugin lists `agent shield` (and `datalayer shield`, `reactor shield`) by its name and line through the reactor's `add_lazy_typer`; `agent_shield.cli` is imported when one of its commands runs. The host needs `datalayer_reactor>=1.5.12`.
