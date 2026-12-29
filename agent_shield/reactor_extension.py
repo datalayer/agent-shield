@@ -34,14 +34,20 @@ DESCRIPTION = (
 #: The group in a host CLI: `datalayer shield`, `agent shield`.
 GROUP = "shield"
 
+#: The line a host's listing shows beside the group: `app`'s `short_help`
+#: (`test_cli` holds the two the same).
+LINE = "A runtime firewall for every agent."
+
 
 class AgentShieldCliExtension:
     """The plugin: registers the Shield's commands into the host CLI as the group `shield`."""
 
     def provide_cli(self, cli: typer.Typer) -> None:
-        from agent_shield.cli import app
+        # Listed by its name and its line, imported when one of its commands
+        # runs: a host lists every plugin's group at each `--help`.
+        from reactor.cli import add_lazy_typer
 
-        cli.add_typer(app, name=GROUP)
+        add_lazy_typer(cli, "agent_shield.cli:app", name=GROUP, help=LINE)
 
 
 def manifest() -> Any:
@@ -67,4 +73,4 @@ def plugin() -> tuple[Any, AgentShieldCliExtension]:
     return manifest(), AgentShieldCliExtension()
 
 
-__all__ = ["DESCRIPTION", "GROUP", "AgentShieldCliExtension", "manifest", "plugin"]
+__all__ = ["DESCRIPTION", "GROUP", "LINE", "AgentShieldCliExtension", "manifest", "plugin"]
