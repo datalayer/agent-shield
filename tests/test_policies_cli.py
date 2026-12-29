@@ -95,12 +95,14 @@ def test_the_host_clis_get_the_group_shield_and_the_agent_cli_is_an_entry_point(
         import tomli as tomllib
     import typer
 
-    host = typer.Typer()
-    AgentShieldCliExtension().provide_cli(host)
-    assert [group.name for group in host.registered_groups] == [GROUP] == ["shield"]
     points = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["entry-points"]
     for group in ("datalayer.cli", "datalayer.reactor.cli", "agent.cli"):
         assert points[group] == {"agent-shield": "agent_shield.reactor_extension:plugin"}
+    # The group is added through reactor's add_lazy_typer: reactor is optional.
+    pytest.importorskip("reactor")
+    host = typer.Typer()
+    AgentShieldCliExtension().provide_cli(host)
+    assert [group.name for group in host.registered_groups] == [GROUP] == ["shield"]
 
 
 def test_ls_lists_my_layer_my_organizations_and_my_teams_with_what_i_may_write(iam: Iam):
