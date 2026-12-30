@@ -74,7 +74,7 @@ def test_a_rule_naming_no_class_names_every_class_and_never_loosens() -> None:
     assert tightened(everything, ["read"], "do_it") == ("leave_to_me", "hands off")
     allowing = [Rule(name="go on", decision="allow", classes=["read"])]
     assert tightened(allowing, ["read"], "ask_first") == ("ask_first", None)
-    # A rule on a coding agent's paths or commands names nothing a tool call carries.
+    # A rule on a native agent's paths or commands names nothing a tool call carries.
     on_paths = [Rule(name="src", decision="deny", classes=["write"], paths=["src/*"])]
     assert tightened(on_paths, ["write"], "do_it") == ("do_it", None)
 

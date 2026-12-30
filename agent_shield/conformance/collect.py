@@ -192,7 +192,7 @@ def harness_admission(inputs: Inputs, item: str | None = None) -> Evidence | Non
         if policy.harnesses.admit or policy.scope == "organization":
             return Evidence(
                 kind="config",
-                what=f"Coding agents admitted: {', '.join(policy.harnesses.admit) or 'every registered one'}, on {policy.harnesses.credentials} credentials ({policy.scope}).",
+                what=f"Native agents admitted: {', '.join(policy.harnesses.admit) or 'every registered one'}, on {policy.harnesses.credentials} credentials ({policy.scope}).",
                 collected_at=_at(inputs),
                 link=_link(inputs, "policies"),
                 item=item,
@@ -690,7 +690,7 @@ def harness_register(inputs: Inputs, item: str | None = None) -> Evidence | None
     entry = inputs.harness
     return Evidence(
         kind="documentation",
-        what=f"The coding agent's register entry: {entry.get('adapter')} {entry.get('version')}, licence {entry.get('licence')}, credential {entry.get('credential')}, third parties {entry.get('served_to_third_parties')}.",
+        what=f"The native agent's register entry: {entry.get('adapter')} {entry.get('version')}, licence {entry.get('licence')}, credential {entry.get('credential')}, third parties {entry.get('served_to_third_parties')}.",
         collected_at=_at(inputs),
         link=_link(inputs, "register"),
         item=item,

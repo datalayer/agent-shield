@@ -6,7 +6,7 @@
 
 The policy engine (``agent_shield.policy``) answers one action with *do it*,
 *ask me first* or *leave it to me*. This package is what AARM asks around
-it, the same for every host — a pydantic-ai agent, a coding agent behind the
+it, the same for every host — a pydantic-ai agent, a native agent behind the
 ACP proxy, a call through the MCP gateway; an agent on a laptop or on
 Datalayer:
 

@@ -214,9 +214,9 @@ def _harness_change(harness: Mapping[str, Any], before: Mapping[str, Any]) -> li
         return []
     was = f"{before.get('adapter')} {before.get('version')}"
     if not harness:
-        return [f"No coding agent now (was {was})."]
+        return [f"No native agent now (was {was})."]
     return [
-        f"The coding agent is {harness.get('adapter')} {harness.get('version')}" + (f" (was {was})." if before else ".")
+        f"The native agent is {harness.get('adapter')} {harness.get('version')}" + (f" (was {was})." if before else ".")
     ]
 
 
@@ -404,7 +404,7 @@ class ConformanceReport:
         if s.harness:
             lines += [
                 "",
-                "### The coding agent",
+                "### The native agent",
                 "",
                 f"- {s.harness.get('adapter')} {s.harness.get('version')}: licence {s.harness.get('licence')}, credential {s.harness.get('credential')}, third parties {s.harness.get('served_to_third_parties')}",
             ]

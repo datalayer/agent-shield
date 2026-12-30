@@ -2,7 +2,7 @@
 #
 # BSD 3-Clause License
 
-"""AARM behind the proxy: a coding agent's actions are receipted, a step-up times out, a deferral waits.
+"""AARM behind the proxy: a native agent's actions are receipted, a step-up times out, a deferral waits.
 
 The agent is the fixture a harness's adapter stands for: it says its tool
 calls and asks permission as Claude Code, Codex and OpenCode do over ACP.
