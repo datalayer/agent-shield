@@ -58,6 +58,9 @@ class Shape(NamedTuple):
     #: …or one of these in the text lowered. A pattern is put only to a text that holds one, which costs a
     #: search of the text for a few letters where the pattern costs a try at every position.
     any_case: tuple[str, ...] = ()
+    #: Whether the shape is a credential's own (a key's prefix, a key block). The two that are not read
+    #: what follows a word — ``Bearer …``, ``token = …`` — which source code and documentation say too.
+    precise: bool = True
 
 
 #: What a credential looks like, by kind, in the order the patterns are put to a text. Precise patterns
@@ -85,7 +88,7 @@ SHAPES: tuple[Shape, ...] = (
         re.compile(_START + r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
         ("eyJ",),
     ),
-    Shape("a bearer token", re.compile(r"(?i)(bearer\s+)[A-Za-z0-9_\-\.=]{8,}"), (), ("bearer",)),
+    Shape("a bearer token", re.compile(r"(?i)(bearer\s+)[A-Za-z0-9_\-\.=]{8,}"), (), ("bearer",), False),
     Shape(
         "a secret said by its name",
         re.compile(
@@ -93,6 +96,7 @@ SHAPES: tuple[Shape, ...] = (
         ),
         (),
         ("key", "secret", "token", "passw", "credential"),
+        False,
     ),
 )
 
@@ -315,7 +319,7 @@ def _kept_then_redacted(match: re.Match[str]) -> str:
     return match.group(1) + REDACTED
 
 
-def redact(text: str, *, environment: Mapping[str, Any] | None = None) -> str:
+def redact(text: str, *, environment: Mapping[str, Any] | None = None, precise: bool = False) -> str:
     """The text with every credential in it replaced by ``[redacted]``.
 
     The secrets held, by their value, longest first; then what looks like
@@ -329,6 +333,11 @@ def redact(text: str, *, environment: Mapping[str, Any] | None = None) -> str:
         The environment whose secrets are redacted by value, in place of
         the process's own. The values given to :func:`hold` are redacted
         either way.
+    precise : bool
+        Only the shapes that are a credential's own. What is written to a
+        log is redacted by every shape (the default). What a model or a
+        person reads — a file, a command's output, documentation — is
+        redacted precisely, or ``token = load()`` would lose its right side.
     """
     if not text:
         return text
@@ -337,6 +346,8 @@ def redact(text: str, *, environment: Mapping[str, Any] | None = None) -> str:
             text = text.replace(value, REDACTED)
     lowered: str | None = None
     for shape in SHAPES:
+        if precise and not shape.precise:
+            continue
         if lowered is None and shape.any_case:
             lowered = _lowered(text)
         if _may_hold(shape, text, lowered):
@@ -347,7 +358,7 @@ def redact(text: str, *, environment: Mapping[str, Any] | None = None) -> str:
     return text
 
 
-def redacted(value: Any, *, environment: Mapping[str, Any] | None = None) -> Any:
+def redacted(value: Any, *, environment: Mapping[str, Any] | None = None, precise: bool = False) -> Any:
     """``value`` with every credential in it redacted, its shape kept.
 
     Text, and the text of a list, a tuple or a mapping, is redacted in place
@@ -356,15 +367,15 @@ def redacted(value: Any, *, environment: Mapping[str, Any] | None = None) -> Any
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return redact(value, environment=environment)
+        return redact(value, environment=environment, precise=precise)
     if isinstance(value, Mapping):
-        return {key: redacted(inner, environment=environment) for key, inner in value.items()}
+        return {key: redacted(inner, environment=environment, precise=precise) for key, inner in value.items()}
     if isinstance(value, list):
-        return [redacted(inner, environment=environment) for inner in value]
+        return [redacted(inner, environment=environment, precise=precise) for inner in value]
     if isinstance(value, tuple):
-        return tuple(redacted(inner, environment=environment) for inner in value)
+        return tuple(redacted(inner, environment=environment, precise=precise) for inner in value)
     text = str(value)
-    said = redact(text, environment=environment)
+    said = redact(text, environment=environment, precise=precise)
     return value if said == text else said
 
 
@@ -377,14 +388,19 @@ def _text_of(value: Any) -> str:
         return str(value)
 
 
-def credentials_in(value: Any, *, environment: Mapping[str, Any] | None = None) -> list[str]:
-    """The kinds of credential a value holds, each once: a stored secret first, then by shape."""
+def credentials_in(value: Any, *, environment: Mapping[str, Any] | None = None, precise: bool = False) -> list[str]:
+    """The kinds of credential a value holds, each once: a stored secret first, then by shape.
+
+    ``precise`` reads only the shapes that are a credential's own, as :func:`redact` does.
+    """
     text = _text_of(value)
     found: list[str] = []
     if any(secret in text for secret in _secrets(environment)):
         found.append(HELD)
     lowered = _lowered(text)
     for shape in SHAPES:
+        if precise and not shape.precise:
+            continue
         if shape.kind not in found and _may_hold(shape, text, lowered) and shape.pattern.search(text):
             found.append(shape.kind)
     return found

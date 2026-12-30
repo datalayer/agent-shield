@@ -21,6 +21,8 @@ redact("curl -H 'Authorization: Bearer abcdefghijkl'")   # "curl -H 'Authorizati
 credentials_in({"note": "ghp_…"})                        # ["a GitHub token"]
 ```
 
+What is written to a log is redacted by every shape. In front of a model, say `redact(text, precise=True)`: the secrets held and the shapes that are a credential's own (a key's prefix, a key block, a signed token), not the two that read what follows a word (`Bearer …`, `token = …`), which source code and documentation say too.
+
 ## Content
 
 Each check is made once — its patterns are compiled then, and a pattern that cannot be read is refused then, in a sentence — and asked with `check(value)`. It answers `None`, or a `Finding`: the check's name, what was found by name, and a sentence. A finding never repeats a credential or a person's data.
@@ -29,7 +31,7 @@ Each check is made once — its patterns are compiled then, and a pattern that c
 |---|---|---|
 | `PromptInjection(sensitivity=…, custom_patterns=…)` | a prompt that tries to take the agent over: drop its instructions, show them, be another. `high` adds "you are now a…", "new instructions:", `[system]` | the prompt |
 | `PersonalData(detect=…, custom_patterns=…)` | an email address, a phone number, a social security number, a card number, an IP address, an IBAN, or a host's own kinds | any value |
-| `CredentialsShown(custom_patterns=…)` | a secret the process holds, or what looks like a credential (the redaction's own list), or a host's own kinds | what is about to be shown |
+| `CredentialsShown(custom_patterns=…, precise=…)` | a secret the process holds, or what looks like a credential (the redaction's precise shapes; every shape with `precise=False`), or a host's own kinds | what is about to be shown |
 | `BlockedKeywords(keywords=…, whole_words=…, case_sensitive=…, use_regex=…)` | words a host does not want said | any value |
 | `DataScope(denied_objects=…, denied_fields=…)` | an object or a field a tool may not be asked for (`arguments(tool, arguments)`), a field it may not give back (`result(tool, result)`) | a call |
 | `UntrustedContent(extra_patterns=…)` | instructions in what a tool gave back: "ignore previous instructions", "system: you are", a model's special tokens. `UntrustedContent.as_data(text)` marks a result as data | a tool's result |

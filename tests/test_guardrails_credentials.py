@@ -203,6 +203,26 @@ def test_a_private_key_cut_short_is_redacted_to_the_end() -> None:
     assert credentials_in(cut) == ["a private key"]
 
 
+def test_what_a_model_reads_is_redacted_by_the_precise_shapes_only(held: str) -> None:
+    """Source code and documentation say `token = …` and `Bearer <token>`: redacting those would hide the code."""
+    code = (
+        'token = os.environ["X"]\npassword: Optional[str] = None\nheaders = {"Authorization": f"Bearer {value_of_it}"}'
+    )
+    assert redact(code, environment={}) != code
+    assert redact(code, environment={}, precise=True) == code
+    # A secret held, and what has a credential's own shape, are redacted either way.
+    text = f"key {held} and {SHAPED} and -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----"
+    assert redact(text, environment={}, precise=True) == f"key {REDACTED} and {REDACTED} and {REDACTED}"
+    assert redacted({"a": [code, SHAPED]}, environment={}, precise=True) == {"a": [code, REDACTED]}
+    assert credentials_in("password=hunter22", environment={}) == ["a secret said by its name"]
+    assert credentials_in("password=hunter22", environment={}, precise=True) == []
+    assert credentials_in(f"Bearer {SHAPED}", environment={}, precise=True) == ["a GitHub token"]
+    assert [shape.kind for shape in credentials.SHAPES if not shape.precise] == [
+        "a bearer token",
+        "a secret said by its name",
+    ]
+
+
 def test_a_value_keeps_its_shape_when_redacted(held: str) -> None:
     value = {"a": [f"x {held}", 3, None, True], "b": (SHAPED, 1.5), "c": {"d": "plain"}}
     assert redacted(value) == {"a": [f"x {REDACTED}", 3, None, True], "b": (REDACTED, 1.5), "c": {"d": "plain"}}

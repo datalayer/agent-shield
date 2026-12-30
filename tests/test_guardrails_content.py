@@ -105,6 +105,9 @@ def test_a_credential_in_what_is_shown_is_named_never_repeated() -> None:
     finally:
         release("opaque-held-value-77")
     assert CredentialsShown().check("nothing secret") is None
+    # Precise by default: a check that cries wolf is turned off. A host that wants every shape says so.
+    assert CredentialsShown().check("password = load_password()") is None
+    assert CredentialsShown(precise=False).check("password = load_password()").found == ("a secret said by its name",)
     own = CredentialsShown(custom_patterns={"a ticket": r"\bTKT-[0-9a-f]{12}\b"})
     found = own.check("see TKT-0123456789ab")
     assert found is not None and found.found == ("a ticket",) and "TKT-0123" not in found.sentence

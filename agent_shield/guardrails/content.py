@@ -257,6 +257,9 @@ class CredentialsShown:
 
     custom_patterns: Mapping[str, str] = field(default_factory=dict)
     """A host's own kinds: what each is said as, and its pattern."""
+    precise: bool = True
+    """Only the shapes that are a credential's own. Unset, ``Bearer …`` and ``token = …`` are found too,
+    which source code and documentation say: a check that cries wolf is turned off."""
     _patterns: tuple[tuple[str, re.Pattern[str]], ...] = field(default=(), init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -264,7 +267,7 @@ class CredentialsShown:
         object.__setattr__(self, "_patterns", patterns)
 
     def check(self, value: Any) -> Finding | None:
-        found = credentials_in(value)
+        found = credentials_in(value, precise=self.precise)
         if self._patterns:
             text = _whole(value)
             found += [name for name, pattern in self._patterns if name not in found and pattern.search(text)]
