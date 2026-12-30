@@ -127,6 +127,11 @@ Receipts: every decision, signed by the agent's key and chained to the one befor
 - `default_key_path`
 - `default_receipts_path`
 - `sealed` — A receipt's body with its place in the chain, its hash and its signature.
+- `certificate_hash` — What the agent's key signs for a certificate, in hex: the SHA-256 of the domain and its canonical form
+- `certified` — A session key's certificate, signed by the agent's key (``issuer``): what IAM does on Datalayer.
+- `certificate_problem` — Why a session key's certificate does not hold, as a receipt's verifier says it; ``None`` when it does.
+- `SessionSigner` — A key made here for one session, certified once by the agent's key: it signs that session's receipts
+- `LocalSessionKeys` — Session keys certified by a key held here: a standalone Shield's, and what IAM's route does.
 - `Verification` — What verifying a log found.
 - `verify_one` — Why one receipt does not verify, or None: its hash is its own and its signature is the key's.
 - `verify` — A log verified offline: every receipt's hash and signature, and the chain from ``prev``.
@@ -642,6 +647,7 @@ What a host implements for the Shield: four Protocols, and nothing of the host's
 - `Host` — The turn under way, as the host knows it. Every answer is read from memory: none waits.
 - `Approver` — Asks a person. It is never the agent's own voice: the answer names who gave it.
 - `ToolGate` — Where a tool call is checked before it is made, whoever makes it.
+- `SessionKeys` — Whoever holds the agent's key, asked once per session to certify a key the Shield made for it.
 
 ## `agent_shield.pap`
 
@@ -726,8 +732,9 @@ The authorizer port: *may this principal act on this object?*
 - `AuthorizerUnreachable` — The decision point did not answer; said in a sentence, never read as an allow.
 - `Authorizer` — A policy decision point behind the port.
 - `Authorization` — What the port answered for one action, for the decision and the audit.
-- `AllowCache` — Allows kept until their expiry; a deny is never kept.
-- `authorize` — Ask the authorizer, with the port's rules: deny wins, unreachable is a deny, allows cached.
+- `AllowCache` — Allows kept until their expiry, ``limit`` of them at most; a deny is never kept.
+- `HeldAuthorizations` — The authorizer's answers, held in memory for a decision to read: fetched before it, never by it.
+- `authorize` — Ask the authorizer, with the port's rules: deny wins, unreachable is a deny, an allow is reused.
 - `hook_for` — The hook a ``Context`` carries: one authorizer, one cache of allows.
 - `Grant` — One line of the ``local`` authorizer: who may do what to what, as patterns (fnmatch).
 - `LocalAuthorizer` — Grants in ``agent-shield.yaml`` (the ``local`` authorizer): the standalone proxy's own.
@@ -1109,7 +1116,7 @@ A conversation's switches: its MCP tools and its skills, on, off, or asked first
 
 ## `agent_shield.saas`
 
-Managed from the SaaS: the policies pulled from IAM.
+Managed from the SaaS: the policies pulled from IAM, its authorizer, and a session's receipt key certified by it.
 
 
 ## `agent_shield.saas.authorizer`
@@ -1169,6 +1176,14 @@ A managed host's receipts, sent to the Datalayer MCP gateway, which keeps them.
 - `ReceiptSender` — Send one log's receipts to the gateway, from a cursor kept beside it (see the module).
 - `SentReceiptLog` — The Shield's log on a managed host: each receipt written wakes the sender, and is sent by its worker.
 - `gateway_state` — What reached the gateway from a log: ``None`` when nothing of this machine sends.
+
+## `agent_shield.saas.session_keys`
+
+A session's receipt key on Datalayer: IAM certifies it once, and the Shield signs under it.
+
+- `SessionKeyUnavailable` — IAM did not certify a session's key, in a sentence: the session's calls are refused until it does.
+- `session_key_url`
+- `IamSessionKeys` — IAM's route, with the host's credential read at each question.
 
 ## `agent_shield.saas.tokens`
 

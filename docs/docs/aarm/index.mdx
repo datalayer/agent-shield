@@ -131,6 +131,51 @@ A tool call the agent says and then asks permission for, or delivers twice, is o
 
 `assess(get_standard("aarm"), inputs)` answers R1 to R9: `Inputs.aarm` is the self-test's result, `Inputs.receipts` the deployment's log verified, and three facts are the host's to assert: `aarm_interception`, `aarm_agent_key`, `aarm_telemetry_export`. A requirement is met when its tests passed and the deployment's own part is there; what is missing is named.
 
+## A session's key
+
+Where the agent's key is not in the process — on Datalayer it stays in Vault's transit engine, behind IAM — asking for a signature per receipt is a network round trip per tool call. The Shield does not do that. For each session it makes an Ed25519 key in memory and asks whoever holds the agent's key, **once**, to certify it; it then signs that session's receipts itself, with no call to anybody.
+
+```python
+from agent_shield.decision import Shield
+from agent_shield.saas import IamSessionKeys
+
+shield = Shield(session_keys=IamSessionKeys(iam_url, credential_now), receipts=lambda: log)
+await shield.ready(**said)    # asks for the session's key when the session has none; nothing on later calls
+decision = shield.decide(**said)
+```
+
+**The certificate** names the agent, the session and the key, and says when it begins and ends:
+
+```json
+{
+  "v": 1, "kind": "aarm-session-key",
+  "agent": "agent-1", "session": "agent-1:s-1",
+  "key_id": "…", "public_key": "…",
+  "not_before": "2030-01-01T11:59:00.000+00:00", "expires": "2030-01-01T12:59:00.000+00:00",
+  "issuer": {"key_id": "…"},
+  "sig": {"alg": "Ed25519", "key_id": "…", "value": "…"}
+}
+```
+
+It is signed by the agent's key over the SHA-256 of `agent-shield.aarm.session-key.1`, a separator byte, and the certificate's canonical form without `sig`. A receipt signed under a session's key carries the certificate in `sig.session_key`, so one receipt verifies alone.
+
+**What a verifier checks** (`verify`, `verify_one`, `agent-shield aarm verify`), offline, holding only the agent's public keys:
+
+1. the receipt's hash is that of its content, and its signature is the session key's;
+2. the certificate is signed by the agent's key — a session's key is never taken on its own word, nor on the word of another session's key;
+3. the certificate names **the receipt's agent and the receipt's session**: a key certified for one session signs nothing for another, nor for another agent;
+4. the receipt is dated **within the certificate's life**, and that life is 24 hours at most.
+
+A receipt that fails one of them is reported with a sentence: *its key is the key of another session*, *it is dated after its session key ended*, *its session key is not signed by the agent's key*. A receipt signed directly by the agent's key, with no session key, verifies as before.
+
+**The key's life.** A session's key is asked for an hour (`Shield(session_key_seconds=…)`). Five minutes before its end the next `ready` asks for another, and the session goes on under the new one: one round trip an hour for a session that lasts. A key that ended signs nothing — a call decided under it is a `deny` saying so. `shield.end_session(agent, session)` drops the private half: the key ends with the session. It is never written to disk, so a process that restarts asks for a new one.
+
+**What it costs.** One request to the key's holder per session, off the event loop, in `ready`; then a local signature per receipt (about 30 µs), where each receipt was a request to IAM. A session whose key could not be had is refused in a sentence, and asked for again at the next `ready`.
+
+**What the key's holder guarantees** (IAM's route, `POST /api/iam/v1/agents/{agent}/aarm/session-key`): it certifies only for the agent the caller's credential is, only the key it is handed, for the life it bounds, and it builds what it signs itself. That a runtime can sign for its own sessions only holds once the agent's key signs receipts' hashes for nobody but the gateway: a caller that may have any hash signed could have a certificate's hash signed.
+
+A Shield that holds the agent's key itself (`signer=`, a file's) signs with it as before; `LocalSessionKeys(signer)` certifies session keys from such a key, for a host that wants one key per session there too.
+
 ## A host of its own
 
 A host gives the mediator its signer (`RemoteSigner` for a key kept in a vault), its receipts' store, its deferrals (`Deferrals` protocol) and its distance; `LocalSigner`, `ReceiptLog` and `FileDeferrals` are the local ones.

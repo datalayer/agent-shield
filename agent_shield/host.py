@@ -14,7 +14,9 @@ the Shield imports no host, no agent framework and no web framework.
 :class:`ApprovalStore`  keeps approvals where the host's people answer them
                         (:mod:`agent_shield.approvals.store`);
 :class:`ToolGate`       the seam every tool call passes, wherever it is made
-                        from — a model's call, code, a skill.
+                        from — a model's call, code, a skill;
+:class:`SessionKeys`    certifies a key for one session's receipts, where
+                        the agent's key is held by somebody else.
 
 This module imports the approvals model alone (the standard library): a
 host can name the Protocols without loading the policy engine.
@@ -95,4 +97,19 @@ class ToolGate(Protocol):
         ...
 
 
-__all__ = ["ApprovalStore", "Approver", "Host", "ToolGate"]
+@runtime_checkable
+class SessionKeys(Protocol):
+    """Whoever holds the agent's key, asked once per session to certify a key the Shield made for it.
+
+    On Datalayer it is IAM (:class:`agent_shield.saas.session_keys.IamSessionKeys`); a Shield with a key of
+    its own may use :class:`agent_shield.aarm.receipts.LocalSessionKeys`. It may take a network round trip:
+    the Shield calls it from ``ready``, on a worker thread, never from a decision.
+    """
+
+    def issue(self, agent: str, session: str, public_key: bytes, seconds: int) -> Mapping[str, Any]:
+        """The certificate of ``public_key`` for this agent and this session, lasting ``seconds`` at most;
+        raising says, in a sentence, why there is none."""
+        ...
+
+
+__all__ = ["ApprovalStore", "Approver", "Host", "SessionKeys", "ToolGate"]

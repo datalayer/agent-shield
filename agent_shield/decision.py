@@ -22,6 +22,14 @@ for the decision that follows, and asked again at the next ``ready``.
 refuses. A host calls the two one after the other
 (:class:`ShieldGate` does).
 
+**A session's receipts are signed here.** With ``session_keys``, ``ready``
+also asks whoever holds the agent's key — once per session — to certify a
+key the Shield made for that session
+(:class:`~agent_shield.aarm.receipts.SessionSigner`); every receipt of the
+session is then signed in memory, and verifies offline against the agent's
+key. The key is replaced before it ends, signs for its own agent and
+session alone, and is dropped by :meth:`Shield.end_session`.
+
 **The arguments are taken once.** A call's arguments are copied whole as the
 decision starts, and have to be plain JSON. That copy is what the Rules
 read, what the documents may modify, what a person is shown and what the
@@ -84,7 +92,13 @@ from typing import Any
 from agent_shield.aarm.context import SessionContext
 from agent_shield.aarm.deferral import Deferrals, MemoryDeferrals
 from agent_shield.aarm.mediator import DEFER, STEP_UP, AgentIdentity, Mediator, Outcome
-from agent_shield.aarm.receipts import ReceiptLog, Signer
+from agent_shield.aarm.receipts import (
+    SESSION_KEY_RENEW_SECONDS,
+    SESSION_KEY_SECONDS,
+    ReceiptLog,
+    SessionSigner,
+    Signer,
+)
 from agent_shield.approvals.model import (
     APPROVED,
     CALL,
@@ -110,7 +124,9 @@ from agent_shield.approvals.model import (
 )
 from agent_shield.approvals.model import CHANNEL as CHANNEL_KIND
 from agent_shield.approvals.store import ApprovalStore, MemoryApprovals
+from agent_shield.host import SessionKeys
 from agent_shield.policy.authorize import (
+    RELATIONS,
     Authorization,
     AuthorizeHook,
     AuthorizerUnreachable,
@@ -119,7 +135,7 @@ from agent_shield.policy.authorize import (
     Subject,
 )
 from agent_shield.policy.cedar import call_from_request
-from agent_shield.policy.decide import Context, LimitState, request_for
+from agent_shield.policy.decide import WORKSPACE_CLASSES, Context, LimitState, request_for
 from agent_shield.policy.model import Action, Policy, Rule
 from agent_shield.policy.temporal import EVENTS_HELD, EventLog
 from agent_shield.rules.advance import AdvanceApproval, covering
@@ -355,14 +371,16 @@ class SessionMediators:
     def __init__(
         self,
         *,
-        signer: Callable[[], Signer],
+        signer: Callable[[], Signer] | None,
         receipts: Callable[[], ReceiptLog],
         deferrals: Callable[[], Deferrals] = MemoryDeferrals,
         telemetry_labels: Mapping[str, Any] | None = None,
         held: int = SESSIONS_HELD,
         per_agent: int = SESSIONS_PER_AGENT,
         history: int = EVENTS_HELD,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
+        self._clock = clock
         if held < 1:
             raise ShieldError("a Shield holds at least one session")
         if per_agent < 1:
@@ -386,28 +404,58 @@ class SessionMediators:
         """How many sessions of one agent are held."""
         return self._by_agent.get(agent, 0)
 
-    def state(self, agent: AgentIdentity, session: str) -> SessionState:
-        """The session's state; made at its first call, and refused when the Shield holds its most,
-        or its most of that agent."""
-        key = (agent.id, session)
-        held = self._held.get(key)
-        if held is not None:
-            return held
-        if self._by_agent.get(agent.id, 0) >= self._most_of_one:
+    def get(self, agent: str, session: str) -> SessionState | None:
+        """The state of a session that is held, or ``None``."""
+        return self._held.get((agent, session))
+
+    def admits(self, agent: str) -> None:
+        """Raise the refusal of one more session of ``agent``, when the Shield holds its most or its most
+        of that agent."""
+        if self._by_agent.get(agent, 0) >= self._most_of_one:
             raise ShieldError(
                 f"the Shield holds {self._most_of_one} sessions of this agent, the most one agent has: "
                 "one of them is ended before another starts"
             )
         if len(self._held) >= self._most:
             raise ShieldError(f"the Shield holds {self._most} sessions, its most: one is ended before another starts")
+
+    def state(
+        self, agent: AgentIdentity, session: str, signer: Signer | None = None, *, unkeyed: str | None = None
+    ) -> SessionState:
+        """The session's state; made at its first call, and refused when the Shield holds its most,
+        or its most of that agent.
+
+        ``signer`` is the session's own key, when it was asked for before the call (``Shield.ready``); with
+        none the Shield's one signer signs, and a Shield that has none refuses: a decision asks for no key.
+        ``unkeyed`` is why the key could not be had, when it was asked for.
+        """
+        key = (agent.id, session)
+        held = self._held.get(key)
+        if held is not None:
+            return held
+        self.admits(agent.id)
+        if signer is None:
+            if self._signer is None:
+                raise ShieldError(
+                    "the session has no key to sign its receipts under"
+                    + (f" ({unkeyed})" if unkeyed else "")
+                    + ": it is asked for before the session's first call is decided (Shield.ready)"
+                )
+            signer = self._signer()
+        return self._made(agent, session, signer)
+
+    def _made(self, agent: AgentIdentity, session: str, signer: Signer) -> SessionState:
+        key = (agent.id, session)
         mediator = Mediator(
-            signer=self._signer(),
+            signer=signer,
             agent=agent,
             receipts=self._receipts(),
             session_id=session,
             deferrals=self._deferrals(),
             telemetry_labels=self._labels,
             context=SessionContext(limit=self._history),
+            # The Shield's own clock dates the receipts: a session key's life is held to that date.
+            **({"clock": self._clock} if self._clock is not None else {}),
         )
         mediator.carry(SHIELD_LABEL)
         held = self._held[key] = SessionState(mediator, history=EventLog(limit=self._history))
@@ -422,8 +470,13 @@ class SessionMediators:
         return self._held.get((agent, session)) is state
 
     def forget(self, agent: str, session: str) -> None:
-        if self._held.pop((agent, session), None) is None:
+        gone = self._held.pop((agent, session), None)
+        if gone is None:
             return
+        end = getattr(gone.mediator.signer, "end", None)
+        if end is not None:
+            # A session's own key leaves with it: nothing more is signed under it.
+            end()
         left = self._by_agent.get(agent, 0) - 1
         if left > 0:
             self._by_agent[agent] = left
@@ -481,6 +534,21 @@ def _key(request: EvaluationRequest, run_as: str, agent: str) -> _AuthorizationK
     )
 
 
+def _held_key(
+    principal: Principal, run_as: str, agent: str, session: SessionSnapshot, call: ToolCall, action_class: str
+) -> _AuthorizationKey:
+    """The key of the answer a call's class needs, without building the request: what :func:`_key` gives
+    for the request ``request_for`` makes of a tool call (a test holds the two together). A key that
+    differed would find nothing held, and the class would be asked again or refused: never let through."""
+    if call.resource:
+        kind, _, ident = call.resource.partition(":")
+    elif action_class in WORKSPACE_CLASSES:
+        kind, ident = "workspace", session.workspace.strip("/") or "-"
+    else:
+        kind, ident = "session", session.uid or "-"
+    return (principal.kind, principal.uid, run_as, agent, RELATIONS.get(action_class, action_class), kind, ident)
+
+
 def _action(call: ToolCall, action_class: str, arguments: dict[str, Any]) -> Action:
     """A call as the documents and the authorizer read it."""
     return Action(
@@ -505,8 +573,18 @@ class Shield:
 
     Parameters
     ----------
-    signer : Callable[[], Signer]
-        The agent's key, for the receipts (asked once per session).
+    signer : Callable[[], Signer], optional
+        The agent's key, for the receipts (asked once per session), where
+        the process holds it: a file's. This, or ``session_keys``.
+    session_keys : SessionKeys, optional
+        Whoever holds the agent's key, where the process does not (IAM on
+        Datalayer): :meth:`ready` asks it once per session to certify a
+        key made here, and the session's receipts are signed in memory
+        under it — no round trip per receipt. A session that has no key
+        when its call is decided is refused.
+    session_key_seconds : int
+        How long a session's key is asked to last (an hour); it is replaced
+        five minutes before its end, at the next :meth:`ready`.
     receipts : Callable[[], ReceiptLog]
         The log the receipts are chained in.
     approvals : ApprovalStore
@@ -535,8 +613,10 @@ class Shield:
     def __init__(
         self,
         *,
-        signer: Callable[[], Signer],
+        signer: Callable[[], Signer] | None = None,
         receipts: Callable[[], ReceiptLog],
+        session_keys: SessionKeys | None = None,
+        session_key_seconds: int = SESSION_KEY_SECONDS,
         approvals: ApprovalStore | None = None,
         authorize: AuthorizeHook | None = None,
         authorizations: HeldAuthorizations | None = None,
@@ -548,7 +628,14 @@ class Shield:
         sessions_per_agent: int = SESSIONS_PER_AGENT,
         history: int = EVENTS_HELD,
     ) -> None:
+        if (signer is None) == (session_keys is None):
+            raise ShieldError("a Shield signs its receipts with a signer or session keys, one of the two")
         self.approvals: ApprovalStore = approvals if approvals is not None else MemoryApprovals()
+        self._session_keys = session_keys
+        self._session_key_seconds = session_key_seconds
+        self._keying: dict[tuple[str, str], asyncio.Future[None]] = {}
+        #: Why a session has no key, for the decision that refuses it; the latest few.
+        self._unkeyed: dict[tuple[str, str], str] = {}
         self.mediators = SessionMediators(
             signer=signer,
             receipts=receipts,
@@ -557,6 +644,7 @@ class Shield:
             held=sessions,
             per_agent=sessions_per_agent,
             history=history,
+            clock=clock,
         )
         self._authorize = authorize
         self.authorizations = authorizations if authorizations is not None else HeldAuthorizations()
@@ -577,19 +665,75 @@ class Shield:
     ) -> None:
         """Fetch what the decision of this call needs from outside, and hold it: awaited before :meth:`decide`.
 
-        The authorizer is asked, on a worker thread, for each class of the
-        call a document sends to one — unless an unexpired allow is held
-        for it. Calls that wait for the same answer wait for one question.
-        Never raises: what could not be fetched is not held, and the
-        decision refuses in a sentence.
+        With session keys, the session's key is asked for when the session
+        has none, or one that ends within five minutes. The authorizer is
+        asked for each class of the call a document sends to one — unless
+        an unexpired allow is held for it. Both on a worker thread; calls
+        that wait for the same thing wait for one question. Never raises:
+        what could not be fetched is not held, and the decision refuses in
+        a sentence.
         """
         try:
+            keyed = self._to_key(agent, session)
             asked = self._to_ask(principal, run_as, agent, session, call)
         except Exception:
             # What cannot be read here cannot be decided either: `decide` says why.
             return
-        if asked:
+        if keyed is not None and asked:
+            await asyncio.gather(self._keyed(keyed, session.uid), *(self._ask(key, request) for key, request in asked))
+        elif keyed is not None:
+            await self._keyed(keyed, session.uid)
+        elif asked:
             await asyncio.gather(*(self._ask(key, request) for key, request in asked))
+
+    def _to_key(self, agent: AgentSnapshot, session: SessionSnapshot) -> AgentIdentity | None:
+        """The agent whose session needs a key asked for: it has none, or one about to end."""
+        if self._session_keys is None:
+            return None
+        if not agent.uid or not session.uid or not isinstance(agent.uid, str) or not isinstance(session.uid, str):
+            return None
+        state = self.mediators.get(agent.uid, session.uid)
+        if state is not None:
+            ends_within = getattr(state.mediator.signer, "ends_within", None)
+            if ends_within is None or not ends_within(SESSION_KEY_RENEW_SECONDS, self._clock()):
+                return None
+        return AgentIdentity(id=agent.uid, role=agent.role, privileges=tuple(agent.privileges))
+
+    async def _keyed(self, agent: AgentIdentity, session: str) -> None:
+        """Ask for the session's key, once for all who wait, and make the session with it — or replace the
+        key of a session that goes on."""
+        key = (agent.id, session)
+        waiting = self._keying.get(key)
+        if waiting is not None:
+            await waiting
+            return
+        waiting = self._keying[key] = asyncio.get_running_loop().create_future()
+        try:
+            if self.mediators.get(*key) is None:
+                # No key is asked for a session the Shield would refuse: the decision says which bound.
+                self.mediators.admits(agent.id)
+            issue = self._session_keys.issue  # type: ignore[union-attr]
+            signer = await asyncio.to_thread(
+                SessionSigner, agent.id, session, issue, seconds=self._session_key_seconds, clock=self._clock
+            )
+            state = self.mediators.get(*key)
+            if state is None:
+                self.mediators.state(agent, session, signer)
+            else:
+                old, state.mediator.signer = state.mediator.signer, signer
+                end = getattr(old, "end", None)
+                if end is not None:
+                    end()
+            self._unkeyed.pop(key, None)
+        except Exception as error:
+            why = str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
+            self._unkeyed.pop(key, None)
+            while len(self._unkeyed) >= SESSIONS_HELD:
+                del self._unkeyed[next(iter(self._unkeyed))]
+            self._unkeyed[key] = why
+        finally:
+            del self._keying[key]
+            waiting.set_result(None)
 
     def _to_ask(
         self, principal: Principal, run_as: str, agent: AgentSnapshot, session: SessionSnapshot, call: ToolCall
@@ -600,22 +744,28 @@ class Shield:
         sent = {item for policy in session.documents for item in policy.authorize}
         if not sent:
             return []
-        arguments = plain(call.arguments)
-        ruled = decision_for(agent.spec, call.ref, tables=agent.tables, arguments=arguments, classes=call.classes)
+        ruled = decision_for(agent.spec, call.ref, tables=agent.tables, arguments=call.arguments, classes=call.classes)
         classes = [item for item in call_classes(ruled.classes, runs_code=call.runs_code) if item in sent]
         if not classes:
             return []
         now = self._clock()
+        held = self.authorizations
+        # What is held is found by the key alone: the request is built only for what has to be asked.
+        missing = [
+            item
+            for item in classes
+            if not held.allowed(_held_key(principal, run_as, agent.uid, session, call, item), now)
+        ]
+        if not missing:
+            return []
         context = Context(
             workspace=session.workspace, session_id=session.uid, subject=Subject(type=principal.kind, id=principal.uid)
         )
-        action = _action(call, classes[0], arguments)
+        action = _action(call, missing[0], plain(call.arguments))
         asked = []
-        for item in classes:
+        for item in missing:
             request = request_for(action.model_copy(update={"action_class": item}), context)
-            key = _key(request, run_as, agent.uid)
-            if not self.authorizations.allowed(key, now):
-                asked.append((key, request))
+            asked.append((_key(request, run_as, agent.uid), request))
         return asked
 
     async def _ask(self, key: _AuthorizationKey, request: EvaluationRequest) -> None:
@@ -786,9 +936,19 @@ class Shield:
         named = rule or "the agent's rules"
         policies = [*session.documents, _call_document(verdict, classes, named, final)]
         subject = Subject(type=principal.kind, id=principal.uid)
-        state = self.mediators.state(
-            AgentIdentity(id=agent.uid, role=agent.role, privileges=tuple(agent.privileges)), session.uid
-        )
+        state = self.mediators.get(agent.uid, session.uid)
+        if state is None:
+            state = self.mediators.state(
+                AgentIdentity(id=agent.uid, role=agent.role, privileges=tuple(agent.privileges)),
+                session.uid,
+                unkeyed=self._unkeyed.get((agent.uid, session.uid)),
+            )
+        ends_within = getattr(state.mediator.signer, "ends_within", None)
+        if ends_within is not None and ends_within(0, now):
+            raise ShieldError(
+                "the session's key ended, and signs nothing more: another is asked for before a call is "
+                "decided (Shield.ready)"
+            )
         context = Context(
             workspace=session.workspace,
             session_id=session.uid,

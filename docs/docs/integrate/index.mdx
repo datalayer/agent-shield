@@ -27,6 +27,7 @@ from agent_shield.decision import AgentSnapshot, SessionSnapshot, Shield, ToolCa
 signer, log = LocalSigner(), ReceiptLog()
 shield = Shield(signer=lambda: signer, receipts=lambda: log, audit=keep_the_row)
 
+await shield.ready(…)    # the same five arguments: see below
 decision = shield.decide(
     principal=Principal(uid="ana", kind="person", account_uid="ana"),
     run_as="ana",
@@ -61,6 +62,8 @@ decision = shield.decide(**said)
 - **A decision that finds no answer held is a `deny`**: *no answer of the authorizer is held for …: it is asked before the call is decided (Shield.ready) and held 30 seconds*. A host that calls `decide` alone, on a document that sends a class to the authorizer, has that class refused.
 - **What an answer is held under** is everything it depends on: the principal (its kind and uid), the account the agent is run as, the agent, the class (as the relation asked: `can_send`) and the resource (its type and id). An answer for one person is not read for another, nor one agent's for another agent.
 - **4,096 answers are held at most** (`Shield(authorizations=HeldAuthorizations(limit=…))`). For one more, those that expired leave, then the oldest; an answer that left is asked again when it is next needed.
+
+**The session's receipt key.** A Shield made with `session_keys=` (on Datalayer, `agent_shield.saas.IamSessionKeys(iam_url, credential_now)`) signs each session's receipts under a key of that session's own, certified once by the agent's key. `ready` asks for it when the session has none, or one that ends within five minutes — one round trip per session and per hour, on a worker thread — and never for a session the Shield would refuse. `decide` asks for no key: a session with none is a `deny` (*the session has no key to sign its receipts under*, with why when it was asked for and could not be had), and the next `ready` asks again. See [A session's key](/aarm#a-sessions-key).
 
 An authorizer whose answer depends on a call's arguments is not one to hold answers of: the answer is held for the class and the resource, whatever the arguments.
 
@@ -157,7 +160,7 @@ Anything that fails is a `deny` with a sentence, never a call that goes on:
 - a class a document sends to the authorizer, when no answer of the authorizer is held for it (`ready` was not awaited, or the answer expired), when the authorizer refused, or when it could not be asked;
 - a decision settled after its session ended;
 - a call that asks and has no definition hash: it cannot be approved, so it is refused;
-- a key that cannot sign, a receipt that cannot be written;
+- a key that cannot sign, a receipt that cannot be written; a session with no key of its own on a Shield that signs under session keys, or with one that ended;
 - an audit record the host's sink refuses to keep;
 - an approvals store that fails.
 

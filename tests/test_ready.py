@@ -246,3 +246,30 @@ async def test_ready_never_raises_and_the_gate_asks_before_it_decides(tmp_path) 
     assert await gate.before_tool_call("mail", "send_message", {"to": "bo@example.com"}) == {"to": "bo@example.com"}
     assert len(world.asked.requests) == 1 and world.asked.requests[0].object == f"session:{SESSION.uid}"
     assert isinstance(ShieldError("x"), ValueError)
+
+
+@pytest.mark.parametrize("workspace", ["", "/home/ana/project/"])
+@pytest.mark.parametrize("resource", [None, "connection:acme.example", "tool:mail/send"])
+@pytest.mark.parametrize("tool", ["search_messages", "draft_message", "send_message", "manage_filter", "run_script"])
+async def test_what_is_looked_up_is_what_was_asked(tmp_path, tool: str, resource: str | None, workspace: str) -> None:
+    """The key a held answer is found under is the key of the request the authorizer was asked."""
+    from agent_shield.decision import _held_key, _key
+    from agent_shield.vocabulary import ACTION_CLASSES
+
+    world = World(tmp_path)
+    everything = Policy(scope="organization", authorize=list(ACTION_CLASSES), rules=[Rule(name="go", decision="allow")])
+    session = replace(SESSION, documents=(everything,), workspace=workspace)
+    doer = replace(DOER, spec=spec(rules=[rule(list(ACTION_CLASSES), "do_it")]))
+    a_call = ToolCall(name=tool, server="mail", arguments={}, definition=DEFINITION, resource=resource)
+    said = {"principal": ANA, "run_as": "ana", "agent": doer, "session": session, "call": a_call}
+    await world.shield.ready(**said)
+    assert world.asked.requests, "every class goes to the authorizer"
+    looked_up = {
+        _held_key(ANA, "ana", "agent-1", session, a_call, request.action.name) for request in world.asked.requests
+    }
+    assert looked_up == {_key(request, "ana", "agent-1") for request in world.asked.requests}
+    assert set(world.shield.authorizations._held) == looked_up
+    # Held, it is not asked again, and the decision reads it.
+    asked = len(world.asked.requests)
+    await world.shield.ready(**said)
+    assert len(world.asked.requests) == asked and world.shield.decide(**said).verdict == "allow"
