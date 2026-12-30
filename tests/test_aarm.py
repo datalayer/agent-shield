@@ -381,3 +381,54 @@ def test_the_canonical_form_refuses_a_float_and_a_key_that_is_not_a_string_howev
     with pytest.raises(ReceiptError, match="keys are strings"):
         canonical({"a": [{"b": {2: 1}}]})
     assert canonical(values["str_subclass"]) == b'{"k":"v","key":1}'
+
+
+# -- appending to the file log: its end is read once, then known ---------------------------------
+
+
+def test_a_log_reads_its_end_once_and_again_only_when_another_wrote(tmp_path, monkeypatch) -> None:
+    from agent_shield.aarm import receipts as module
+
+    read: list[int] = []
+    real = module._tail
+
+    def counted(path, count):
+        read.append(count)
+        return real(path, count)
+
+    monkeypatch.setattr(module, "_tail", counted)
+    signer = LocalSigner(tmp_path / "key")
+    path = tmp_path / "receipts.jsonl"
+    first, second = ReceiptLog(path), ReceiptLog(path)
+    for number in range(5):
+        first.append({"id": f"a{number}"}, signer)
+    assert len(read) <= 1  # the end of the file is known after the first append
+    second.append({"id": "b0"}, signer)  # another writer: it reads the end, once
+    before = len(read)
+    first.append({"id": "a5"}, signer)  # the file moved under the first: it reads the end again
+    assert len(read) == before + 1
+    first.append({"id": "a6"}, signer)
+    assert len(read) == before + 1
+    rows = ReceiptLog(path).rows()
+    assert [row["id"] for row in rows] == ["a0", "a1", "a2", "a3", "a4", "b0", "a5", "a6"]
+    assert [row["seq"] for row in rows] == list(range(1, 9))
+    assert ReceiptLog(path).verify({signer.key_id: signer.public_key()}).ok
+
+
+def test_a_log_started_again_under_a_writer_is_chained_from_its_new_end(tmp_path) -> None:
+    signer = LocalSigner(tmp_path / "key")
+    path = tmp_path / "receipts.jsonl"
+    log = ReceiptLog(path)
+    for number in range(3):
+        log.append({"id": f"a{number}"}, signer)
+    path.unlink()
+    other = ReceiptLog(path)
+    other.append({"id": "new0"}, signer)
+    log.append({"id": "a3"}, signer)
+    rows = ReceiptLog(path).rows()
+    assert [(row["id"], row["seq"]) for row in rows] == [("new0", 1), ("a3", 2)]
+    assert ReceiptLog(path).verify({signer.key_id: signer.public_key()}).ok
+    # Emptied in place: the chain starts again at its beginning.
+    path.write_text("")
+    log.append({"id": "a4"}, signer)
+    assert [(row["id"], row["seq"]) for row in ReceiptLog(path).rows()] == [("a4", 1)]

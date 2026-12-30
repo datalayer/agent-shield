@@ -300,6 +300,12 @@ def _tail(path: Path, count: int) -> list[str]:
     return [line.decode("utf-8") for line in lines if line.strip()][-count:]
 
 
+def _state(handle: Any) -> tuple[int, int, int]:
+    """What says a file is the one left: its inode, its size and its time of change."""
+    found = os.fstat(handle.fileno())
+    return found.st_ino, found.st_size, found.st_mtime_ns
+
+
 class ReceiptLog:
     """Receipts appended to a JSON Lines file, each chained to the last line of it."""
 
@@ -309,6 +315,9 @@ class ReceiptLog:
         self._memory: list[dict[str, Any]] = []
         self._head: str | None = None
         self._seq: int | None = None
+        # The file as this log left it (its inode, size and time of change): while it is the same, the end
+        # of the chain is the one held, and the file is not read to find it.
+        self._left: tuple[int, int, int] | None = None
 
     def _last(self) -> tuple[str, int]:
         if not self.persist:
@@ -334,14 +343,24 @@ class ReceiptLog:
             self._memory.append(receipt)
             self._head, self._seq = receipt["hash"], seq + 1
             return receipt
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a+", encoding="utf-8") as handle:
+        try:
+            handle = self.path.open("a+", encoding="utf-8")
+        except FileNotFoundError:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            handle = self.path.open("a+", encoding="utf-8")
+        with handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
             try:
-                prev, seq = self._last()
+                if self._left is not None and self._left == _state(handle) and self._head is not None:
+                    # Nobody wrote since this log did: the chain's end is the receipt it wrote last.
+                    prev, seq = self._head, self._seq or 0
+                else:
+                    prev, seq = self._last()
                 receipt = sealed({**body, "seq": seq + 1}, signer, prev)
-                handle.write(canonical(receipt).decode("utf-8") + "\n")
+                # Sealed from a plain body: the check `canonical` makes is already met.
+                handle.write(_written(receipt).decode("utf-8") + "\n")
                 handle.flush()
+                self._head, self._seq, self._left = receipt["hash"], seq + 1, _state(handle)
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         return receipt
