@@ -77,7 +77,7 @@ class BudgetState:
                     rule="spend",
                     sentence=(
                         f"a model request: refused — the price of {self.unpriced} is unknown, so the spend "
-                        f"limit of the {strictest.scope} policy cannot be held; a priced model, or a policy "
+                        f"limit cannot be held, in the {strictest.scope} policy; a priced model, or a policy "
                         "without a spend limit, would let it go on"
                     ),
                 )

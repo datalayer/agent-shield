@@ -60,7 +60,10 @@ def test_a_model_nobody_priced_cannot_be_held_to_a_spend_limit() -> None:
     assert state.decide([TOKENS]).verdict == "allow"
     refused = state.decide([TOKENS, SPEND])
     assert refused.verdict == "deny" and refused.decided_by == "limit" and refused.rule == "spend"
-    assert refused.scope == "team" and "the price of mystery-1 is unknown" in refused.sentence
+    assert refused.scope == "team"
+    assert (
+        "the price of mystery-1 is unknown, so the spend limit cannot be held, in the team policy" in refused.sentence
+    )
     # A price that is not a number is no price.
     other = BudgetState()
     other.spent(10, usd=float("nan"))
