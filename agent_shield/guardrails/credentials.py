@@ -290,6 +290,27 @@ def held_secrets(*, environment: Mapping[str, Any] | None = None) -> list[str]:
 # -- redaction --------------------------------------------------------------------------------
 
 
+def _lowered(text: str) -> str:
+    """The text lowered, to look for what a pattern that ignores case needs; empty when no such look is safe.
+
+    Outside ASCII such a pattern matches letters ``lower`` does not turn into the pattern's own (a long s,
+    a Kelvin sign, a dotless i): the pattern is put to the text.
+    """
+    return text.lower() if text.isascii() else ""
+
+
+def _may_hold(shape: Shape, text: str, lowered: str | None) -> bool:
+    """Whether a text holds what a shape needs: only then is the shape's pattern put to it."""
+    for need in shape.as_written:
+        if need in text:
+            return True
+    if not shape.any_case:
+        return False
+    if not lowered:
+        return True
+    return any(need in lowered for need in shape.any_case)
+
+
 def _kept_then_redacted(match: re.Match[str]) -> str:
     return match.group(1) + REDACTED
 
@@ -316,21 +337,13 @@ def redact(text: str, *, environment: Mapping[str, Any] | None = None) -> str:
             text = text.replace(value, REDACTED)
     lowered: str | None = None
     for shape in SHAPES:
-        found = False
-        for need in shape.as_written:
-            if need in text:
-                found = True
-                break
-        if not found and shape.any_case:
-            if lowered is None:
-                # Outside ASCII a pattern that ignores case matches letters `lower` does not turn into
-                # these (a long s, a Kelvin sign, a dotless i): the pattern is put to the text.
-                lowered = text.lower() if text.isascii() else ""
-            found = not lowered or any(need in lowered for need in shape.any_case)
-        if found:
+        if lowered is None and shape.any_case:
+            lowered = _lowered(text)
+        if _may_hold(shape, text, lowered):
             pattern = shape.pattern
-            text = pattern.sub(_kept_then_redacted if pattern.groups else REDACTED, text)
-            lowered = None
+            said = pattern.sub(_kept_then_redacted if pattern.groups else REDACTED, text)
+            if said is not text:
+                text, lowered = said, None
     return text
 
 
@@ -370,8 +383,9 @@ def credentials_in(value: Any, *, environment: Mapping[str, Any] | None = None) 
     found: list[str] = []
     if any(secret in text for secret in _secrets(environment)):
         found.append(HELD)
+    lowered = _lowered(text)
     for shape in SHAPES:
-        if shape.kind not in found and shape.pattern.search(text):
+        if shape.kind not in found and _may_hold(shape, text, lowered) and shape.pattern.search(text):
             found.append(shape.kind)
     return found
 

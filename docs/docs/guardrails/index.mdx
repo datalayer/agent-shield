@@ -1,0 +1,67 @@
+---
+sidebar_position: 7.5
+title: The checks
+---
+
+# The checks
+
+Beside the decision on a tool call, a host checks text: the prompt a person sent, the arguments of a call, what a tool gave back, the answer. The checks live in `agent_shield.guardrails`. They are pure functions and small objects on the standard library, with no agent framework: a text goes in, what was found comes out. What is done with it — refuse, ask, record — is the host's, from its own hooks.
+
+**Built:** the redaction and the secrets a process holds (`agent_shield.guardrails.credentials`), the content checks (`agent_shield.guardrails.content`). **Not built:** a check that asks a model; every check here is a pattern.
+
+## Credentials
+
+`redact(text)` is the one redaction of the package: the [audit](../audit/), the receipts and the sentences go through it, and a host puts it in front of its model. It replaces with `[redacted]` the secrets the process holds, by their value, and what looks like a credential, by its shape. [The audit's page](../audit/) says which names make a variable a secret and which shapes are read.
+
+```python
+from agent_shield.guardrails.credentials import hold, redact, credentials_in
+
+hold(header_value)            # a secret no variable names: an MCP server's header
+redact("curl -H 'Authorization: Bearer abcdefghijkl'")   # "curl -H 'Authorization: Bearer [redacted]'"
+credentials_in({"note": "ghp_…"})                        # ["a GitHub token"]
+```
+
+## Content
+
+Each check is made once — its patterns are compiled then, and a pattern that cannot be read is refused then, in a sentence — and asked with `check(value)`. It answers `None`, or a `Finding`: the check's name, what was found by name, and a sentence. A finding never repeats a credential or a person's data.
+
+| Check | What it finds | Asked with |
+|---|---|---|
+| `PromptInjection(sensitivity=…, custom_patterns=…)` | a prompt that tries to take the agent over: drop its instructions, show them, be another. `high` adds "you are now a…", "new instructions:", `[system]` | the prompt |
+| `PersonalData(detect=…, custom_patterns=…)` | an email address, a phone number, a social security number, a card number, an IP address, an IBAN, or a host's own kinds | any value |
+| `CredentialsShown(custom_patterns=…)` | a secret the process holds, or what looks like a credential (the redaction's own list), or a host's own kinds | what is about to be shown |
+| `BlockedKeywords(keywords=…, whole_words=…, case_sensitive=…, use_regex=…)` | words a host does not want said | any value |
+| `DataScope(denied_objects=…, denied_fields=…)` | an object or a field a tool may not be asked for (`arguments(tool, arguments)`), a field it may not give back (`result(tool, result)`) | a call |
+| `UntrustedContent(extra_patterns=…)` | instructions in what a tool gave back: "ignore previous instructions", "system: you are", a model's special tokens. `UntrustedContent.as_data(text)` marks a result as data | a tool's result |
+
+```python
+from agent_shield.guardrails.content import PersonalData, UntrustedContent
+
+found = PersonalData().check(arguments)
+if found:
+    refuse(found.sentence)        # "it holds personal data: an email address, a card number"
+
+found = UntrustedContent().check(result)
+if found:
+    result = UntrustedContent.as_data(result)
+```
+
+`personal_data_in(value)` names the kinds a report says (an email address, a phone number, a social security number, a card number, an IBAN).
+
+### What the checks cost
+
+A pattern is put to a text only when the text holds what the pattern needs — an at sign for an email address, digits together for a phone or a card number, the word `ignore` for the first injection pattern — which is found, or not, much faster than the pattern is tried. The result is the same as with every pattern put to the text, and a test holds it so. On a laptop, on 2 kB of plain text:
+
+| Check | Cost |
+|---|---|
+| `PromptInjection(sensitivity="high")` | 3.5 µs |
+| `PersonalData()` | 15 µs |
+| `CredentialsShown()` | 25 µs |
+| `BlockedKeywords` (two keywords) | 18 µs |
+| `UntrustedContent()` | 2 µs |
+
+The five together cost 64 µs (770 µs with every pattern put to the text). A text outside ASCII is read by every pattern that ignores case, since such a pattern matches letters that lowering the text does not turn into its own.
+
+### What they do not do
+
+A check reads patterns. A prompt injection in other words, personal data in a form the patterns do not know, a secret reversed or encoded are not found. The checks lower a risk; the decision on each tool call is what holds an agent to its rules.

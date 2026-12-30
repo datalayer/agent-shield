@@ -579,6 +579,20 @@ The firewall's rules: what an agent's pod may reach, and who may reach it.
 The checks a host runs beside the decision: text in, verdict out.
 
 
+## `agent_shield.guardrails.content`
+
+The content checks: a text in, what was found out.
+
+- `Finding` — What a check found.
+- `text_of` — A value as the text a check reads: its strings and numbers, a mapping's values, a list's items.
+- `PromptInjection` — A prompt that tries to take the agent over: to drop its instructions, to show them, to be another.
+- `PersonalData` — Personal data in a text, by kind.
+- `personal_data_in` — The kinds of personal data a value holds, as a report says them (:data:`PERSONAL_DATA`).
+- `CredentialsShown` — A credential in what is about to be shown: a secret the process holds, or what looks like one.
+- `BlockedKeywords` — Words a host does not want said: as written, as whole words, or as patterns.
+- `DataScope` — Objects and fields a tool may not be asked for, and fields it may not give back.
+- `UntrustedContent` — Instructions in what a tool gave back: a result is data, never something to follow.
+
 ## `agent_shield.guardrails.credentials`
 
 Credentials are never shown: one redaction for the audit, the receipts and what a model reads.

@@ -8,7 +8,10 @@ Pure functions and small classes on the standard library, with no agent
 framework: a host calls them from its own hooks.
 
 - :mod:`.credentials` — what is a secret, the secrets the process holds, and
-  the one redaction of everything written or shown.
+  the one redaction of everything written or shown;
+- :mod:`.content` — a prompt that tries to take the agent over, personal
+  data, a credential shown, blocked keywords, a data scope, instructions in
+  what a tool gave back.
 
 Nothing is imported here: a module is loaded when it is named.
 """
