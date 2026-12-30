@@ -245,6 +245,47 @@ The workspace: where ``fs/*`` and ``terminal/*`` are answered.
 - `Terminals` — The terminals a session opened, each a child process in the workspace.
 - `workspace_of`
 
+## `agent_shield.approvals`
+
+Approvals: a person's answer to a call that asks first, bound to that call.
+
+
+## `agent_shield.approvals.model`
+
+An approval: one person's answer, bound to what was asked, by whom, of whom.
+
+- `ApprovalError` — An approval that cannot be made, found or answered, in a sentence.
+- `AnswerRefused` — Somebody who may not answer this approval tried to.
+- `AlreadyAnswered` — The approval was answered before: the first answer stands.
+- `ApprovalExpired` — Nobody answered in time.
+- `Principal` — Who a turn is for, or who answers: an identity a host verified, never one it was told.
+- `ToolRef` — A tool by its full name: its server, its name, and the hash of its definition.
+- `canonical` — The canonical JSON of a value: sorted keys, no spaces, whole — nothing is cut.
+- `definition_hash` — The hash of a tool's definition: its name, description, input schema and annotations, as the host has them.
+- `arguments_digest` — The SHA-256 of a call's whole arguments, in canonical form.
+- `binding_of` — What an approval is bound to, as one digest (see the module).
+- `Answerers` — Who an approval waits on: decided by the Shield from who asked and the account the agent is run as.
+- `answerers_for` — Who answers for a call, from who asked and the account the agent is run as.
+- `ApprovalRequest` — What a person is asked: one call, its scope said, bound to who asked and what.
+- `new_request` — A request for one call, bound, with who may answer it and until when.
+- `checked` — The request, once it is what it says: every store checks one it is handed before it keeps it.
+- `answer_refusal` — Why ``caller`` may not answer ``request``, in a sentence; ``None`` when they may.
+- `who_may_answer` — Whether ``caller`` may answer ``request`` (:func:`answer_refusal`).
+- `Answer` — What a person answered: approved or not, by whom, with their note.
+- `ApprovalRecord` — A request and what became of it.
+- `StandingApproval` — A tool approved for the rest of a session: who gave it, for what, until when.
+- `answered` — The record once answered, or the refusal: who may not, already answered, too late.
+- `standing_from` — The standing approval an approved ``tool`` request writes.
+
+## `agent_shield.approvals.store`
+
+Where approvals are kept: found by their binding, answered once, used once.
+
+- `ApprovalStore` — Where approvals are kept. Every method is in memory or one read: none waits on a person.
+- `MemoryApprovals` — Approvals kept in one process: dictionaries by id, by binding and by session.
+- `default_approvals_path`
+- `FileApprovals` — Approvals as JSON files in a directory only its owner reads: an agent files one, a command line answers it.
+
 ## `agent_shield.audit`
 
 The audit: every action and decision, one JSON line each, nothing secret.
