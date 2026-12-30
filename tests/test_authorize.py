@@ -92,7 +92,9 @@ def test_an_action_becomes_a_request_from_its_path_command_url_or_resource():
     assert request_for(action("edit", "write", path="/etc/hosts", inside=False), ctx).object == "workspace:etc/hosts"
     assert request_for(action("execute", "execute", command="ls"), ctx).object == "workspace:home/alice/p"
     assert request_for(action("fetch", "read", url="https://acme.example/x"), ctx).object == "host:acme.example"
-    assert request_for(action("other", "write", resource="tool:earthdata/search"), ctx).object == "tool:earthdata/search"
+    assert (
+        request_for(action("other", "write", resource="tool:earthdata/search"), ctx).object == "tool:earthdata/search"
+    )
     assert request_for(action("other", "send", resource="connection:acme.example"), ctx).relation == "can_send"
     # A file action whose path the request does not carry acts in the workspace.
     plain = request_for(action("other", "write"), Context(workspace="/w"))
@@ -110,16 +112,42 @@ def test_an_action_becomes_a_request_from_its_path_command_url_or_resource():
 # -- the port's rules ----------------------------------------------------------------------
 
 
-def test_a_deny_is_a_deny_and_an_allow_is_cached_until_its_expiry():
-    cache = AllowCache(ttl=timedelta(seconds=60))
+def test_an_allow_is_reused_for_30_seconds_and_a_revocation_bites_then():
+    from agent_shield.policy import ALLOW_TTL
+
+    assert ALLOW_TTL == timedelta(seconds=30) == AllowCache().ttl
+    cache = AllowCache()
     fake = Fake(True)
     first = authorize(request(), fake, cache=cache, now=NOW)
     assert first.verdict == "allow" and first.model_version == "m1" and not first.cached
-    assert first.expires == NOW + timedelta(seconds=60) and len(cache) == 1
+    assert first.expires == NOW + timedelta(seconds=30) and len(cache) == 1
+    # Revoked a second later: the allow is reused, and the authorizer is not asked, until it expires.
     fake.decision = False
-    denied = authorize(request(), fake, cache=cache, now=NOW + timedelta(seconds=1))
+    reused = authorize(request(), fake, cache=cache, now=NOW + timedelta(seconds=29))
+    assert reused.verdict == "allow" and reused.cached and reused.expires == first.expires
+    assert len(fake.asked) == 1
+    denied = authorize(request(), fake, cache=cache, now=NOW + timedelta(seconds=30))
     assert denied.verdict == "deny" and denied.reason == "said so" and denied.model_version == "m1"
-    assert len(cache) == 1, "a deny is never cached, and does not evict the allow"
+    assert len(fake.asked) == 2 and len(cache) == 0, "a deny is never cached"
+    # A deny is asked again at the next action: a grant made meanwhile is seen at once.
+    fake.decision = True
+    assert authorize(request(), fake, cache=cache, now=NOW + timedelta(seconds=31)).verdict == "allow"
+    assert len(fake.asked) == 3
+
+
+def test_a_cache_of_allows_is_bounded():
+    cache = AllowCache(limit=2)
+    fake = Fake(True)
+    for name in ("a", "b", "c"):
+        authorize(request(resource=f"workspace:{name}"), fake, cache=cache, now=NOW)
+    assert len(cache) == 2
+    # The oldest left: it is asked again; the latest is reused.
+    authorize(request(resource="workspace:c"), fake, cache=cache, now=NOW)
+    assert len(fake.asked) == 3
+    authorize(request(resource="workspace:a"), fake, cache=cache, now=NOW)
+    assert len(fake.asked) == 4
+    with pytest.raises(ValueError, match="at least one"):
+        AllowCache(limit=0)
 
 
 def test_unreachable_is_a_deny_naming_the_authorizer_unless_an_unexpired_allow_is_held():
@@ -129,11 +157,11 @@ def test_unreachable_is_a_deny_naming_the_authorizer_unless_an_unexpired_allow_i
     assert refused.verdict == "deny"
     assert "the authorizer fake could not be reached (connection refused)" in refused.reason
     assert "no unexpired allow is held for account:alice can_execute workspace:w" in refused.reason
-    # An allow made while it answered is honoured through the outage, until it expires.
+    # An allow made while it answered is reused through the outage, until it expires.
     up = Fake(True)
     authorize(request(), up, cache=cache, now=NOW)
     kept = authorize(request(), down, cache=cache, now=NOW + timedelta(seconds=59))
-    assert kept.verdict == "allow" and kept.cached and "is honoured" in kept.reason
+    assert kept.verdict == "allow" and kept.cached and len(down.asked) == 1
     expired = authorize(request(), down, cache=cache, now=NOW + timedelta(seconds=61))
     assert expired.verdict == "deny" and len(cache) == 0
     # Without a cache nothing is kept.
@@ -180,12 +208,13 @@ def test_an_allow_lets_the_rules_decide_and_loosens_nothing():
     assert allowed.verdict == "allow" and allowed.decided_by == "rule" and allowed.rule == "run"
     assert allowed.authorizer == "fake" and allowed.authorization == "allow" and allowed.model_version == "m1"
     asked = decide(action("execute", "execute", command="ls"), ctx, policies(rule="ask"))
-    assert asked.verdict == "ask" and asked.decided_by == "rule" and asked.authorization == "allow"
+    assert asked.verdict == "ask" and asked.decided_by == "rule" and asked.authorization == "cached allow"
     denied = decide(action("execute", "execute", command="ls"), ctx, policies(rule="deny"))
     assert denied.verdict == "deny" and denied.decided_by == "rule"
     # The default, with nothing said, still asks.
     nothing = decide(action("delete", "delete", path="x"), ctx, [Policy(scope="organization", authorize=["delete"])])
     assert nothing.verdict == "ask" and nothing.decided_by == "default" and nothing.authorization == "allow"
+    assert len(fake.asked) == 2, "one question for the workspace's can_execute, one for can_delete"
 
 
 def test_a_class_the_policy_does_not_list_asks_no_authorizer():
@@ -215,7 +244,11 @@ def test_an_unreachable_authorizer_is_a_deny_in_decide_and_a_cached_allow_is_hon
     # another resource was never allowed, so it is a deny naming the authorizer.
     same = decide(action("execute", "execute", command="rm x"), ctx_down, policies())
     assert same.verdict == "allow" and same.authorization == "cached allow"
-    other = decide(action("delete", "delete", path="a", inside=True), ctx_down, [Policy(scope="organization", authorize=["delete"])])
+    other = decide(
+        action("delete", "delete", path="a", inside=True),
+        ctx_down,
+        [Policy(scope="organization", authorize=["delete"])],
+    )
     assert other.verdict == "deny" and "could not be reached" in other.sentence and "fake" in other.sentence
 
 
@@ -247,7 +280,9 @@ def test_local_grants_are_patterns_on_subject_relation_and_object():
     assert refused.decision is False and "add one to authorizer.local.grants" in refused.reason
     assert local.evaluate(request("write", "workspace:home/alice/p")).decision is False
     tool = EvaluationRequest(
-        subject=Subject(type="deployment", id="d1"), action=ActionName(name="can_call"), resource=Resource(type="tool", id="earthdata/search")
+        subject=Subject(type="deployment", id="d1"),
+        action=ActionName(name="can_call"),
+        resource=Resource(type="tool", id="earthdata/search"),
     )
     assert local.evaluate(tool).decision is True and local.evaluate(tool).model_version == "local:2"
 

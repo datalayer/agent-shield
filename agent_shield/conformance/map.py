@@ -646,7 +646,7 @@ def e006(control: Any, inputs: Inputs) -> Answer:
     return _organizations(
         control,
         inputs,
-        also=[("the coding agent's register entry", c.harness_register(inputs, item="E006.1"))]
+        also=[("the native agent's register entry", c.harness_register(inputs, item="E006.1"))]
         if inputs.harness
         else (),
     )

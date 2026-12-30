@@ -49,7 +49,7 @@ export type Policy = AgentShieldPolicy;
 
 export const SCOPES = ['organization', 'team', 'session'] as const satisfies readonly Scope[];
 
-export const ACTION_CLASSES = ['read', 'write', 'send', 'buy', 'delete', 'execute'] as const;
+export const ACTION_CLASSES = ['read', 'write', 'send', 'buy', 'delete', 'publish', 'execute'] as const;
 export type ActionClass = (typeof ACTION_CLASSES)[number];
 
 export const VERDICTS = ['allow', 'ask', 'deny'] as const satisfies readonly Verdict[];

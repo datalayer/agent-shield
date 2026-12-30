@@ -24,9 +24,19 @@ The rules of the port, held by :func:`authorize` and by ``decide``:
   action through that the authorizer refuses;
 - an authorizer that **cannot be reached is a deny** with a sentence naming
   it — never a fail-open;
-- **allows are cached** with an expiry and honoured until it, so a short
-  outage does not stop what was already authorized; denies are never
-  cached, so a grant made during a session is seen at the next action.
+- an **allow is reused for 30 seconds** (:data:`ALLOW_TTL`): the
+  authorizer is not asked again for the same subject, relation and object
+  until it expires, so **a revocation bites within 30 seconds** — and an
+  outage shorter than that stops nothing already authorized. A refusal is
+  never reused in place of asking: a grant made during a session is seen at
+  the next action.
+
+Two holders of answers, both bounded: :class:`AllowCache`, for a caller that
+asks in line (:func:`authorize`, :func:`hook_for`: the proxy of one agent),
+and :class:`HeldAuthorizations`, for the decision API
+(:class:`agent_shield.decision.Shield`), which asks **before** a decision
+(``await shield.ready(…)``) and decides from what is held — a decision makes
+no call, and one that finds nothing held is a deny.
 """
 
 from __future__ import annotations
@@ -34,8 +44,8 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -54,8 +64,13 @@ RELATIONS: dict[str, str] = {
     "buy": "can_buy",
     "delete": "can_delete",
 }
-#: How long a cached allow is honoured when nothing else is said.
-ALLOW_TTL = timedelta(seconds=300)
+#: How long an allow is reused before the authorizer is asked again: a revocation bites within it.
+ALLOW_TTL = timedelta(seconds=30)
+#: How long a refusal is held for the decision that follows it to read. Never longer than an allow, and
+#: never reused in place of asking.
+REFUSAL_TTL = timedelta(seconds=5)
+#: How many answers are held at once: the oldest leaves for one more.
+AUTHORIZATIONS_HELD = 4096
 
 
 class _Strict(BaseModel):
@@ -166,13 +181,16 @@ class Authorization:
 
 
 class AllowCache:
-    """Allows kept until their expiry; a deny is never kept."""
+    """Allows kept until their expiry, ``limit`` of them at most; a deny is never kept."""
 
-    def __init__(self, ttl: timedelta = ALLOW_TTL) -> None:
+    def __init__(self, ttl: timedelta = ALLOW_TTL, limit: int = AUTHORIZATIONS_HELD) -> None:
+        if limit < 1:
+            raise ValueError("a cache of allows holds at least one")
         self.ttl = ttl
-        self._allows: dict[tuple[str, str, str], Authorization] = {}
+        self.limit = limit
+        self._allows: dict[Hashable, Authorization] = {}
 
-    def get(self, key: tuple[str, str, str], now: datetime) -> Authorization | None:
+    def get(self, key: Hashable, now: datetime) -> Authorization | None:
         kept = self._allows.get(key)
         if kept is None:
             return None
@@ -181,9 +199,13 @@ class AllowCache:
             return None
         return kept
 
-    def put(self, key: tuple[str, str, str], authorization: Authorization) -> None:
+    def put(self, key: Hashable, authorization: Authorization) -> None:
         if authorization.verdict != "allow":
             raise ValueError("only an allow is cached")
+        self._allows.pop(key, None)
+        if len(self._allows) >= self.limit:
+            # The oldest kept leaves: it is asked again when it is next needed.
+            del self._allows[next(iter(self._allows))]
         self._allows[key] = authorization
 
     def clear(self) -> None:
@@ -193,6 +215,82 @@ class AllowCache:
         return len(self._allows)
 
 
+class HeldAuthorizations:
+    """The authorizer's answers, held in memory for a decision to read: fetched before it, never by it.
+
+    An **allow** is held ``ttl`` (30 seconds), or until the moment the
+    authorizer said it ends when that is sooner: until then it is not asked
+    again (:meth:`allowed`), so a revocation bites within ``ttl``. A
+    **refusal** is held ``refusal_ttl`` — long enough for the decision that
+    follows to read its sentence, never longer than an allow — and is never
+    a reason not to ask: whoever fetches asks again for anything that is not
+    an unexpired allow. ``limit`` answers are held at most: those that
+    expired leave first, then the oldest.
+
+    The key is everything the answer depends on, as the Shield writes it
+    (``Shield.ready``): the principal, the account the agent is run as, the
+    agent, the relation and the resource.
+    """
+
+    def __init__(
+        self,
+        ttl: timedelta = ALLOW_TTL,
+        refusal_ttl: timedelta | None = None,
+        limit: int = AUTHORIZATIONS_HELD,
+    ) -> None:
+        if ttl <= timedelta(0):
+            raise ValueError("an answer is held for some time")
+        if limit < 1:
+            raise ValueError("a Shield holds at least one answer of the authorizer")
+        if refusal_ttl is not None and refusal_ttl > ttl:
+            raise ValueError("a refusal is never held longer than an allow")
+        self.ttl = ttl
+        self.refusal_ttl = refusal_ttl if refusal_ttl is not None else min(REFUSAL_TTL, ttl)
+        self.limit = limit
+        self._held: dict[Hashable, tuple[Authorization, datetime]] = {}
+
+    def get(self, key: Hashable, now: datetime) -> Authorization | None:
+        """The answer held for ``key``, an allow or a refusal; ``None`` when none is, or it expired."""
+        entry = self._held.get(key)
+        if entry is None:
+            return None
+        answer, until = entry
+        if now >= until:
+            del self._held[key]
+            return None
+        if answer.verdict == "allow" and not answer.cached:
+            # Read once as asked; from then on it is an allow reused.
+            self._held[key] = (replace(answer, cached=True), until)
+        return answer
+
+    def allowed(self, key: Hashable, now: datetime) -> bool:
+        """Whether an unexpired allow is held: the one answer that is not asked again."""
+        entry = self._held.get(key)
+        return entry is not None and entry[0].verdict == "allow" and now < entry[1]
+
+    def put(self, key: Hashable, authorization: Authorization, now: datetime) -> None:
+        if authorization.verdict == "allow":
+            until = now + self.ttl
+            if authorization.expires is not None and authorization.expires < until:
+                until = authorization.expires
+            authorization = replace(authorization, cached=False, expires=until)
+        else:
+            until = now + self.refusal_ttl
+        self._held.pop(key, None)
+        if len(self._held) >= self.limit:
+            for stale in [k for k, (_, end) in self._held.items() if now >= end]:
+                del self._held[stale]
+            while len(self._held) >= self.limit:
+                del self._held[next(iter(self._held))]
+        self._held[key] = (authorization, until)
+
+    def clear(self) -> None:
+        self._held.clear()
+
+    def __len__(self) -> int:
+        return len(self._held)
+
+
 def authorize(
     request: EvaluationRequest,
     authorizer: Authorizer,
@@ -200,23 +298,16 @@ def authorize(
     cache: AllowCache | None = None,
     now: datetime | None = None,
 ) -> Authorization:
-    """Ask the authorizer, with the port's rules: deny wins, unreachable is a deny, allows cached."""
+    """Ask the authorizer, with the port's rules: deny wins, unreachable is a deny, an allow is reused."""
     moment = now or datetime.now(timezone.utc)
     key = request.key()
     kept = cache.get(key, moment) if cache is not None else None
+    if kept is not None:
+        # Reused, not asked again: a revocation bites when it expires.
+        return replace(kept, cached=True)
     try:
         answer = authorizer.evaluate(request)
     except AuthorizerUnreachable as unreachable:
-        if kept is not None:
-            return Authorization(
-                verdict="allow",
-                reason=f"{kept.reason} (the authorizer {authorizer.name} could not be reached; the allow kept "
-                f"until {kept.expires.isoformat() if kept.expires else '?'} is honoured)",
-                authorizer=authorizer.name,
-                cached=True,
-                model_version=kept.model_version,
-                expires=kept.expires,
-            )
         return Authorization(
             verdict="deny",
             reason=(
@@ -541,7 +632,9 @@ class AuthorizerConfig(_Strict):
 
 __all__ = [
     "ALLOW_TTL",
+    "AUTHORIZATIONS_HELD",
     "AUTHORIZER_KINDS",
+    "REFUSAL_TTL",
     "RELATIONS",
     "ActionName",
     "AllowCache",
@@ -556,6 +649,7 @@ __all__ = [
     "EvaluationRequest",
     "EvaluationResponse",
     "Grant",
+    "HeldAuthorizations",
     "LocalAuthorizer",
     "LocalAuthorizerConfig",
     "OpaAuthorizer",

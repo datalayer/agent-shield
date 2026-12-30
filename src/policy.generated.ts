@@ -18,7 +18,7 @@ export type After = [string, ...string[]];
 /**
  * The classes the rule names; empty names every class.
  */
-export type Classes = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'execute')[];
+export type Classes = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'publish' | 'execute')[];
 /**
  * What the rule decides once the session carries the labels: allow, step_up, defer or deny.
  */
@@ -48,7 +48,7 @@ export type Soft = number;
  * How many of the latest actions the drift is read over.
  */
 export type Window = number;
-export type Classes1 = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'execute')[];
+export type Classes1 = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'publish' | 'execute')[];
 /**
  * A short name; every sentence quotes it.
  */
@@ -76,7 +76,7 @@ export type StepUpSeconds = number;
 /**
  * The classes that need an authorizer's allow beside the Rules: a deny wins over any Rule, an unreachable authorizer is a deny. Empty needs none (local-only); Datalayer's documents name read, write, execute, send and buy.
  */
-export type Authorize = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'execute')[];
+export type Authorize = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'publish' | 'execute')[];
 export type Url = string;
 /**
  * A Cedar policy set, inline, or the path of a .cedar file.
@@ -152,9 +152,9 @@ export type Rate1 = number;
 /**
  * The classes the rule names; empty names every class.
  */
-export type Classes2 = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'execute')[];
+export type Classes2 = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'publish' | 'execute')[];
 /**
- * Regular expressions on the whole command line; any matches.
+ * Regular expressions on the whole command line, searched; any matches. One entry is a name, not an expression: `(?!)a command that only reads the workspace` (READS_THE_WORKSPACE) names the command lines that only read the workspace, each read as its words; as an expression it matches nothing.
  */
 export type Commands = string[];
 export type Decision = 'allow' | 'ask' | 'deny';

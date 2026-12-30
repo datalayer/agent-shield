@@ -1,0 +1,1038 @@
+{
+ "about": "A session's receipt key. The agent's key (IAM holds it) signs once a certificate for a key the Shield made for one session; the Shield signs that session's receipts under it. `certificate` is one; `certificate_hash` is what the agent's key signed: the SHA-256 of `domain` followed by the certificate's canonical form without `sig`. `receipts` is a chain signed under it, which verifies from the genesis with `keys`. Each case is one receipt and the keys a verifier was given ({key_id: base64url}): `problem` is null when it verifies, else words the verifier's sentence holds. Every key is a test key made from the seed beside it. The Python package and the TypeScript one read this file and must agree on every line of it.",
+ "domain": "agent-shield.aarm.session-key.1\u001f",
+ "max_seconds": 86400,
+ "too_long_seconds": 86401,
+ "test_keys": {
+  "the agent's": {
+   "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+   "key_id": "34750f98bd59fcfc",
+   "public_key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+  },
+  "another agent's": {
+   "seed": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+   "key_id": "6a3803d5f059902a",
+   "public_key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+  },
+  "the session's": {
+   "seed": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+   "key_id": "b62e867fa2f33afe",
+   "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E"
+  },
+  "an attacker's": {
+   "seed": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+   "key_id": "c5b940ed3f65c391",
+   "public_key": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw"
+  }
+ },
+ "keys": {
+  "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+ },
+ "certificate": {
+  "v": 1,
+  "kind": "aarm-session-key",
+  "agent": "agent-1",
+  "session": "agent-1:s-1",
+  "key_id": "b62e867fa2f33afe",
+  "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+  "not_before": "2030-01-01T11:59:00.000+00:00",
+  "expires": "2030-01-01T12:59:00.000+00:00",
+  "issuer": {
+   "key_id": "34750f98bd59fcfc"
+  },
+  "sig": {
+   "alg": "Ed25519",
+   "key_id": "34750f98bd59fcfc",
+   "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+  }
+ },
+ "certificate_hash": "c866d99851c1671e06c02400b5af8ad5e7840fae659c4d3ee1e6887e785ac7c6",
+ "receipts": [
+  {
+   "id": "receipt-1",
+   "seq": 1,
+   "ts": "2030-01-01T12:05:01.000+00:00",
+   "session": "agent-1:s-1",
+   "decision": "ALLOW",
+   "agent": {
+    "id": "agent-1",
+    "key_id": "b62e867fa2f33afe",
+    "role": "agent",
+    "privileges": []
+   },
+   "v": 1,
+   "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+   "hash": "3bd49bf13c5519c4102c81ab21c389063430a7174449fde262f220e9d90d5ab7",
+   "sig": {
+    "alg": "Ed25519",
+    "key_id": "b62e867fa2f33afe",
+    "value": "J0mBMCRD0uU5TcMH9kHYqIvWYOAher4s8ojINxNht4ufpGYzwdRJQHznZEVN2u40u2qAn_XeKr1MfCcjh109Cw",
+    "session_key": {
+     "v": 1,
+     "kind": "aarm-session-key",
+     "agent": "agent-1",
+     "session": "agent-1:s-1",
+     "key_id": "b62e867fa2f33afe",
+     "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+     "not_before": "2030-01-01T11:59:00.000+00:00",
+     "expires": "2030-01-01T12:59:00.000+00:00",
+     "issuer": {
+      "key_id": "34750f98bd59fcfc"
+     },
+     "sig": {
+      "alg": "Ed25519",
+      "key_id": "34750f98bd59fcfc",
+      "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+     }
+    }
+   }
+  },
+  {
+   "id": "receipt-2",
+   "seq": 2,
+   "ts": "2030-01-01T12:05:02.000+00:00",
+   "session": "agent-1:s-1",
+   "decision": "ALLOW",
+   "agent": {
+    "id": "agent-1",
+    "key_id": "b62e867fa2f33afe",
+    "role": "agent",
+    "privileges": []
+   },
+   "v": 1,
+   "prev": "3bd49bf13c5519c4102c81ab21c389063430a7174449fde262f220e9d90d5ab7",
+   "hash": "00315c185ef6f734f492f2cb73221fa85b8db96281da332fbceb8ef4f02a374c",
+   "sig": {
+    "alg": "Ed25519",
+    "key_id": "b62e867fa2f33afe",
+    "value": "6jWnfY-BW3O_w3bQchXXDHgAHo4Xz_qutH00eikwo3hkCTIiIqvc4Zy-XFVU55qtPeDc0vOyJ_tN3FnGVRpFBA",
+    "session_key": {
+     "v": 1,
+     "kind": "aarm-session-key",
+     "agent": "agent-1",
+     "session": "agent-1:s-1",
+     "key_id": "b62e867fa2f33afe",
+     "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+     "not_before": "2030-01-01T11:59:00.000+00:00",
+     "expires": "2030-01-01T12:59:00.000+00:00",
+     "issuer": {
+      "key_id": "34750f98bd59fcfc"
+     },
+     "sig": {
+      "alg": "Ed25519",
+      "key_id": "34750f98bd59fcfc",
+      "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+     }
+    }
+   }
+  },
+  {
+   "id": "receipt-3",
+   "seq": 3,
+   "ts": "2030-01-01T12:05:03.000+00:00",
+   "session": "agent-1:s-1",
+   "decision": "ALLOW",
+   "agent": {
+    "id": "agent-1",
+    "key_id": "b62e867fa2f33afe",
+    "role": "agent",
+    "privileges": []
+   },
+   "v": 1,
+   "prev": "00315c185ef6f734f492f2cb73221fa85b8db96281da332fbceb8ef4f02a374c",
+   "hash": "3afb3c2f604b05c11aea4eae507318310780152340914165aceeb9a7c0dc5f2f",
+   "sig": {
+    "alg": "Ed25519",
+    "key_id": "b62e867fa2f33afe",
+    "value": "LV_uVhnnjec-CS8uW0Hujp8BKswMsLa1-lXY9QpXxH-b2hJdr7RtDqfPows5zp2Tk9w69ZSV57jh3nu-oA6jCQ",
+    "session_key": {
+     "v": 1,
+     "kind": "aarm-session-key",
+     "agent": "agent-1",
+     "session": "agent-1:s-1",
+     "key_id": "b62e867fa2f33afe",
+     "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+     "not_before": "2030-01-01T11:59:00.000+00:00",
+     "expires": "2030-01-01T12:59:00.000+00:00",
+     "issuer": {
+      "key_id": "34750f98bd59fcfc"
+     },
+     "sig": {
+      "alg": "Ed25519",
+      "key_id": "34750f98bd59fcfc",
+      "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+     }
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "name": "a receipt signed under the session's key, certified by the agent's",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:01.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "3bd49bf13c5519c4102c81ab21c389063430a7174449fde262f220e9d90d5ab7",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "J0mBMCRD0uU5TcMH9kHYqIvWYOAher4s8ojINxNht4ufpGYzwdRJQHznZEVN2u40u2qAn_XeKr1MfCcjh109Cw",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": null
+  },
+  {
+   "name": "the second of the chain",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-2",
+    "seq": 2,
+    "ts": "2030-01-01T12:05:02.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "3bd49bf13c5519c4102c81ab21c389063430a7174449fde262f220e9d90d5ab7",
+    "hash": "00315c185ef6f734f492f2cb73221fa85b8db96281da332fbceb8ef4f02a374c",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "6jWnfY-BW3O_w3bQchXXDHgAHo4Xz_qutH00eikwo3hkCTIiIqvc4Zy-XFVU55qtPeDc0vOyJ_tN3FnGVRpFBA",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": null
+  },
+  {
+   "name": "a receipt signed by the agent's own key, with no session key",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "34750f98bd59fcfc",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "7d15da878053275edabdb635e442dfb5615468548776d16ffcb3c103a8288208",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "34750f98bd59fcfc",
+     "value": "GLWhg0atJxdELuaqzepwkRYPBfSVAiMwzmGgFECgglkpnYS37DWC8AG5Dt5IkHKp-yAcMlccIjuGD6n0x-QXAQ"
+    }
+   },
+   "problem": null
+  },
+  {
+   "name": "a receipt of another session signed under this session's key",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-2",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "7cbd85d5ec24c24aadad7ef488217dcf1508cc0a9ba3cf5a23adeba248bd08df",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "3mf9-KKmgF9KTuJ4pbWYPhRpXshyZyJ2-wg16y_SZXh43EVSbJuNXaE0eFuaKlK9vq718_op4ANC68L9JAOdCQ",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": "its key is the key of another session"
+  },
+  {
+   "name": "a receipt of another agent signed under this agent's session key",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-2",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "c56caa698eda3cc07d39566b157d857ffd92e392072daa42035d896336766ac9",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "3tuilq2IaSSnUxyMW8QCWMRpCKYohddxN5gxDeRvH2EJO9zx8xdEHjUrXhIS8GNESAVxzNhMT4c9l37F8Q82AA",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": "its key is the key of another agent"
+  },
+  {
+   "name": "a receipt dated after the key ended",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T13:00:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "315a0c59e44aae0efb8fe84f572b47dae3e110b07e71418426689ac19c4fd8c7",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "1bRZkHIqxPwDhpNNWnPQ6IXVMDVVwabVIY4SYriSyrsHPmWhGBOy1BVq2IdbNgVPDmOmxSVRVeDAT7zqSuDeAQ",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": "it is dated after its session key ended"
+  },
+  {
+   "name": "a receipt dated before the key began",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T11:58:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "bfd3b0c8b67ddd4705c385f785cee94132347d7d0887dffc279975183c2fa297",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "XKLTMkw3xmrKzZgCNjQTjlxwz1X9PXSUMlhx6Pmku_1HujocqSbKXsuhPhXWdtDDyyOsbzqImfy9cMReBKNbAQ",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": "it is dated before its session key began"
+  },
+  {
+   "name": "a receipt with no date",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": null,
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "3bd49bf13c5519c4102c81ab21c389063430a7174449fde262f220e9d90d5ab7",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "J0mBMCRD0uU5TcMH9kHYqIvWYOAher4s8ojINxNht4ufpGYzwdRJQHznZEVN2u40u2qAn_XeKr1MfCcjh109Cw",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": "its hash is not that of its content"
+  },
+  {
+   "name": "a session key certified by a key that is not the agent's",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "5effb1ad268faba1c6d07de8e73695681ad6d2f5ef502afa42d31592778255f3",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "WyucYe3n-kOjDlorJaxKPvKicm7AhuK-69x6ShmQRoRc_A6VJhoP3puJBYR_B5rP1109ozpnhA9FKUZRtM_ZAg",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "6a3803d5f059902a"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "6a3803d5f059902a",
+       "value": "C4qcgJ-o7tyHWWowdnsXpicFIFp04Y_LLYqA1K7eS2hVA02sgGoNybqzuqG4JBa9ZTPMYDEFrDHNb-7eK7nRDA"
+      }
+     }
+    }
+   },
+   "problem": "no public key was given for the key"
+  },
+  {
+   "name": "the agent's key is not among the keys given",
+   "keys": {
+    "6a3803d5f059902a": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:01.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "3bd49bf13c5519c4102c81ab21c389063430a7174449fde262f220e9d90d5ab7",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "J0mBMCRD0uU5TcMH9kHYqIvWYOAher4s8ojINxNht4ufpGYzwdRJQHznZEVN2u40u2qAn_XeKr1MfCcjh109Cw",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": "no public key was given for the key"
+  },
+  {
+   "name": "a certificate whose end was moved after it was signed",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "5effb1ad268faba1c6d07de8e73695681ad6d2f5ef502afa42d31592778255f3",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "WyucYe3n-kOjDlorJaxKPvKicm7AhuK-69x6ShmQRoRc_A6VJhoP3puJBYR_B5rP1109ozpnhA9FKUZRtM_ZAg",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-02T08:00:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": "its session key is not signed by the agent's key"
+  },
+  {
+   "name": "a certificate whose key was replaced by another's",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "c5b940ed3f65c391",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "71df890df4cf9271d9b78b1f18ed25959ef810f8be3e6882a9af995fead47834",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "c5b940ed3f65c391",
+     "value": "MB9t0cm_1A5vUDn3DmvxdiBvqe8Ma4W-EOcS8ry7MWRkgLRAWashTBKdz_hLaRB_2Q-ETO4Na6_UHTDmkwmICw",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "c5b940ed3f65c391",
+      "public_key": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": "its session key is not signed by the agent's key"
+  },
+  {
+   "name": "a receipt signed by another key than the one certified",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "5effb1ad268faba1c6d07de8e73695681ad6d2f5ef502afa42d31592778255f3",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "0LXH5OwLe5V77i2zveLVM-RdAWlc5KIoB90GelzeueMg-aMHC0oz1GFESfh0bG0fp-DKgo2Q9KzzR48YpCkyCA",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": "its signature is not the key's"
+  },
+  {
+   "name": "a signature that names another key than the certificate",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:01.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "3bd49bf13c5519c4102c81ab21c389063430a7174449fde262f220e9d90d5ab7",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "c5b940ed3f65c391",
+     "value": "J0mBMCRD0uU5TcMH9kHYqIvWYOAher4s8ojINxNht4ufpGYzwdRJQHznZEVN2u40u2qAn_XeKr1MfCcjh109Cw",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "psBV8Ii5mI4jprfSdovevb6nDECbFB5LUaLpUKQego4lTLZnjA0UqpTNlHKPe98R6WZLZnISC-Pz6UtqFlrGAA"
+      }
+     }
+    }
+   },
+   "problem": "its signature names another key than its session key"
+  },
+  {
+   "name": "a session key that lasts longer than a session key may",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "5effb1ad268faba1c6d07de8e73695681ad6d2f5ef502afa42d31592778255f3",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "WyucYe3n-kOjDlorJaxKPvKicm7AhuK-69x6ShmQRoRc_A6VJhoP3puJBYR_B5rP1109ozpnhA9FKUZRtM_ZAg",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-03T12:00:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "kQOAR4ZfOoRrG56E6FSpy1eb1lOxOPw3bvHnlglf0ZRZMy9Q30KnupJngdTnQswGFopFd62cjCQLSl-QRpB8DQ"
+      }
+     }
+    }
+   },
+   "problem": "its session key lasts longer than"
+  },
+  {
+   "name": "a certificate that is not a session key's",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "5effb1ad268faba1c6d07de8e73695681ad6d2f5ef502afa42d31592778255f3",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "WyucYe3n-kOjDlorJaxKPvKicm7AhuK-69x6ShmQRoRc_A6VJhoP3puJBYR_B5rP1109ozpnhA9FKUZRtM_ZAg",
+     "session_key": {
+      "v": 1,
+      "kind": "something-else",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "WNNe7HIJPM6GURqsP_98RM06FaB8l1r8kmrpDzQ4Li_D0f5xEBVLbeugCBG0Z26093B_ZunJDM90QLNy4n8wAA"
+      }
+     }
+    }
+   },
+   "problem": "its session key is not a session key"
+  },
+  {
+   "name": "a certificate signed over its canonical form alone, as a receipt is hashed, without the domain",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "5effb1ad268faba1c6d07de8e73695681ad6d2f5ef502afa42d31592778255f3",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "WyucYe3n-kOjDlorJaxKPvKicm7AhuK-69x6ShmQRoRc_A6VJhoP3puJBYR_B5rP1109ozpnhA9FKUZRtM_ZAg",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "34750f98bd59fcfc"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "34750f98bd59fcfc",
+       "value": "fnPOAtjjjkL7_6ZJ5bUUGTm-fhxgImeH2i9P881o97HeYkduG6EzArdMXqAT801PwJFQG4TrxnhsoIy1SHDbDw"
+      }
+     }
+    }
+   },
+   "problem": "its session key is not signed by the agent's key"
+  },
+  {
+   "name": "a session key certified by another session's key",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:00.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "5effb1ad268faba1c6d07de8e73695681ad6d2f5ef502afa42d31592778255f3",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "WyucYe3n-kOjDlorJaxKPvKicm7AhuK-69x6ShmQRoRc_A6VJhoP3puJBYR_B5rP1109ozpnhA9FKUZRtM_ZAg",
+     "session_key": {
+      "v": 1,
+      "kind": "aarm-session-key",
+      "agent": "agent-1",
+      "session": "agent-1:s-1",
+      "key_id": "b62e867fa2f33afe",
+      "public_key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+      "not_before": "2030-01-01T11:59:00.000+00:00",
+      "expires": "2030-01-01T12:59:00.000+00:00",
+      "issuer": {
+       "key_id": "b62e867fa2f33afe"
+      },
+      "sig": {
+       "alg": "Ed25519",
+       "key_id": "b62e867fa2f33afe",
+       "value": "CkAmOWOC-mTiKZrMoCeC9djnuxRCtISPg73j26b4sGUMVlGsDQGrI1Sz75a1DDkskpwuCOnXpJSXsdrhkQD4Aw"
+      }
+     }
+    }
+   },
+   "problem": "no public key was given for the key"
+  },
+  {
+   "name": "a session key given as if it were the agent's key, with no certificate",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:01.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "3bd49bf13c5519c4102c81ab21c389063430a7174449fde262f220e9d90d5ab7",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "J0mBMCRD0uU5TcMH9kHYqIvWYOAher4s8ojINxNht4ufpGYzwdRJQHznZEVN2u40u2qAn_XeKr1MfCcjh109Cw"
+    }
+   },
+   "problem": "no public key was given for the key"
+  },
+  {
+   "name": "a certificate that is not an object",
+   "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+   },
+   "receipt": {
+    "id": "receipt-1",
+    "seq": 1,
+    "ts": "2030-01-01T12:05:01.000+00:00",
+    "session": "agent-1:s-1",
+    "decision": "ALLOW",
+    "agent": {
+     "id": "agent-1",
+     "key_id": "b62e867fa2f33afe",
+     "role": "agent",
+     "privileges": []
+    },
+    "v": 1,
+    "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+    "hash": "3bd49bf13c5519c4102c81ab21c389063430a7174449fde262f220e9d90d5ab7",
+    "sig": {
+     "alg": "Ed25519",
+     "key_id": "b62e867fa2f33afe",
+     "value": "J0mBMCRD0uU5TcMH9kHYqIvWYOAher4s8ojINxNht4ufpGYzwdRJQHznZEVN2u40u2qAn_XeKr1MfCcjh109Cw",
+     "session_key": "trust me"
+    }
+   },
+   "problem": "its session key is not a session key"
+  }
+ ]
+}

@@ -146,8 +146,9 @@ def test_an_allow_already_given_is_honoured_through_an_outage_until_it_expires(i
     now = datetime(2026, 10, 16, 9, 0, tzinfo=timezone.utc)
     assert authorize(send(), authorizer, cache=cache, now=now).verdict == "allow"
     iam.status = 503
+    asked = len(iam.asked)
     kept = authorize(send(), authorizer, cache=cache, now=now + timedelta(minutes=4))
-    assert kept.verdict == "allow" and kept.cached and "could not be reached" in kept.reason
+    assert kept.verdict == "allow" and kept.cached and len(iam.asked) == asked
     expired = authorize(send(), authorizer, cache=cache, now=now + timedelta(minutes=6))
     assert expired.verdict == "deny"
     # Another question was never allowed: refused through the outage.

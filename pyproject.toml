@@ -53,9 +53,9 @@ agent-shield = "agent_shield.reactor_extension:plugin"
 
 [project.optional-dependencies]
 # The WebSocket channel: an agent served at a URL (agent-runtimes' ACP route,
-# `agent-shield serve`), and `agent-shield connect`.
+# `agent-shield server`), and `agent-shield connect`.
 websocket = ["websockets>=13"]
-# `agent-shield serve`: the proxy as a server over WebSocket and ACP Streamable
+# `agent-shield server`: the proxy as a server over WebSocket and ACP Streamable
 # HTTP; the sidecar bridge.
 serve = ["aiohttp>=3.9"]
 # A registered Shield exports its telemetry to Datalayer's observability.

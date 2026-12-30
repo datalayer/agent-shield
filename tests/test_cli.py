@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from importlib import import_module
 from pathlib import Path
 
@@ -25,6 +26,11 @@ from agent_shield.config import Config, find_policy_file, harness_prefix
 from agent_shield.policy import default_policy, dump_policy, policy_json_schema
 
 runner = CliRunner()
+
+
+def plain(text: str) -> str:
+    """The text a terminal shows: no colours (CI may force them on)."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -70,13 +76,35 @@ def test_the_reactor_extension_registers_the_group_when_the_reactor_is_there():
     pytest.importorskip("reactor")
     import typer
 
-    from agent_shield.reactor_extension import plugin
+    from agent_shield.reactor_extension import LINE, plugin
 
     manifest, extension = plugin()
     assert manifest.name == "agent-shield" and manifest.version == __version__
     host = typer.Typer()
+    host.command("own")(lambda: None)
     extension.provide_cli(host)
-    assert any(group.typer_instance.info.name == "agent-shield" for group in host.registered_groups)
+    assert LINE == app.info.short_help
+    assert LINE in plain(runner.invoke(host, ["--help"]).stdout)
+    assert runner.invoke(host, ["shield", "version"]).stdout.strip() == __version__
+
+
+def test_the_reactor_extension_lists_the_group_without_importing_the_cli():
+    pytest.importorskip("reactor")
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, typer\n"
+        "from typer.testing import CliRunner\n"
+        "from agent_shield.reactor_extension import plugin\n"
+        "host = typer.Typer()\n"
+        "host.command('own')(lambda: None)\n"
+        "plugin()[1].provide_cli(host)\n"
+        "assert CliRunner().invoke(host, ['--help']).exit_code == 0\n"
+        "print('agent_shield.cli' in sys.modules)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "False"
 
 
 def test_version_and_schema_and_harnesses():
@@ -130,9 +158,9 @@ def test_log_prints_the_rows_or_says_there_are_none(shield_home: Path):
 
 
 def test_serve_wants_one_command_or_a_harness(shield_home: Path):
-    result = runner.invoke(app, ["serve"])
+    result = runner.invoke(app, ["server"])
     assert result.exit_code == 2 and "one command after `--`" in result.output
-    result = runner.invoke(app, ["serve", "--harness", "claude-code", "--", "x"])
+    result = runner.invoke(app, ["server", "--harness", "claude-code", "--", "x"])
     assert result.exit_code == 2 and "not both" in result.output
 
 

@@ -2,7 +2,7 @@
 #
 # BSD 3-Clause License
 
-"""``agent-shield serve``: WebSocket and ACP Streamable HTTP, one harness per connection."""
+"""``agent-shield server``: WebSocket and ACP Streamable HTTP, one harness per connection."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from agent_shield.acp.server import (
 from agent_shield.audit import AuditLog
 from agent_shield.policy import LoadedPolicy, default_policy
 
-aiohttp = pytest.importorskip("aiohttp", reason="`serve` needs the serve extra")
+aiohttp = pytest.importorskip("aiohttp", reason="`server` needs the serve extra")
 websockets = pytest.importorskip("websockets", reason="the WebSocket channel needs the websocket extra")
 
 FAKE = str(Path(__file__).parent / "fixtures" / "fake_agent.py")
@@ -163,7 +163,7 @@ async def test_the_token_in_the_first_message_authenticates_the_websocket(tokene
 
 async def test_binary_frames_are_ndjson_as_marimo_writes_them(tokened: ShieldServer):
     """marimo's agents panel (use-acp's ndJsonStream over the socket) writes each
-    message as a binary frame of UTF-8 NDJSON; serve reads them as text."""
+    message as a binary frame of UTF-8 NDJSON; `server` reads them as text."""
     from websockets.asyncio.client import connect
 
     async with connect(ws_url(tokened)) as socket:
@@ -420,7 +420,7 @@ async def test_the_serve_command_listens_and_says_where(tmp_path: Path):
         sys.executable,
         "-m",
         "agent_shield.cli",
-        "serve",
+        "server",
         "--port",
         "0",
         "--policy",
@@ -445,7 +445,7 @@ async def test_the_serve_command_listens_and_says_where(tmp_path: Path):
                 port = int(found.group(1))
                 assert "no token: loopback only" in line
                 break
-        assert port, "serve did not say where it listens"
+        assert port, "server did not say where it listens"
         async with WebSocketACPChannel.connect(Handler(), f"ws://127.0.0.1:{port}/acp") as channel:
             assert (await channel.initialize()).protocol_version == 1
     finally:
@@ -456,11 +456,11 @@ async def test_the_serve_command_listens_and_says_where(tmp_path: Path):
 def test_serve_refuses_an_empty_token_and_a_missing_command(tmp_path: Path):
     env = {**os.environ, "AGENT_SHIELD_HOME": str(tmp_path), "EMPTY": ""}
     out = subprocess.run(
-        [sys.executable, "-m", "agent_shield.cli", "serve", "--token-env", "EMPTY", "--", "x"],
+        [sys.executable, "-m", "agent_shield.cli", "server", "--token-env", "EMPTY", "--", "x"],
         capture_output=True,
         text=True,
         env=env,
     )
     assert out.returncode == 2 and "never from an argument or the address" in out.stderr
-    out = subprocess.run([sys.executable, "-m", "agent_shield.cli", "serve"], capture_output=True, text=True, env=env)
+    out = subprocess.run([sys.executable, "-m", "agent_shield.cli", "server"], capture_output=True, text=True, env=env)
     assert out.returncode == 2 and "one command after `--`" in out.stderr

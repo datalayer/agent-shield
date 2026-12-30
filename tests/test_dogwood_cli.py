@@ -356,7 +356,7 @@ def test_assign_refuses_me_and_clearing_what_is_not_there(iam: Iam, set_file: Pa
     assert iam.calls == [("GET", "/api/iam/v1/memberships"), ("GET", f"/api/iam/v1/mcp-policies/organization/{ORG}")]
 
 
-# -- run and serve with --dogwood ----------------------------------------------------------
+# -- run and server with --dogwood ----------------------------------------------------------
 
 
 def test_run_refuses_a_second_set_and_a_broken_one(set_file: Path, tmp_path: Path):
@@ -379,7 +379,7 @@ def test_run_refuses_a_second_set_and_a_broken_one(set_file: Path, tmp_path: Pat
 
 
 def test_serve_refuses_dogwood_beside_a_bridge(set_file: Path):
-    done = runner.invoke(app, ["serve", "--bridge", "--dogwood", str(set_file), "--", "true"])
+    done = runner.invoke(app, ["server", "--bridge", "--dogwood", str(set_file), "--", "true"])
     assert done.exit_code == 2 and "--dogwood is a local-only Shield's" in done.output
 
 

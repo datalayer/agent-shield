@@ -7,9 +7,11 @@
 The vocabulary is the record's safe one, extended with ACP's kinds: a row says the
 event, the kind and class, the decision and who decided it, a path or a
 command, a diff's hash and size — never a file's content, never a credential.
-Every string of a row goes through :func:`redact` before it is written; the
-Shield's own environment values whose names look like secrets are redacted
-by value as well, so a key the agent echoes never lands in the log.
+Every string of a row goes through
+:func:`agent_shield.guardrails.credentials.redact` before it is written: the
+secrets the process holds and its environment's values whose names say they
+are secrets, by value, and what looks like a credential, by its shape — so a
+key the agent echoes never lands in the log.
 """
 
 from __future__ import annotations
@@ -17,12 +19,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from agent_shield.guardrails.credentials import redact
 from agent_shield.tracing import observe
 
 #: The events a row may carry.
@@ -54,50 +56,6 @@ EVENTS = (
 
 #: Who decided: the policy, a person asked, the agent itself (a notification), or the Shield.
 DECIDERS = ("policy", "person", "agent", "shield")
-
-REDACTED = "[redacted]"
-
-#: A credential's prefix starts a token, never the middle of an identifier: a
-#: random id such as a PAP operation's (``…-sk-…``) is not a key, and redacting
-#: it lost the operation from the record now and then.
-_START = r"(?<![A-Za-z0-9_\-])"
-
-_PATTERNS = [
-    re.compile(_START + r"sk-ant-[A-Za-z0-9_\-]{8,}"),
-    re.compile(_START + r"sk-[A-Za-z0-9_\-]{16,}"),
-    re.compile(_START + r"AKIA[0-9A-Z]{16}\b"),
-    re.compile(_START + r"gh[pousr]_[A-Za-z0-9]{16,}\b"),
-    re.compile(_START + r"xox[abprs]-[A-Za-z0-9\-]{10,}"),
-    re.compile(_START + r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
-    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9_\-\.=]{8,}"),
-    re.compile(
-        r"(?i)((?:api[_-]?key|secret|token|password|passwd|credential)[A-Za-z0-9_]*\s*[=:]\s*[\"']?)([^\s\"']{4,})"
-    ),
-]
-_SECRET_NAME = re.compile(r"(?i)(key|token|secret|password|passwd|credential)")
-
-
-def _environment_values() -> list[str]:
-    return [value for name, value in os.environ.items() if _SECRET_NAME.search(name) and len(value) >= 8]
-
-
-def redact(text: str, *, environment: Mapping[str, str] | None = None) -> str:
-    """The text with every credential-looking span replaced by ``[redacted]``."""
-    values = (
-        [value for name, value in environment.items() if _SECRET_NAME.search(name) and len(value) >= 8]
-        if environment is not None
-        else _environment_values()
-    )
-    for value in sorted(values, key=len, reverse=True):
-        text = text.replace(value, REDACTED)
-    for pattern in _PATTERNS:
-        if pattern.groups == 2:
-            text = pattern.sub(lambda m: m.group(1) + REDACTED, text)
-        elif pattern.groups == 1:
-            text = pattern.sub(lambda m: m.group(1) + REDACTED, text)
-        else:
-            text = pattern.sub(REDACTED, text)
-    return text
 
 
 def redacted_row(row: Mapping[str, Any], *, environment: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -169,4 +127,4 @@ class AuditLog:
         return [json.loads(line) for line in lines if line.strip()]
 
 
-__all__ = ["DECIDERS", "EVENTS", "REDACTED", "AuditLog", "default_audit_path", "diff_summary", "redact", "redacted_row"]
+__all__ = ["DECIDERS", "EVENTS", "AuditLog", "default_audit_path", "diff_summary", "redacted_row"]

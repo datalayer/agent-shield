@@ -68,7 +68,11 @@ The set decides every classed action of the session. The Shield keeps the sessio
 - a permitted call that completed is a `response` event, carrying its output;
 - a call that failed is an `error` event.
 
-The request being decided counts in a condition that names its own action. A window closes at its edge: a witness exactly `W` back is in. The history keeps 24 hours.
+The request being decided counts in a condition that names its own action. A window closes at its edge: a witness exactly `W` back is in. A window inside another starts at the outer one's witness, so the two add up: the history keeps 72 hours, three windows of 24 hours being the furthest a set reads.
+
+The history also holds a count: its last 10,000 events, about 5,000 calls decided and completed. When one more arrives the oldest leaves. A set whose windows read back to an event that left cannot decide, and the Shield refuses each call it decides, in a sentence that says so — a history short of what a condition reads could permit what the whole would forbid. A set whose windows are shorter than that is not affected, and the refusals stop once what left is further back than the set reads. A host sets the count with `Shield(history=…)`.
+
+And it holds a size. A call's arguments and its output are held whole up to 4,096 characters. Above that, each string longer than 256 characters (and each list that holds one) is held as its digest, and arguments still too large as one digest. A predicate that reads a field held as a digest — `input.content` of a large write — cannot be decided: the Shield refuses the call in a sentence that names the field and the earlier call, rather than read the field as absent, which could permit what the whole would forbid. The other fields of that event are read as before, and so is the request being decided, whatever it weighs. The refusals stop once the event is further back than the set reads.
 
 An enforced deny wins over any rule. In `log_only` mode, the decision's `temporal` field records what the set would have refused, and the rules decide as usual.
 
@@ -189,7 +193,7 @@ $ agent-shield dogwood use --clear --policy agent-shield.yaml
 agent-shield.yaml: the session document holds no dogwood set now; the file's comments are not kept
 ```
 
-`agent-shield run` and `serve` also take `--dogwood FILE.dw` and `--dogwood-mode enforce|log_only`. The set is then enforced for that run, in the strictest document, without changing the file. Both refuse it when a document already holds a set. `serve` also refuses it with `--bridge` and when registered, because a registered Shield takes its documents from IAM.
+`agent-shield run` and `server` also take `--dogwood FILE.dw` and `--dogwood-mode enforce|log_only`. The set is then enforced for that run, in the strictest document, without changing the file. Both refuse it when a document already holds a set. `server` also refuses it with `--bridge` and when registered, because a registered Shield takes its documents from IAM.
 
 ### `assign`
 
@@ -245,7 +249,7 @@ Dogwood's interpreter is a reference: its own README says it is not a production
 
 - **identity:** the principal is the account running a standalone Shield, or the service agent a registered Shield signed in as, never a name written in an event;
 - **timestamps:** the moment of each event is the Shield's clock, kept strictly increasing;
-- **the history:** one per session, written by the Shield as it decides and as calls complete, and bounded at 24 hours;
+- **the history:** one per session, written by the Shield as it decides and as calls complete, bounded at 72 hours, at 10,000 events and at 4,096 characters of arguments and of output per event (a digest above that);
 - **the audit:** every decision is a row, with the set's answer in `temporal` and the Cedar call in `cedar`.
 
 What the Shield does not read: macros (`def temporal`, `def cedar`) and `?` parameters, which refuse the set when it is read, in a sentence; information providers, which the Shield has none of; and event kinds other than `request`, `response` and `error`. A predicate on another kind is read but never matches, because the Shield's history holds none, and `replay` refuses a trace that carries one.

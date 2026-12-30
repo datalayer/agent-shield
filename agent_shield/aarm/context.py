@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -29,10 +30,15 @@ from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import Any
 
-from agent_shield.audit import redact
+from agent_shield.guardrails.credentials import redact
 from agent_shield.policy.model import Action
 
 from .receipts import GENESIS, canonical, digest
+
+#: How many entries a session's context holds: 5,000 actions put to the Shield with what each gave back.
+ENTRIES_HELD = 10_000
+#: How many distances it holds: the longest window a document may read the drift over.
+DISTANCES_HELD = 100
 
 #: File names that hold secrets: a read of one labels the session ``sensitive``.
 SENSITIVE_NAMES = (
@@ -179,23 +185,53 @@ def _entry_hash(body: Mapping[str, Any]) -> str:
 
 @dataclass
 class SessionContext:
-    """The session's accumulated context: what the policy engine is given at every action."""
+    """The session's accumulated context: what the policy engine is given at every action.
+
+    It holds ``limit`` entries at most: one more, and the oldest leaves.
+    ``lost`` counts those that left and ``anchor`` is the hash of the
+    last of them, from which the chain of the entries still held is
+    verified. Nothing a decision reads leaves with an entry: the labels
+    stay on the session, the counts go on, and the drift is read over
+    the latest distances, as many as a document may name.
+    """
 
     session_id: str | None = None
     intent: str | None = None
     labels: set[str] = field(default_factory=set)
-    entries: list[Entry] = field(default_factory=list)
-    distances: list[float] = field(default_factory=list)
+    entries: deque[Entry] = field(default_factory=deque)
+    distances: deque[float] = field(default_factory=lambda: deque(maxlen=DISTANCES_HELD))
+    limit: int = ENTRIES_HELD
+    #: How many entries are no longer held, and the hash of the last that left.
+    lost: int = 0
+    anchor: str = GENESIS
+    actions: int = 0
+    results: int = 0
+
+    def __post_init__(self) -> None:
+        if self.limit < 2:
+            raise ValueError("a context holds at least two entries: an action and what it gave back")
 
     @property
     def head(self) -> str:
-        return self.entries[-1].hash if self.entries else GENESIS
+        return self.entries[-1].hash if self.entries else self.anchor
+
+    def _add(self, entry: Entry) -> Entry:
+        entries = self.entries
+        entries.append(entry)
+        if entry.kind == "result":
+            self.results += 1
+        else:
+            self.actions += 1
+        while len(entries) > self.limit:
+            self.anchor = entries.popleft().hash
+            self.lost += 1
+        return entry
 
     def note(self, action: Action, decision: str, labels: Iterable[str], at: datetime | None = None) -> Entry:
         """An action put to the Shield, with what was decided; its labels stay only if it goes on."""
         moment = (at or datetime.now(timezone.utc)).isoformat(timespec="milliseconds")
         body = {
-            "seq": len(self.entries) + 1,
+            "seq": self.lost + len(self.entries) + 1,
             "at": moment,
             "kind": "action",
             "action": action_digest(action),
@@ -216,8 +252,7 @@ class SessionContext:
             prev=body["prev"],
             hash=_entry_hash(body),
         )
-        self.entries.append(entry)
-        return entry
+        return self._add(entry)
 
     def observe(
         self, action: Action, result: Any, decision: str, labels: Iterable[str], at: datetime | None = None
@@ -225,7 +260,7 @@ class SessionContext:
         """What an action that went on gave back: its digest and the labels found in it, in the same chain."""
         moment = (at or datetime.now(timezone.utc)).isoformat(timespec="milliseconds")
         body = {
-            "seq": len(self.entries) + 1,
+            "seq": self.lost + len(self.entries) + 1,
             "at": moment,
             "kind": "result",
             "action": action_digest(action),
@@ -249,8 +284,7 @@ class SessionContext:
             kind="result",
             output=body["output"],
         )
-        self.entries.append(entry)
-        return entry
+        return self._add(entry)
 
     def carry(self, labels: Iterable[str]) -> None:
         """Labels the session keeps from now on."""
@@ -259,8 +293,8 @@ class SessionContext:
     def verify(self) -> list[str]:
         """What is wrong with the chain; empty when no entry was changed, removed or reordered."""
         problems: list[str] = []
-        prev = GENESIS
-        for position, entry in enumerate(self.entries, start=1):
+        prev = self.anchor
+        for position, entry in enumerate(self.entries, start=self.lost + 1):
             if entry.prev != prev or entry.seq != position:
                 problems.append(f"entry {position} does not follow the entry before it")
             if _entry_hash(entry.body()) != entry.hash:
@@ -269,24 +303,36 @@ class SessionContext:
         return problems
 
     def summary(self) -> dict[str, Any]:
-        """What a receipt says of the context: how much, which labels, and the chain's head."""
-        return {
-            "entries": len(self.entries),
-            "actions": sum(1 for entry in self.entries if entry.kind == "action"),
-            "results": sum(1 for entry in self.entries if entry.kind == "result"),
+        """What a receipt says of the context: how much, which labels, the chain's head, and what left."""
+        found: dict[str, Any] = {
+            "entries": self.lost + len(self.entries),
+            "actions": self.actions,
+            "results": self.results,
             "labels": sorted(self.labels),
             "head": self.head,
         }
+        if self.lost:
+            found["lost"] = self.lost
+        return found
 
     def view(self) -> dict[str, Any]:
-        """Everything the policy engine receives: every prior action and the data classifications."""
-        return {
+        """Everything the policy engine receives: the prior actions held and the data classifications.
+
+        ``lost`` says how many earlier actions and results are no longer
+        held (their labels are), and ``anchor`` the hash the first one
+        held follows.
+        """
+        found: dict[str, Any] = {
             "session": self.session_id,
             "intent": self.intent,
             "labels": sorted(self.labels),
             "actions": [entry.to_json() for entry in self.entries],
             "head": self.head,
         }
+        if self.lost:
+            found["lost"] = self.lost
+            found["anchor"] = self.anchor
+        return found
 
 
 #: A distance between the stated intent and an action's text: 0 the same, 1 unrelated.
@@ -317,15 +363,17 @@ def action_text(action: Action) -> str:
     return " ".join(part for part in parts if part)
 
 
-def drift_of(distances: list[float], window: int) -> float:
+def drift_of(distances: Iterable[float], window: int) -> float:
     """The session's drift: the mean distance of its latest ``window`` actions."""
-    latest = distances[-window:]
+    latest = list(distances)[-window:]
     return sum(latest) / len(latest) if latest else 0.0
 
 
 __all__ = [
     "ANNOTATION_LABELS",
     "BUILT_IN_LABELS",
+    "DISTANCES_HELD",
+    "ENTRIES_HELD",
     "SENSITIVE_NAMES",
     "Distance",
     "Entry",

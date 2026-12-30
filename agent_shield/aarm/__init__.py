@@ -6,7 +6,7 @@
 
 The policy engine (``agent_shield.policy``) answers one action with *do it*,
 *ask me first* or *leave it to me*. This package is what AARM asks around
-it, the same for every host — a pydantic-ai agent, a coding agent behind the
+it, the same for every host — a pydantic-ai agent, a native agent behind the
 ACP proxy, a call through the MCP gateway; an agent on a laptop or on
 Datalayer:
 
@@ -77,13 +77,19 @@ from .mediator import (
 )
 from .receipts import (
     GENESIS,
+    MAX_SESSION_KEY_SECONDS,
+    SESSION_KEY_SECONDS,
+    LocalSessionKeys,
     LocalSigner,
     ReceiptError,
     ReceiptLog,
     RemoteSigner,
+    SessionSigner,
     Signer,
     Verification,
     canonical,
+    certificate_problem,
+    certified,
     default_key_path,
     default_receipts_path,
     digest,
@@ -107,9 +113,11 @@ __all__ = [
     "DENY",
     "FORBIDDEN",
     "GENESIS",
+    "MAX_SESSION_KEY_SECONDS",
     "MODIFY",
     "PERMITTED",
     "SENSITIVE_NAMES",
+    "SESSION_KEY_SECONDS",
     "STEP_UP",
     "Aarm",
     "AgentIdentity",
@@ -121,6 +129,7 @@ __all__ = [
     "ExecutionRefused",
     "FileDeferrals",
     "Intent",
+    "LocalSessionKeys",
     "LocalSigner",
     "Mediator",
     "MemoryDeferrals",
@@ -130,12 +139,15 @@ __all__ = [
     "ReceiptLog",
     "RemoteSigner",
     "SessionContext",
+    "SessionSigner",
     "Signer",
     "Timeouts",
     "Verification",
     "action_digest",
     "action_text",
     "canonical",
+    "certificate_problem",
+    "certified",
     "classification_of",
     "default_deferrals_path",
     "default_key_path",

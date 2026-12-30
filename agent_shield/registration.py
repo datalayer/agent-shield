@@ -11,7 +11,7 @@ exchanged at IAM's token endpoint (``POST /api/iam/v1/oauth/token``,
 ``grant_type=client_credentials``) for an access token that lasts an hour.
 ``agent-shield setup --register`` does the first exchange, to prove the key,
 and keeps the key and the token in ``credentials.yaml`` of the Shield's home,
-mode ``0600``; ``serve`` reads them, pulls its policies from IAM with the
+mode ``0600``; ``server`` reads them, pulls its policies from IAM with the
 token (:mod:`agent_shield.saas`), exports its telemetry with it
 (:mod:`agent_shield.tracing`), and exchanges the key again before the token
 expires. The key is read from the environment, never from an argument, and

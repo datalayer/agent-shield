@@ -35,7 +35,6 @@ none and a dogwood set needs one).
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -59,6 +58,7 @@ from .model import (
     Settings,
     Threshold,
 )
+from .reading import command_matches
 from .temporal import EventLog, evaluate
 
 
@@ -219,7 +219,7 @@ def _matches(rule: Rule, action: Action) -> bool:
         if action.path is None or not any(fnmatchcase(action.path, glob) for glob in rule.paths):
             return False
     if rule.commands:
-        if action.command is None or not any(re.search(pattern, action.command) for pattern in rule.commands):
+        if action.command is None or not any(command_matches(pattern, action.command) for pattern in rule.commands):
             return False
     return True
 
@@ -432,12 +432,13 @@ def _dogwood_decision(action: Action, context: Context, ordered: Sequence[Policy
     if not carrying:
         return None
     call = call_from_request(request_for(action, context))
-    history = context.history.events if context.history is not None else []
+    history = context.history.events if context.history is not None else ()
+    lost = context.history.lost if context.history is not None else None
     moment = context.now or datetime.now(timezone.utc)
     observed: list[str] = []
     permitted: list[str] = []
     for policy, dogwood in carrying:
-        answer = evaluate(dogwood.parsed, call, history, moment)
+        answer = evaluate(dogwood.parsed, call, history, moment, lost=lost)
         if answer.allowed:
             permitted.append(f"{policy.scope}: {answer.sentence}")
             continue

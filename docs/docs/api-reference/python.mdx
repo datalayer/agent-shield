@@ -104,8 +104,9 @@ The mediator: one action in, one of AARM's five decisions out, with its receipt.
 - `ExecutionRefused` — What is about to execute is not what was decided.
 - `AgentIdentity` — The agent a receipt is bound to: its id, its role, and the privileges it holds.
 - `Outcome` — What the mediator decided for one action.
-- `policy_digest`
+- `policy_digest` — The digest of a document. Kept by the document's own text, so a document changed in place is hashed again.
 - `policies_context` — The policies in force as a receipt names them: each by scope, version and hash, and one hash of all.
+- `Would` — What the documents would answer (:meth:`Mediator.would`): ``allow``, ``step_up``, ``defer`` or ``deny``.
 - `modified` — The action with every modification applied, in order.
 - `Mediator` — A session's mediator: its context, its agent's key, its receipts.
 
@@ -126,6 +127,11 @@ Receipts: every decision, signed by the agent's key and chained to the one befor
 - `default_key_path`
 - `default_receipts_path`
 - `sealed` — A receipt's body with its place in the chain, its hash and its signature.
+- `certificate_hash` — What the agent's key signs for a certificate, in hex: the SHA-256 of the domain and its canonical form
+- `certified` — A session key's certificate, signed by the agent's key (``issuer``): what IAM does on Datalayer.
+- `certificate_problem` — Why a session key's certificate does not hold, as a receipt's verifier says it; ``None`` when it does.
+- `SessionSigner` — A key made here for one session, certified once by the agent's key: it signs that session's receipts
+- `LocalSessionKeys` — Session keys certified by a key held here: a standalone Shield's, and what IAM's route does.
 - `Verification` — What verifying a log found.
 - `verify_one` — Why one receipt does not verify, or None: its hash is its own and its signature is the key's.
 - `verify` — A log verified offline: every receipt's hash and signature, and the chain from ``prev``.
@@ -218,7 +224,7 @@ The proxy: an ACP agent on the Shield's stdio, in front of the agent it launched
 
 ## `agent_shield.acp.remote`
 
-``agent-shield connect &lt;url>``: a remote Shield (``serve``) as a local stdio agent.
+``agent-shield connect &lt;url>``: a remote Shield (``server``) as a local stdio agent.
 
 - `RemoteRefused` — A remote the mirror will not connect to, said in a sentence.
 - `remote_url` — The URL checked: ``ws``/``wss``, no token in it.
@@ -226,7 +232,7 @@ The proxy: an ACP agent on the Shield's stdio, in front of the agent it launched
 
 ## `agent_shield.acp.server`
 
-``agent-shield serve``: the proxy as a server, over WebSocket and ACP Streamable HTTP.
+``agent-shield server``: the proxy as a server, over WebSocket and ACP Streamable HTTP.
 
 - `ServeRefused` — What stops the server before it listens, said in a sentence.
 - `ShieldBackend` — A connection's Shield: a proxy of its own, the SDK's agent router in front of it.
@@ -245,11 +251,51 @@ The workspace: where ``fs/*`` and ``terminal/*`` are answered.
 - `Terminals` — The terminals a session opened, each a child process in the workspace.
 - `workspace_of`
 
+## `agent_shield.approvals`
+
+Approvals: a person's answer to a call that asks first, bound to that call.
+
+
+## `agent_shield.approvals.model`
+
+An approval: one person's answer, bound to what was asked, by whom, of whom.
+
+- `ApprovalError` — An approval that cannot be made, found or answered, in a sentence.
+- `AnswerRefused` — Somebody who may not answer this approval tried to.
+- `AlreadyAnswered` — The approval was answered before: the first answer stands.
+- `ApprovalExpired` — Nobody answered in time.
+- `Principal` — Who a turn is for, or who answers: an identity a host verified, never one it was told.
+- `ToolRef` — A tool by its full name: its server, its name, and the hash of its definition.
+- `canonical` — The canonical JSON of a value: sorted keys, no spaces, whole — nothing is cut.
+- `definition_hash` — The hash of a tool's definition: its name, description, input schema and annotations, as the host has them.
+- `arguments_digest` — The SHA-256 of a call's whole arguments, in canonical form.
+- `binding_of` — What an approval is bound to, as one digest (see the module).
+- `Answerers` — Who an approval waits on: decided by the Shield from who asked and the account the agent is run as.
+- `answerers_for` — Who answers for a call, from who asked and the account the agent is run as.
+- `ApprovalRequest` — What a person is asked: one call, its scope said, bound to who asked and what.
+- `new_request` — A request for one call, bound, with who may answer it and until when.
+- `checked` — The request, once it is what it says: every store checks one it is handed before it keeps it.
+- `answer_refusal` — Why ``caller`` may not answer ``request``, in a sentence; ``None`` when they may.
+- `who_may_answer` — Whether ``caller`` may answer ``request`` (:func:`answer_refusal`).
+- `Answer` — What a person answered: approved or not, by whom, with their note.
+- `ApprovalRecord` — A request and what became of it.
+- `StandingApproval` — A tool approved for the rest of a session: who gave it, for what, until when.
+- `answered` — The record once answered, or the refusal: who may not, already answered, too late.
+- `standing_from` — The standing approval an approved ``tool`` request writes.
+
+## `agent_shield.approvals.store`
+
+Where approvals are kept: found by their binding, answered once, used once.
+
+- `ApprovalStore` — Where approvals are kept. Every method is in memory or one read: none waits on a person.
+- `MemoryApprovals` — Approvals kept in one process: dictionaries by id, by binding and by session.
+- `default_approvals_path`
+- `FileApprovals` — Approvals as JSON files in a directory only its owner reads: an agent files one, a command line answers it.
+
 ## `agent_shield.audit`
 
 The audit: every action and decision, one JSON line each, nothing secret.
 
-- `redact` — The text with every credential-looking span replaced by ``[redacted]``.
 - `redacted_row` — A row with every string of it redacted, however deep: what any audit writes, whoever keeps it.
 - `diff_summary` — A diff as the audit keeps it: its path, hash and size, never its text.
 - `default_audit_path`
@@ -275,7 +321,7 @@ The ``agent-shield`` command.
 - `yaml_checked_on`
 - `upgrade` — Move the adapters to the register's pinned versions.
 - `uninstall` — Preview what an uninstall would remove.
-- `serve` — Serve the proxy over WebSocket and ACP Streamable HTTP.
+- `server` — Serve the proxy over WebSocket and ACP Streamable HTTP.
 - `connect` — A remote Shield as a local stdio agent, for clients that only start commands.
 - `version` — The Shield's version.
 - `main`
@@ -421,6 +467,23 @@ The evidence map: AIUC-1's 55 controls, each with its collectors and its status 
 - `covering_standard` — The standard whose controls cover another's clauses, from the catalogue.
 - `answer_covered` — A clause answered through the controls that cover it: the weakest of them, bounded by the coverage.
 
+## `agent_shield.decision`
+
+The decision API: one tool call in, *allow*, *deny*, *ask* or *defer* out, with its reason and its record.
+
+- `ShieldError` — What the Shield was handed cannot be decided from, in a sentence: the call is refused.
+- `SessionEnded` — The session a decision was made in ended, or was replaced by another of its name: nothing of it is settled.
+- `CallRefused` — A call that is not made, with the decision that says why.
+- `ToolCall` — One tool call, as the host sees it before it runs.
+- `AgentSnapshot` — The agent, as much of it as a decision reads.
+- `SessionSnapshot` — The session, as much of it as a decision reads: what the host held when the call came.
+- `Decision` — What the Shield decided of one call.
+- `SessionState` — What the Shield holds of one session, from its first call to its end.
+- `SessionMediators` — The state of each session of a Shield, made at its first call and held until the session is ended.
+- `plain` — A copy of a JSON value that shares nothing that can change with the value it was made from.
+- `Shield` — Decides every tool call of a host. One per process; it holds each session's state
+- `ShieldGate` — A tool gate over a :class:`Shield`: what a host's executor of code or skills calls before each tool call.
+
 ## `agent_shield.dogwood_cli`
 
 `agent-shield dogwood`: Dogwood policy sets checked, lowered, replayed, used and assigned.
@@ -516,6 +579,76 @@ The firewall's rules: what an agent's pod may reach, and who may reach it.
 - `config_message` — A ``NFULNL_MSG_CONFIG`` request: a command, or the copy mode, for a group.
 - `Listener` — The bound group: :meth:`connections` yields each logged connection as it comes.
 
+## `agent_shield.guardrails`
+
+The checks a host runs beside the decision: text in, verdict out.
+
+
+## `agent_shield.guardrails.budget`
+
+A session's model budget: what its model requests spent, and whether the next one may go on.
+
+- `BudgetState` — What one session's model requests spent, and what the last one cost.
+
+## `agent_shield.guardrails.content`
+
+The content checks: a text in, what was found out.
+
+- `Finding` — What a check found.
+- `text_of` — A value as the text a check reads: its strings and numbers, a mapping's values, a list's items.
+- `PromptInjection` — A prompt that tries to take the agent over: to drop its instructions, to show them, to be another.
+- `PersonalData` — Personal data in a text, by kind.
+- `personal_data_in` — The kinds of personal data a value holds, as a report says them (:data:`PERSONAL_DATA`).
+- `CredentialsShown` — A credential in what is about to be shown: a secret the process holds, or what looks like one.
+- `BlockedKeywords` — Words a host does not want said: as written, as whole words, or as patterns.
+- `DataScope` — Objects and fields a tool may not be asked for, and fields it may not give back.
+- `UntrustedContent` — Instructions in what a tool gave back: a result is data, never something to follow.
+
+## `agent_shield.guardrails.credentials`
+
+Credentials are never shown: one redaction for the audit, the receipts and what a model reads.
+
+- `Shape` — What one kind of credential looks like, and what a text must hold for it to be there.
+- `is_secret_name` — Whether a variable's name says its value is a secret.
+- `hold` — Hold ``value`` as a secret: redacted wherever it would be written or shown.
+- `hold_env` — Hold the values of ``env`` whose names say they are secrets.
+- `hold_expansion` — Hold what ``$&#123;name&#125;`` expanded to in ``raw`` when it is a credential.
+- `release` — No longer hold ``value`` (a secret taken back).
+- `held_secrets` — Every secret held now, longest first: what was given to :func:`hold` and what the environment names.
+- `redact` — The text with every credential in it replaced by ``[redacted]``.
+- `redacted` — ``value`` with every credential in it redacted, its shape kept.
+- `credentials_in` — The kinds of credential a value holds, each once: a stored secret first, then by shape.
+
+## `agent_shield.guardrails.harness`
+
+The skills and guards rules for a native agent harness, through the Shield's proxy.
+
+- `guard_forms` — Each guard a harness can be held to: what it holds, and what it does not see.
+- `skill_rules` — The ``deny`` rules of one withheld skill: its folder in any skills directory, as a path or in a command.
+- `harness_home` — The home a harness reads its own skills from: its process's ``HOME``, this one's.
+- `workspace_skills` — The skill folders already there, by id.
+- `SetAsideRefused` — A withheld skill's folder that cannot be set aside: the harness does not start, nor its session.
+- `SetAside` — A withheld skill's folder a managed runtime moved out of the workspace.
+- `set_aside_place` — Where one workspace's withheld skills' folders are kept: under the Shield's home, by the workspace's path.
+- `set_aside_kept` — What this machine holds set aside: of one workspace, or of every one, with its workspace.
+- `set_aside_skills` — Set aside every withheld skill's folder, and put back those allowed again.
+- `KnownGuard` — What a host says of one guard: its name, and the Policy it extends when it is one.
+- `HarnessPermissions` — What the skills and guards rules make of one harness agent.
+- `harness_permissions` — The skills and guards rules as the documents of a harness's proxy (see the module).
+- `rules_for_harness` — The rules of a harness about to start, or to open a session.
+- `skill_named` — The withheld skill a call names in its arguments (a harness's skill tool), or ``None``.
+- `enforced_before` — How one harness is made to ask before each step, in sentences; empty when it is not.
+- `not_enforced` — What the Shield does not decide before one of the harness's steps, in sentences.
+
+## `agent_shield.host`
+
+What a host implements for the Shield: four Protocols, and nothing of the host's comes in.
+
+- `Host` — The turn under way, as the host knows it. Every answer is read from memory: none waits.
+- `Approver` — Asks a person. It is never the agent's own voice: the answer names who gave it.
+- `ToolGate` — Where a tool call is checked before it is made, whoever makes it.
+- `SessionKeys` — Whoever holds the agent's key, asked once per session to certify a key the Shield made for it.
+
 ## `agent_shield.pap`
 
 PAP through the Shield: the company role, standing in front of any agent, on PAP draft 0.4.
@@ -599,8 +732,9 @@ The authorizer port: *may this principal act on this object?*
 - `AuthorizerUnreachable` — The decision point did not answer; said in a sentence, never read as an allow.
 - `Authorizer` — A policy decision point behind the port.
 - `Authorization` — What the port answered for one action, for the decision and the audit.
-- `AllowCache` — Allows kept until their expiry; a deny is never kept.
-- `authorize` — Ask the authorizer, with the port's rules: deny wins, unreachable is a deny, allows cached.
+- `AllowCache` — Allows kept until their expiry, ``limit`` of them at most; a deny is never kept.
+- `HeldAuthorizations` — The authorizer's answers, held in memory for a decision to read: fetched before it, never by it.
+- `authorize` — Ask the authorizer, with the port's rules: deny wins, unreachable is a deny, an allow is reused.
 - `hook_for` — The hook a ``Context`` carries: one authorizer, one cache of allows.
 - `Grant` — One line of the ``local`` authorizer: who may do what to what, as patterns (fnmatch).
 - `LocalAuthorizer` — Grants in ``agent-shield.yaml`` (the ``local`` authorizer): the standalone proxy's own.
@@ -704,6 +838,7 @@ Dogwood policy sets: the parser, AgentCore's quotas and the lowering to Cedar.
 - `DogwoodSet` — A parsed policy set and its lowering.
 - `count_operators` — The temporal operators in a condition: formerly, previous, since, count and sum.
 - `windows_of` — Every window in a condition.
+- `reach_of` — How far back a condition reads, in seconds: its window and the furthest its parts read from there.
 - `normalize_uid` — An entity's uid written ``Type::"id"`` with no spaces, as the evaluator compares them.
 - `parse_temporal` — Parse the body of a ``temporal &#123; … &#125;`` block.
 - `lower` — The set as standard Cedar: each temporal clause a boolean ``context.dogwood`` slot.
@@ -820,10 +955,21 @@ What an organization lets its members' agents buy.
 - `purchase_refusal` — The refusal that needs no budget counted: a supplier not listed, a currency not the budget's.
 - `decide_purchase` — Decide one purchase against the rules of the buyer's organizations.
 
+## `agent_shield.policy.reading`
+
+A command line that only reads the workspace: every word of it understood, or it is not one.
+
+- `Reading` — What one reading program is understood to take: nothing else is a reading command.
+- `reads_only` — Whether a command line only reads the workspace (see the module): every word understood, or ``False``.
+- `command_matches` — Whether a command line is one a Rule's ``commands`` entry names.
+
 ## `agent_shield.policy.temporal`
 
 The temporal evaluator: a Dogwood policy set decided over the session's history.
 
+- `Digest` — What the history holds of a value too large to keep: which value it was, and how large.
+- `Unreadable` — A condition read a value of which the history holds a digest only: it cannot be decided.
+- `held` — What the history holds of a call's arguments, or of what it gave back.
 - `Event` — One event of a session: a request, a response or an error, on one call.
 - `EventLog` — A session's history: what the Shield decided and what completed, oldest first.
 - `Evaluator` — One condition at one decision: the events up to and including the current request.
@@ -885,9 +1031,92 @@ The conformance report, with the Shield report as its Shield section.
 - `lexical_state` — A Lexical editor state from the report's Markdown: headings, paragraphs, quotes, bullet lists and tables.
 - `report_json_text`
 
+## `agent_shield.rules`
+
+An agent's Rules: four behaviours, decided per tool call.
+
+
+## `agent_shield.rules.advance`
+
+*Do it if I asked*, decided from what the person approved in advance.
+
+- `AdvanceApproval` — One approval a person gave in advance: an agent, an action, to whom, until when, in their words.
+- `recipients_of` — The recipients a call's arguments name, lower-cased; `Ana &lt;ana@example.com>` is read as the address.
+- `reaches` — Whether one recipient is one an approval names: itself, its domain, or its channel.
+- `stands` — Whether an approval has not ended; one with no end, or an end nobody can read, does not stand.
+- `covers` — Whether an approval given in advance covers one call, as decided.
+- `covering` — The approval of ``agent`` covering a call, or ``None``: then the person is asked.
+
+## `agent_shield.rules.bridge`
+
+An agent's Rules, read into the Shield's policy document.
+
+- `rules_policy` — An agent's Rules on classes as a ``team``-scope policy, or ``None`` with none.
+- `shield_class` — The one class a call is decided as, from what the engine says it does.
+- `agent_document` — What an agent's Rules decide of one call, as the ``session`` document of that call.
+- `call_classes` — Every class a call is put to the documents as: the one it is decided as first (:func:`shield_class`).
+
+## `agent_shield.rules.engine`
+
+What an agent does when it calls a tool: its Rules, in four behaviours.
+
+- `Condition` — When the arguments of a call make a tool do more than its own classes.
+- `ServerActions` — What the tools of one MCP server do, as a catalogue says it.
+- `Connection` — An agent's connection to an MCP server.
+- `RuleSpec` — One rule of an agent, in its author's words.
+- `OwnTool` — A tool the agent brings itself, which says what it does.
+- `RulesSpec` — What the engine reads of an agent: its rules, its connections, its own tools.
+- `PlainConnection` — A connection to an MCP server, for a host with no spec model of its own.
+- `PlainRule` — A rule, for a host with no spec model of its own.
+- `PlainOwnTool`
+- `PlainSpec` — An agent as the engine reads it, for a host with no spec model of its own.
+- `RuleError` — A rule that cannot be read: nothing is decided from it.
+- `split_ref` — A tool reference as (server, tool): `tavily.tavily_search`, or a tool id alone.
+- `is_pattern` — Whether a tool name is a pattern: it stands for several.
+- `matches` — Whether a name matches a pattern: `*` is any run of characters, `?` any one.
+- `is_comparable` — Whether a value is one every reader compares the same way.
+- `condition_holds` — Whether the arguments of a call make a condition true.
+- `Forwarding` — Where a call of a tool that forwards mail says what it forwards, from where, and to whom.
+- `ActionTables` — The catalogue a host passes in: what every tool it knows does.
+- `addresses` — The mail addresses an argument holds — one, several separated by commas, or a list — in lower case.
+- `domain_of` — The domain of a mail address, in lower case.
+- `forwards_outside` — Whether a call forwards a message to somebody outside the organization.
+- `classes_of` — The classes of a tool, by reference; empty when nobody classed it.
+- `signs_of` — The argument of a server's tool that carries what it sends, which is
+- `is_read_only` — Whether a tool only reads. An unknown tool — no class — does not.
+- `strictest` — The most restricted of several behaviours.
+- `gives` — Whether the agent is given a tool of a server: its connection's level.
+- `RuleDecision` — What an agent does about a tool call, and why.
+- `decision_for` — What an agent does when it calls a tool, and why.
+- `behaviour_for` — What an agent does when it calls a tool: see `decision_for`.
+- `tool_behaviours` — What the agent does about every classed tool of the servers it connects to.
+- `tool_escalations` — Where what a tool is asked changes what the agent does about it.
+
+## `agent_shield.rules.session`
+
+Rules a person adds to a running session: they last as long as the session, and only tighten.
+
+- `SessionRuleRefused` — A rule that cannot be added, said in a sentence.
+- `rule_from` — A rule from what a panel sent, or a refusal naming the field.
+- `agent_widening` — Every rule of the agent that ``rule`` would loosen, in sentences; empty when it only tightens.
+- `SessionRules` — The rules of every running session of one host, by session uid.
+- `tightened` — An agent's behaviour on a call, tightened by the session's rules on its classes.
+
+## `agent_shield.rules.switches`
+
+A conversation's switches: its MCP tools and its skills, on, off, or asked first, for that conversation alone.
+
+- `SwitchRefused` — A switch that is not taken, with its status and its sentence.
+- `Offered` — What a conversation may switch: the running servers with their tools, the active skills.
+- `ConversationSwitches` — What one conversation switched: only what it switched, the rest as the agent has it.
+- `switched_off` — Whether the conversation switched a server's tool off.
+- `must_ask` — Whether the conversation said a server's tool asks first, whatever its class.
+- `skill_off` — Whether the conversation switched a skill off.
+- `enabled_tools` — An agent's tools on by server, as a conversation switched them.
+
 ## `agent_shield.saas`
 
-Managed from the SaaS: the policies pulled from IAM.
+Managed from the SaaS: the policies pulled from IAM, its authorizer, and a session's receipt key certified by it.
 
 
 ## `agent_shield.saas.authorizer`
@@ -909,17 +1138,62 @@ The policy layers a person may reach on Datalayer, read and written over HTTP.
 - `checked` — A layer's rules as they may be sent, or `LayerRefused`: what can be told without IAM.
 - `Layers` — IAM's policy layers, with the caller's key.
 
+## `agent_shield.saas.permissions`
+
+Which skills an agent may load and which guards must run, as its organization, teams and person say.
+
+- `PermissionsUnavailable` — The skills and guards rules cannot be read: nothing is made without them.
+- `permissions_path` — IAM's path for the layers of an agent when named, else of an account.
+- `skill_id` — A skill's id without its version (``github:0.0.1`` is ``github``).
+- `Layer` — One level's ``skills`` and ``guards`` rules.
+- `layer_of` — One layer as IAM serves it (``scope``, ``subject``, ``skills``, ``guards``).
+- `EffectivePermissions` — What a host applies, from every level's rules, each with the levels that said it.
+- `effective_permissions` — The effective rules of the layers IAM served, strictest level first.
+- `read_layers` — The layers IAM serves for an agent when named, else for an account (the credential's when unsaid).
+
 ## `agent_shield.saas.policies`
 
 The Shield's policy, pulled from IAM and honoured until it expires.
 
 - `shield_policies_path`
+- `shield_agent_policies_path` — IAM's path for the documents that apply to one agent.
+- `policies_socket_url` — The ``/ws`` of ai-agents at ``ai_agents_url``, which tells of a changed document.
 - `PolicyUnavailable` — No policy can be honoured: IAM did not answer and no unexpired copy is held.
 - `ServedPolicies` — What IAM answered: the documents in force, and until when they are honoured.
 - `PolicySource` — Where the documents come from: IAM over HTTP, or a fake in a test.
 - `fingerprint` — What makes two answers the same policy: the documents' content, scope-ordered.
-- `IamPolicySource` — IAM over HTTP, with the runtime's token: the one source on Datalayer.
+- `IamPolicySource` — IAM over HTTP: the one source on Datalayer, for an account's documents or for one agent's.
 - `ManagedPolicies` — The documents in force for one Shield, pulled, cached until ``expires``, fail closed.
+
+## `agent_shield.saas.receipts`
+
+A managed host's receipts, sent to the Datalayer MCP gateway, which keeps them.
+
+- `ReceiptGatewayUnconfigured` — A managed host that was not given the gateway's address: its receipts would reach nobody.
+- `cursor_path` — Where the cursor of a log is: beside it.
+- `gateway_base` — The gateway's base from its MCP endpoint (``…/mcp``).
+- `log_id_of` — A log's id for the gateway: opaque, and stable for the log — from its first receipt's hash.
+- `ReceiptSender` — Send one log's receipts to the gateway, from a cursor kept beside it (see the module).
+- `SentReceiptLog` — The Shield's log on a managed host: each receipt written wakes the sender, and is sent by its worker.
+- `gateway_state` — What reached the gateway from a log: ``None`` when nothing of this machine sends.
+
+## `agent_shield.saas.session_keys`
+
+A session's receipt key on Datalayer: IAM certifies it once, and the Shield signs under it.
+
+- `SessionKeyUnavailable` — IAM did not certify a session's key, in a sentence: the session's calls are refused until it does.
+- `session_key_url`
+- `IamSessionKeys` — IAM's route, with the host's credential read at each question.
+
+## `agent_shield.saas.tokens`
+
+What a credential says of itself: the account, the deployment, the subject a run acts as.
+
+- `claims_of` — A token's claims, read unverified; ``&#123;&#125;`` for what is not a JWT.
+- `expired` — Whether a token says it has run out; one that says nothing has not.
+- `account_of_token` — The account a token is minted for; ``""`` when it names none.
+- `deployment_of_token` — The deployment an agent's credential acts for, from its task (``deployment:&lt;uid>:&lt;ulid>``); else ``""``.
+- `subject_of` — Who a run acts as, for the authorizer: the deployment named, else the token's account, else local.
 
 ## `agent_shield.tracing`
 
@@ -941,3 +1215,8 @@ The Shield over OTEL: one trace across the chain, counts under the account.
 - `configure_export` — Export spans and counts to Datalayer's observability at ``url`` with ``token``; ``False`` without the SDK.
 - `refresh_export_token` — A new bearer for the exporters already configured (a token exchanged again); how many took it.
 - `flush_export` — Hand what is batched to the ingest now (at exit, or before a check).
+
+## `agent_shield.vocabulary`
+
+The one list of action classes: what a tool call does to the world.
+

@@ -1,0 +1,1166 @@
+{
+ "about": "What the Shield decides beside an agent's Rules, case by case: the Python package and the TypeScript one read this file and must agree on every line of it.",
+ "answerers": {
+  "about": "Who may answer an approval. `people` are identities a host verified; a request is asked by `asker` for an agent run as `run_as` and waits on `waits_on` (answerers_for). `cases`: whether `caller` may answer, and words the refusal holds. `refused`: a list of answerers a request may not carry, and words of the refusal (checked). `narrowed`: a list within the rule, and who may then answer. An agent run as an organization is answered by its owners and its admins only: an ordinary member, or a holder of any other role, never.",
+  "roles": [
+   "organization_owner",
+   "organization_admin"
+  ],
+  "people": {
+   "ana": {
+    "uid": "ana",
+    "kind": "person",
+    "account_uid": "ana",
+    "agent_uid": "",
+    "roles": [],
+    "credential": "session"
+   },
+   "bo": {
+    "uid": "bo",
+    "kind": "person",
+    "account_uid": "bo",
+    "agent_uid": "",
+    "roles": [],
+    "credential": "session"
+   },
+   "olga": {
+    "uid": "olga",
+    "kind": "person",
+    "account_uid": "acme",
+    "agent_uid": "",
+    "roles": [
+     "organization_owner"
+    ],
+    "credential": ""
+   },
+   "adam": {
+    "uid": "adam",
+    "kind": "person",
+    "account_uid": "acme",
+    "agent_uid": "",
+    "roles": [
+     "organization_admin"
+    ],
+    "credential": ""
+   },
+   "mia": {
+    "uid": "mia",
+    "kind": "person",
+    "account_uid": "acme",
+    "agent_uid": "",
+    "roles": [
+     "member"
+    ],
+    "credential": ""
+   },
+   "max": {
+    "uid": "max",
+    "kind": "person",
+    "account_uid": "acme",
+    "agent_uid": "",
+    "roles": [
+     "organization_member"
+    ],
+    "credential": ""
+   },
+   "sam": {
+    "uid": "sam",
+    "kind": "person",
+    "account_uid": "acme",
+    "agent_uid": "",
+    "roles": [
+     "organization_security_auditor"
+    ],
+    "credential": ""
+   },
+   "otto": {
+    "uid": "otto",
+    "kind": "person",
+    "account_uid": "globex",
+    "agent_uid": "",
+    "roles": [
+     "organization_owner"
+    ],
+    "credential": ""
+   },
+   "ada": {
+    "uid": "ada",
+    "kind": "person",
+    "account_uid": "globex",
+    "agent_uid": "",
+    "roles": [
+     "organization_admin"
+    ],
+    "credential": ""
+   },
+   "visitor": {
+    "uid": "v-1",
+    "kind": "visitor",
+    "account_uid": "",
+    "agent_uid": "",
+    "roles": [],
+    "credential": ""
+   },
+   "channel": {
+    "uid": "slack:C1",
+    "kind": "channel",
+    "account_uid": "",
+    "agent_uid": "",
+    "roles": [],
+    "credential": ""
+   },
+   "agent_token": {
+    "uid": "agent-1",
+    "kind": "agent",
+    "account_uid": "ana",
+    "agent_uid": "agent-1",
+    "roles": [],
+    "credential": ""
+   },
+   "minted_for_agent": {
+    "uid": "ana",
+    "kind": "person",
+    "account_uid": "ana",
+    "agent_uid": "agent-1",
+    "roles": [],
+    "credential": ""
+   },
+   "owner_minted_for_agent": {
+    "uid": "olga",
+    "kind": "person",
+    "account_uid": "acme",
+    "agent_uid": "agent-1",
+    "roles": [
+     "organization_owner"
+    ],
+    "credential": ""
+   },
+   "admin_minted_for_agent": {
+    "uid": "adam",
+    "kind": "person",
+    "account_uid": "acme",
+    "agent_uid": "agent-1",
+    "roles": [
+     "organization_admin"
+    ],
+    "credential": ""
+   },
+   "owners_agent": {
+    "uid": "olga",
+    "kind": "agent",
+    "account_uid": "acme",
+    "agent_uid": "",
+    "roles": [
+     "organization_owner"
+    ],
+    "credential": ""
+   }
+  },
+  "requests": {
+   "own": {
+    "asker": "ana",
+    "run_as": "ana",
+    "waits_on": {
+     "people": [
+      "ana"
+     ],
+     "roles": [],
+     "excludes_asker": false
+    }
+   },
+   "organization": {
+    "asker": "mia",
+    "run_as": "acme",
+    "waits_on": {
+     "people": [
+      "acme"
+     ],
+     "roles": [
+      [
+       "acme",
+       "organization_owner"
+      ],
+      [
+       "acme",
+       "organization_admin"
+      ]
+     ],
+     "excludes_asker": true
+    }
+   },
+   "owners_call": {
+    "asker": "olga",
+    "run_as": "acme",
+    "waits_on": {
+     "people": [
+      "acme"
+     ],
+     "roles": [
+      [
+       "acme",
+       "organization_owner"
+      ],
+      [
+       "acme",
+       "organization_admin"
+      ]
+     ],
+     "excludes_asker": true
+    }
+   },
+   "admins_call": {
+    "asker": "adam",
+    "run_as": "acme",
+    "waits_on": {
+     "people": [
+      "acme"
+     ],
+     "roles": [
+      [
+       "acme",
+       "organization_owner"
+      ],
+      [
+       "acme",
+       "organization_admin"
+      ]
+     ],
+     "excludes_asker": true
+    }
+   },
+   "visitors_call": {
+    "asker": "visitor",
+    "run_as": "acme",
+    "waits_on": {
+     "people": [
+      "acme"
+     ],
+     "roles": [
+      [
+       "acme",
+       "organization_owner"
+      ],
+      [
+       "acme",
+       "organization_admin"
+      ]
+     ],
+     "excludes_asker": true
+    }
+   },
+   "anothers_account": {
+    "asker": "bo",
+    "run_as": "ana",
+    "waits_on": {
+     "people": [
+      "ana"
+     ],
+     "roles": [
+      [
+       "ana",
+       "organization_owner"
+      ],
+      [
+       "ana",
+       "organization_admin"
+      ]
+     ],
+     "excludes_asker": true
+    }
+   }
+  },
+  "cases": [
+   {
+    "caller": "ana",
+    "request": "own",
+    "may": true,
+    "sentence": ""
+   },
+   {
+    "caller": "bo",
+    "request": "own",
+    "may": false,
+    "sentence": "waits on somebody else"
+   },
+   {
+    "caller": "olga",
+    "request": "own",
+    "may": false,
+    "sentence": "waits on somebody else"
+   },
+   {
+    "caller": "visitor",
+    "request": "own",
+    "may": false,
+    "sentence": "Only a person answers"
+   },
+   {
+    "caller": "channel",
+    "request": "own",
+    "may": false,
+    "sentence": "Only a person answers"
+   },
+   {
+    "caller": "agent_token",
+    "request": "own",
+    "may": false,
+    "sentence": "Only a person answers"
+   },
+   {
+    "caller": "minted_for_agent",
+    "request": "own",
+    "may": false,
+    "sentence": "A credential an agent holds never answers"
+   },
+   {
+    "caller": "olga",
+    "request": "organization",
+    "may": true,
+    "sentence": ""
+   },
+   {
+    "caller": "adam",
+    "request": "organization",
+    "may": true,
+    "sentence": ""
+   },
+   {
+    "caller": "mia",
+    "request": "organization",
+    "may": false,
+    "sentence": "Nobody approves their own call"
+   },
+   {
+    "caller": "max",
+    "request": "organization",
+    "may": false,
+    "sentence": "waits on somebody else"
+   },
+   {
+    "caller": "sam",
+    "request": "organization",
+    "may": false,
+    "sentence": "waits on somebody else"
+   },
+   {
+    "caller": "otto",
+    "request": "organization",
+    "may": false,
+    "sentence": "waits on somebody else"
+   },
+   {
+    "caller": "ada",
+    "request": "organization",
+    "may": false,
+    "sentence": "waits on somebody else"
+   },
+   {
+    "caller": "ana",
+    "request": "organization",
+    "may": false,
+    "sentence": "waits on somebody else"
+   },
+   {
+    "caller": "owner_minted_for_agent",
+    "request": "organization",
+    "may": false,
+    "sentence": "A credential an agent holds"
+   },
+   {
+    "caller": "admin_minted_for_agent",
+    "request": "organization",
+    "may": false,
+    "sentence": "A credential an agent holds"
+   },
+   {
+    "caller": "owners_agent",
+    "request": "organization",
+    "may": false,
+    "sentence": "Only a person answers"
+   },
+   {
+    "caller": "olga",
+    "request": "owners_call",
+    "may": false,
+    "sentence": "Nobody approves their own call"
+   },
+   {
+    "caller": "adam",
+    "request": "owners_call",
+    "may": true,
+    "sentence": ""
+   },
+   {
+    "caller": "adam",
+    "request": "admins_call",
+    "may": false,
+    "sentence": "Nobody approves their own call"
+   },
+   {
+    "caller": "olga",
+    "request": "admins_call",
+    "may": true,
+    "sentence": ""
+   },
+   {
+    "caller": "max",
+    "request": "owners_call",
+    "may": false,
+    "sentence": "waits on somebody else"
+   },
+   {
+    "caller": "olga",
+    "request": "visitors_call",
+    "may": true,
+    "sentence": ""
+   },
+   {
+    "caller": "adam",
+    "request": "visitors_call",
+    "may": true,
+    "sentence": ""
+   },
+   {
+    "caller": "max",
+    "request": "visitors_call",
+    "may": false,
+    "sentence": "waits on somebody else"
+   },
+   {
+    "caller": "ana",
+    "request": "anothers_account",
+    "may": true,
+    "sentence": ""
+   },
+   {
+    "caller": "bo",
+    "request": "anothers_account",
+    "may": false,
+    "sentence": "Nobody approves their own call"
+   }
+  ],
+  "refused": [
+   {
+    "request": "organization",
+    "answerers": {
+     "people": [],
+     "roles": [
+      [
+       "acme",
+       "organization_member"
+      ]
+     ],
+     "excludes_asker": true
+    },
+    "sentence": "its owners and admins"
+   },
+   {
+    "request": "organization",
+    "answerers": {
+     "people": [],
+     "roles": [
+      [
+       "acme",
+       "member"
+      ]
+     ],
+     "excludes_asker": true
+    },
+    "sentence": "its owners and admins"
+   },
+   {
+    "request": "organization",
+    "answerers": {
+     "people": [],
+     "roles": [
+      [
+       "acme",
+       "security"
+      ]
+     ],
+     "excludes_asker": true
+    },
+    "sentence": "its owners and admins"
+   },
+   {
+    "request": "organization",
+    "answerers": {
+     "people": [],
+     "roles": [
+      [
+       "acme",
+       "organization_owner"
+      ],
+      [
+       "acme",
+       "organization_member"
+      ]
+     ],
+     "excludes_asker": true
+    },
+    "sentence": "its owners and admins"
+   },
+   {
+    "request": "organization",
+    "answerers": {
+     "people": [],
+     "roles": [
+      [
+       "globex",
+       "organization_owner"
+      ]
+     ],
+     "excludes_asker": true
+    },
+    "sentence": "never on the asker"
+   },
+   {
+    "request": "organization",
+    "answerers": {
+     "people": [
+      "mia"
+     ],
+     "roles": [],
+     "excludes_asker": false
+    },
+    "sentence": "never on the asker"
+   },
+   {
+    "request": "organization",
+    "answerers": {
+     "people": [
+      "max"
+     ],
+     "roles": [
+      [
+       "acme",
+       "organization_owner"
+      ]
+     ],
+     "excludes_asker": true
+    },
+    "sentence": "names nobody but that account"
+   },
+   {
+    "request": "own",
+    "answerers": {
+     "people": [
+      "ana",
+      "eve"
+     ],
+     "roles": [],
+     "excludes_asker": false
+    },
+    "sentence": "asks that person, and nobody else"
+   },
+   {
+    "request": "own",
+    "answerers": {
+     "people": [],
+     "roles": [],
+     "excludes_asker": false
+    },
+    "sentence": "no person to ask"
+   }
+  ],
+  "narrowed": [
+   {
+    "request": "organization",
+    "answerers": {
+     "people": [],
+     "roles": [
+      [
+       "acme",
+       "organization_owner"
+      ]
+     ],
+     "excludes_asker": true
+    },
+    "may": [
+     "olga"
+    ],
+    "may_not": [
+     "adam",
+     "max",
+     "mia"
+    ]
+   },
+   {
+    "request": "organization",
+    "answerers": {
+     "people": [],
+     "roles": [
+      [
+       "acme",
+       "organization_admin"
+      ]
+     ],
+     "excludes_asker": true
+    },
+    "may": [
+     "adam"
+    ],
+    "may_not": [
+     "olga",
+     "max",
+     "mia"
+    ]
+   }
+  ]
+ },
+ "sessions": {
+  "about": "How many sessions a Shield holds: `held` in all and `per_agent` for one agent. `starts` are first calls in order, [agent, session]; `refused` are the indexes of those refused, each with the words its sentence holds; `ended` ends sessions after the starts, and `then` are further starts with what becomes of them.",
+  "cases": [
+   {
+    "held": 512,
+    "per_agent": 2,
+    "starts": [
+     [
+      "a",
+      "a:1"
+     ],
+     [
+      "a",
+      "a:2"
+     ],
+     [
+      "a",
+      "a:3"
+     ],
+     [
+      "b",
+      "b:1"
+     ],
+     [
+      "a",
+      "a:1"
+     ]
+    ],
+    "refused": {
+     "2": "holds 2 sessions of this agent"
+    },
+    "ended": [
+     [
+      "a",
+      "a:1"
+     ]
+    ],
+    "then": [
+     [
+      [
+       "a",
+       "a:3"
+      ],
+      true
+     ],
+     [
+      [
+       "a",
+       "a:4"
+      ],
+      false
+     ]
+    ]
+   },
+   {
+    "held": 3,
+    "per_agent": 2,
+    "starts": [
+     [
+      "a",
+      "a:1"
+     ],
+     [
+      "a",
+      "a:2"
+     ],
+     [
+      "b",
+      "b:1"
+     ],
+     [
+      "c",
+      "c:1"
+     ],
+     [
+      "a",
+      "a:3"
+     ]
+    ],
+    "refused": {
+     "3": "holds 3 sessions, its most",
+     "4": "holds 2 sessions of this agent"
+    },
+    "ended": [
+     [
+      "b",
+      "b:1"
+     ]
+    ],
+    "then": [
+     [
+      [
+       "c",
+       "c:1"
+      ],
+      true
+     ],
+     [
+      [
+       "a",
+       "a:3"
+      ],
+      false
+     ]
+    ]
+   }
+  ],
+  "defaults": {
+   "held": 512,
+   "per_agent": 64
+  }
+ },
+ "authorizations": {
+  "about": "The authorizer's answers, held for a decision to read. A document sends the class `send` to an authorizer; the agent's own rule does it. A timeline's steps happen at `at` seconds: `answer` sets what the authorizer says from then on (allow, deny, or down: it cannot be reached); `ready` asks it for what the next decision needs and is not held as an unexpired allow, and `asked` is how many times the authorizer was asked since the timeline began; `decide` decides the call from what is held and never asks: `verdict`, words its sentence holds, and whether the allow was reused (`cached`). `as` changes one thing of the call for that step: the principal, the account the agent is run as, the agent, the resource. An allow is held `allow_seconds`, a refusal `refusal_seconds` and never longer than an allow; `ready` asks again for anything but an unexpired allow; a decision that finds nothing held is a deny.",
+  "allow_seconds": 30,
+  "refusal_seconds": 5,
+  "held": 4096,
+  "key": [
+   "subject.type",
+   "subject.id",
+   "run_as",
+   "agent",
+   "relation",
+   "resource.type",
+   "resource.id"
+  ],
+  "timelines": [
+   {
+    "name": "an allow is reused for 30 seconds",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": false
+     },
+     {
+      "at": 10,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 10,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": true
+     },
+     {
+      "at": 29.999,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 29.999,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": true
+     },
+     {
+      "at": 30,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 30,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": false
+     }
+    ]
+   },
+   {
+    "name": "a revocation bites within 30 seconds",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "allow"
+     },
+     {
+      "at": 1,
+      "do": "answer",
+      "answer": "deny"
+     },
+     {
+      "at": 20,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 20,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": true
+     },
+     {
+      "at": 30,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 30,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "the authorizer said no"
+     }
+    ]
+   },
+   {
+    "name": "a decision with nothing held is a deny, and asks nothing",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held"
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 1,
+      "do": "decide",
+      "verdict": "allow"
+     },
+     {
+      "at": 31,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held"
+     },
+     {
+      "at": 32,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held"
+     },
+     {
+      "at": 33,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 33,
+      "do": "decide",
+      "verdict": "allow"
+     }
+    ]
+   },
+   {
+    "name": "a refusal is asked again at the next ready, so a grant is seen at the next call",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "deny"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "the authorizer said no"
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 1,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "the authorizer said no"
+     },
+     {
+      "at": 2,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 3
+     },
+     {
+      "at": 2,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": false
+     }
+    ]
+   },
+   {
+    "name": "a refusal is held five seconds, never as long as an allow",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "deny"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 4.999,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "the authorizer said no"
+     },
+     {
+      "at": 5,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held"
+     }
+    ]
+   },
+   {
+    "name": "an answer is for one principal, one run-as account, one agent and one resource",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "allow"
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held",
+      "as": {
+       "principal": "bo"
+      }
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held",
+      "as": {
+       "run_as": "acme"
+      }
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held",
+      "as": {
+       "agent": "agent-2"
+      }
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held",
+      "as": {
+       "resource": "connection:globex.example"
+      }
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 2,
+      "as": {
+       "principal": "bo"
+      }
+     },
+     {
+      "at": 1,
+      "do": "decide",
+      "verdict": "allow",
+      "as": {
+       "principal": "bo"
+      }
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 3,
+      "as": {
+       "run_as": "acme"
+      }
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 4,
+      "as": {
+       "agent": "agent-2"
+      }
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 5,
+      "as": {
+       "resource": "connection:globex.example"
+      }
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 5
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 5,
+      "as": {
+       "principal": "bo"
+      }
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 5,
+      "as": {
+       "run_as": "acme"
+      }
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 5,
+      "as": {
+       "agent": "agent-2"
+      }
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 5,
+      "as": {
+       "resource": "connection:globex.example"
+      }
+     },
+     {
+      "at": 2,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": true
+     }
+    ]
+   },
+   {
+    "name": "an authorizer that cannot be reached is a deny, and a held allow lasts its 30 seconds",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "down"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "could not be asked"
+     },
+     {
+      "at": 1,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 1,
+      "do": "decide",
+      "verdict": "allow"
+     },
+     {
+      "at": 2,
+      "do": "answer",
+      "answer": "down"
+     },
+     {
+      "at": 20,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 20,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": true
+     },
+     {
+      "at": 31,
+      "do": "ready",
+      "asked": 3
+     },
+     {
+      "at": 31,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "could not be asked"
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -73,7 +73,7 @@ COMPONENTS: tuple[Component, ...] = (
         asks="Intercept every tool invocation and normalize it into one schema before anything executes.",
         does=(
             "Every host turns what is about to happen into one Action (its kind, its class, its tool, its "
-            "resource) and puts it to the mediator first: a pydantic-ai tool call, a coding agent's "
+            "resource) and puts it to the mediator first: a pydantic-ai tool call, a native agent's "
             "permission request, a call through the MCP gateway. What cannot be decided or recorded is "
             "refused, and what executes is checked against the grant of the decision."
         ),

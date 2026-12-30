@@ -25,6 +25,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from agent_shield.firewall.model import FirewallCeiling
+from agent_shield.vocabulary import ACTION_CLASSES, ActionClass
 
 from .aarm import Aarm
 from .authorize import AuthorizerConfig
@@ -34,10 +35,6 @@ from .dogwood import DogwoodRefused, DogwoodSet, cedar_problem, parse_set
 #: team, the team before the session.
 Scope = Literal["organization", "team", "session"]
 SCOPES_STRICTEST_FIRST: tuple[Scope, ...] = ("organization", "team", "session")
-
-#: The action classes.
-ActionClass = Literal["read", "write", "send", "buy", "delete", "execute"]
-ACTION_CLASSES: tuple[ActionClass, ...] = ("read", "write", "send", "buy", "delete", "execute")
 
 #: What a decision says: *do it*, *ask me first*, *leave it to me*.
 Verdict = Literal["allow", "ask", "deny"]
@@ -78,7 +75,11 @@ class Rule(_Strict):
     )
     commands: list[str] = Field(
         default_factory=list,
-        description="Regular expressions on the whole command line; any matches.",
+        description=(
+            "Regular expressions on the whole command line, searched; any matches. One entry is a name, not an "
+            "expression: `(?!)a command that only reads the workspace` (READS_THE_WORKSPACE) names the command "
+            "lines that only read the workspace, each read as its words; as an expression it matches nothing."
+        ),
     )
     reason: str | None = Field(default=None, description="Why; shown in the sentence.")
 

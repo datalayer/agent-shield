@@ -10,11 +10,11 @@ title: AARM
 | Requirement | In the Shield |
 | --- | --- |
 | R1 Pre-execution interception | `Mediator.evaluate` before the action runs; a grant bound to the decided action's digest, checked by `check_execution`; a failure anywhere is a DENY |
-| R2 Context accumulation | `SessionContext`: a hash chain of the session's actions and the labels they left (`sensitive`, `external`, `outside`, `destructive`, `open_world`, `did:<class>`, `tool:<name>`, a host's own such as `confirmed:<what>`) |
+| R2 Context accumulation | `SessionContext`: a hash chain of the session's actions and the labels they left (`sensitive`, `external`, `outside`, `destructive`, `open_world`, `did:<class>`, `tool:<name>`, a host's own such as `confirmed:<what>`). The chain holds its last 10,000 entries; it is verified from the hash of the last that left, and the labels stay for the session's life |
 | R3 Policy evaluation with intent alignment | the policy document's `aarm.context` rules over those labels; a stricter document's refusal is never lifted; two rules that disagree defer |
 | R4 Five decisions | ALLOW, DENY, MODIFY (`aarm.modify`: redact, set, remove), STEP_UP and DEFER, both denied when their time runs out (`aarm.timeouts`) |
 | R5 Tamper-evident receipts | Ed25519 over canonical JSON, each receipt chained to the one before; `ReceiptLog`, one chain for every process of a machine |
-| R6 Identity binding | each receipt names the requester, the delegation chain, the session, the agent with its role and privileges, and the key that signed |
+| R6 Identity binding | each receipt names the requester, the delegation chain, the session, the agent with its role and privileges, and the key that signed. An agent run behind `agent-shield run` has the role `native-agent` |
 | R7 Semantic distance tracking | the drift of each action from the session's stated intent (`aarm.intent.drift`: asked about from `soft`, deferred from `hard`); the distance is lexical unless a host gives its own |
 | R8 Telemetry export | each receipt is a `shield.aarm.receipt` span event and a count of `shield.aarm.decisions`, and one JSON event in a file or to an HTTP collector where the environment names one |
 | R9 Least privilege | the grant names the class and the resource of the one action it was given for |
@@ -121,9 +121,9 @@ agent-shield aarm resolve <id> allow --by <resolver> --note "<why>"
 
 Receipts are kept in `~/.agent-shield/receipts.jsonl`, the key in `~/.agent-shield/keys/agent.ed25519` (owner only), the deferrals in `~/.agent-shield/deferrals/`; `AGENT_SHIELD_HOME` moves all three. A resolver the policy's `resolvers` does not name is refused.
 
-## Behind `run` and `serve`
+## Behind `run` and `server`
 
-Every decision of a coding agent's session is the mediator's. A step-up nobody answers in the policy's time is denied; a deferral waits for a resolver outside the session before a person is asked; a mode in which the agent stops asking (bypass, yolo, full auto, accept edits) is an action of kind `switch_mode`, decided before the agent is told, and only a rule that names that kind allows it. A coding agent runs its own tools, so an action a modification applies to is denied.
+Every decision of a native agent's session is the mediator's. A step-up nobody answers in the policy's time is denied; a deferral waits for a resolver outside the session before a person is asked; a mode in which the agent stops asking (bypass, yolo, full auto, accept edits) is an action of kind `switch_mode`, decided before the agent is told, and only a rule that names that kind allows it. A native agent runs its own tools, so an action a modification applies to is denied.
 
 A tool call the agent says and then asks permission for, or delivers twice, is one decision with one receipt: the same id in the same turn, while the call runs, contradicting nothing it was decided on. A tool call id the agent reuses names another call, decided afresh with its own receipt: in a later turn (a harness that starts its counter again each turn), once the call under that id ended, or for another kind, tool, path, command, URL or argument. The earlier call's answer, a person's included, never decides it. A permission request keeps its call's decision only when it carries no argument the call was not decided with; otherwise it is decided again.
 
@@ -131,8 +131,53 @@ A tool call the agent says and then asks permission for, or delivers twice, is o
 
 `assess(get_standard("aarm"), inputs)` answers R1 to R9: `Inputs.aarm` is the self-test's result, `Inputs.receipts` the deployment's log verified, and three facts are the host's to assert: `aarm_interception`, `aarm_agent_key`, `aarm_telemetry_export`. A requirement is met when its tests passed and the deployment's own part is there; what is missing is named.
 
+## A session's key
+
+Where the agent's key is not in the process — on Datalayer it stays in Vault's transit engine, behind IAM — asking for a signature per receipt is a network round trip per tool call. The Shield does not do that. For each session it makes an Ed25519 key in memory and asks whoever holds the agent's key, **once**, to certify it; it then signs that session's receipts itself, with no call to anybody.
+
+```python
+from agent_shield.decision import Shield
+from agent_shield.saas import IamSessionKeys
+
+shield = Shield(session_keys=IamSessionKeys(iam_url, credential_now), receipts=lambda: log)
+await shield.ready(**said)    # asks for the session's key when the session has none; nothing on later calls
+decision = shield.decide(**said)
+```
+
+**The certificate** names the agent, the session and the key, and says when it begins and ends:
+
+```json
+{
+  "v": 1, "kind": "aarm-session-key",
+  "agent": "agent-1", "session": "agent-1:s-1",
+  "key_id": "…", "public_key": "…",
+  "not_before": "2030-01-01T11:59:00.000+00:00", "expires": "2030-01-01T12:59:00.000+00:00",
+  "issuer": {"key_id": "…"},
+  "sig": {"alg": "Ed25519", "key_id": "…", "value": "…"}
+}
+```
+
+It is signed by the agent's key over the SHA-256 of `agent-shield.aarm.session-key.1`, a separator byte, and the certificate's canonical form without `sig`. A receipt signed under a session's key carries the certificate in `sig.session_key`, so one receipt verifies alone.
+
+**What a verifier checks** (`verify`, `verify_one`, `agent-shield aarm verify`), offline, holding only the agent's public keys:
+
+1. the receipt's hash is that of its content, and its signature is the session key's;
+2. the certificate is signed by the agent's key — a session's key is never taken on its own word, nor on the word of another session's key;
+3. the certificate names **the receipt's agent and the receipt's session**: a key certified for one session signs nothing for another, nor for another agent;
+4. the receipt is dated **within the certificate's life**, and that life is 24 hours at most.
+
+A receipt that fails one of them is reported with a sentence: *its key is the key of another session*, *it is dated after its session key ended*, *its session key is not signed by the agent's key*. A receipt signed directly by the agent's key, with no session key, verifies as before.
+
+**The key's life.** A session's key is asked for an hour (`Shield(session_key_seconds=…)`). Five minutes before its end the next `ready` asks for another, and the session goes on under the new one: one round trip an hour for a session that lasts. A key that ended signs nothing — a call decided under it is a `deny` saying so. `shield.end_session(agent, session)` drops the private half: the key ends with the session. It is never written to disk, so a process that restarts asks for a new one.
+
+**What it costs.** One request to the key's holder per session, off the event loop, in `ready`; then a local signature per receipt (about 30 µs), where each receipt was a request to IAM. Measured: a decision signed under a session's key takes 0.21 ms, the same as under a key in a file; one signed by a request per receipt took 0.74 ms on one machine, before any network. A receipt grows from about 1.9 kB to 2.3 kB, for the certificate it carries. Verifying costs about 0.12 ms a receipt, and a log checks each certificate's signature once, however many receipts were signed under it. A session whose key could not be had is refused in a sentence, and asked for again at the next `ready`.
+
+**What the key's holder guarantees** (IAM's route, `POST /api/iam/v1/agents/{agent}/aarm/session-key`): it certifies only for the agent the caller's credential is, only the key it is handed, for the life it bounds, and it builds what it signs itself. That a runtime can sign for its own sessions only holds once the agent's key signs receipts' hashes for nobody but the gateway: a caller that may have any hash signed could have a certificate's hash signed.
+
+A Shield that holds the agent's key itself (`signer=`, a file's) signs with it as before; `LocalSessionKeys(signer)` certifies session keys from such a key, for a host that wants one key per session there too.
+
 ## A host of its own
 
 A host gives the mediator its signer (`RemoteSigner` for a key kept in a vault), its receipts' store, its deferrals (`Deferrals` protocol) and its distance; `LocalSigner`, `ReceiptLog` and `FileDeferrals` are the local ones.
 
-**Built:** the mediator, the context with results, the class of each action, the receipts and their verification, the file and HTTP exporters and their formats (OCSF, ECS, CEF), the components' report, deferrals in files, the lexical drift, the self-test of AARM's 21 tests, the proxy's wiring, the conformance map's R1 to R9. **Not built:** a tool call a coding agent runs without asking is seen when the agent reports it, not before; MODIFY on a coding agent's own tools; an embedding-based distance; receipts locked across machines (the lock is a file lock: one machine).
+**Built:** the mediator, the context with results, the class of each action, the receipts and their verification, the file and HTTP exporters and their formats (OCSF, ECS, CEF), the components' report, deferrals in files, the lexical drift, the self-test of AARM's 21 tests, the proxy's wiring, the conformance map's R1 to R9. **Not built:** a tool call a native agent runs without asking is seen when the agent reports it, not before; MODIFY on a native agent's own tools; an embedding-based distance; receipts locked across machines (the lock is a file lock: one machine).

@@ -466,7 +466,7 @@ class ShieldProxy:
         self.receipts = receipts or ReceiptLog(home / "receipts.jsonl", persist=getattr(audit, "persist", True))
         self.deferrals: Deferrals = deferrals or FileDeferrals(home / "deferrals")
         self.agent_identity = agent or AgentIdentity(
-            id=Path(command[0]).name if command else (connect_url or "agent"), role="coding-agent"
+            id=Path(command[0]).name if command else (connect_url or "agent"), role="native-agent"
         )
         self.pinned_workspace = Workspace(workspace) if workspace is not None else None
         self.agent_env = dict(agent_env or {})
@@ -885,7 +885,7 @@ class ShieldProxy:
         A harness says a tool call, then asks permission for it, or delivers
         the same message twice: the same action of the same call is one
         decision. ``key`` is the call's (``Call.key``), never the harness's id
-        alone, so a reused id is decided afresh. A coding agent executes its own tools, so the
+        alone, so a reused id is decided afresh. A native agent executes its own tools, so the
         Shield cannot hand it a modified action (``can_modify=False``): an
         action a modification applies to is denied.
         """

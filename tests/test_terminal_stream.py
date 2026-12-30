@@ -25,7 +25,7 @@ from agent_shield.acp.server import ACP_PATH, ShieldServer
 from agent_shield.audit import AuditLog
 from agent_shield.policy import LoadedPolicy, default_policy
 
-pytest.importorskip("aiohttp", reason="`serve` needs the serve extra")
+pytest.importorskip("aiohttp", reason="`server` needs the serve extra")
 pytest.importorskip("websockets", reason="the WebSocket channel needs the websocket extra")
 
 FAKE = str(Path(__file__).parent / "fixtures" / "fake_agent.py")

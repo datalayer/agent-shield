@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from .model import ActionClass
+from agent_shield.vocabulary import CLASS_STRICTNESS, ActionClass
 
 #: ACP ``ToolKind`` → action class; ``None`` means nothing to decide.
 KIND_CLASS: dict[str, ActionClass | None] = {
@@ -63,8 +63,6 @@ PAP_TOOL_CLASSES: dict[str, ActionClass] = {
     "pap_disconnect": "write",
 }
 
-#: The strictest of several classes, for a tool that may do more than one thing.
-CLASS_STRICTNESS: tuple[ActionClass, ...] = ("read", "write", "send", "delete", "execute", "buy")
 
 
 def strictest(classes: list[str] | tuple[str, ...]) -> ActionClass | None:
