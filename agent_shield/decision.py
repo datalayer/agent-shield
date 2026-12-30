@@ -101,7 +101,7 @@ from agent_shield.policy.authorize import Authorization, AuthorizeHook, Evaluati
 from agent_shield.policy.cedar import call_from_request
 from agent_shield.policy.decide import Context, LimitState, request_for
 from agent_shield.policy.model import Action, Policy, Rule
-from agent_shield.policy.temporal import EventLog
+from agent_shield.policy.temporal import EVENTS_HELD, EventLog
 from agent_shield.rules.advance import AdvanceApproval, covering
 from agent_shield.rules.bridge import SHIELD_LABEL, agent_document, call_classes
 from agent_shield.rules.engine import (
@@ -334,9 +334,13 @@ class SessionMediators:
         deferrals: Callable[[], Deferrals] = MemoryDeferrals,
         telemetry_labels: Mapping[str, Any] | None = None,
         held: int = SESSIONS_HELD,
+        history: int = EVENTS_HELD,
     ) -> None:
         if held < 1:
             raise ShieldError("a Shield holds at least one session")
+        if history < 2:
+            raise ShieldError("a session's history holds at least two events: a call and its end")
+        self._history = history
         self._signer = signer
         self._receipts = receipts
         self._deferrals = deferrals
@@ -364,7 +368,7 @@ class SessionMediators:
             telemetry_labels=self._labels,
         )
         mediator.carry(SHIELD_LABEL)
-        held = self._held[key] = SessionState(mediator)
+        held = self._held[key] = SessionState(mediator, history=EventLog(limit=self._history))
         return held
 
     def of(self, agent: AgentIdentity, session: str) -> Mediator:
@@ -454,10 +458,16 @@ class Shield:
         telemetry_labels: Mapping[str, Any] | None = None,
         clock: Callable[[], datetime] = _now,
         sessions: int = SESSIONS_HELD,
+        history: int = EVENTS_HELD,
     ) -> None:
         self.approvals: ApprovalStore = approvals if approvals is not None else MemoryApprovals()
         self.mediators = SessionMediators(
-            signer=signer, receipts=receipts, deferrals=deferrals, telemetry_labels=telemetry_labels, held=sessions
+            signer=signer,
+            receipts=receipts,
+            deferrals=deferrals,
+            telemetry_labels=telemetry_labels,
+            held=sessions,
+            history=history,
         )
         self._authorize = authorize
         self._audit = audit

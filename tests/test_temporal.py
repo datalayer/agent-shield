@@ -32,6 +32,7 @@ from agent_shield.policy import (
     parse_policies,
     parse_set,
     request_for,
+    temporal,
 )
 
 T0 = datetime(2026, 11, 9, 9, 0, tzinfo=timezone.utc)
@@ -568,7 +569,7 @@ def test_the_strictest_scope_set_denies_first() -> None:
     assert decision.verdict == "deny" and decision.scope == "organization" and decision.rule == "org"
 
 
-def test_the_event_log_records_refusals_failures_and_keeps_24_hours() -> None:
+def test_the_event_log_records_refusals_failures_and_keeps_what_a_set_may_read() -> None:
     log = EventLog()
     call = CedarCall(principal=USER, action=DISBURSE, resource=GW, context={"input": {"a": 1}})
     log.decided("a", call, allowed=True, at=at(0))
@@ -583,8 +584,132 @@ def test_the_event_log_records_refusals_failures_and_keeps_24_hours() -> None:
     assert sum(1 for e in log.events if e.key == "c") == 1
     log.decided("d", call, allowed=True, at=at(5))  # a clock that stepped back is moved on
     assert log.events[-1].at > log.events[-2].at
+    # Three windows of 24 hours, one in another, are the furthest a set reads: nothing is kept past them.
     log.decided("e", call, allowed=True, at=at(24 * 3600 + 10))
-    assert [e.key for e in log.events] == ["e"]
+    assert log.events[0].key == "a" and log.lost is None
+    log.decided("f", call, allowed=True, at=at(3 * 24 * 3600 + 10))
+    assert [e.key for e in log.events] == ["e", "f"]
+    assert log.lost is not None and log.lost < at(24 * 3600 + 10)
+
+
+def _fill(log: EventLog, count: int, *, start: int = 0, action: str = STATUS) -> None:
+    """``count`` calls decided and completed, ten seconds apart."""
+    call = CedarCall(principal=USER, action=action, resource=GW, context={"input": {"n": 1}})
+    for n in range(start, start + count):
+        log.decided(f"k{n}", call, allowed=True, at=at(n * 10))
+        log.ended(f"k{n}", at(n * 10 + 1), ok=True, output={})
+
+
+def test_the_event_log_holds_so_many_events_and_says_what_it_lost() -> None:
+    log = EventLog(limit=6)
+    _fill(log, 3)
+    assert len(log) == 6 and log.lost is None and log.holds_since(at(0))
+    _fill(log, 2, start=3)
+    # The oldest go, whole: nothing of a call that left is still found by its key.
+    assert len(log) == 6 and [e.key for e in log.events] == ["k2", "k2", "k3", "k3", "k4", "k4"]
+    assert log.lost == at(11)
+    assert set(log._decisions) == {"k2", "k3", "k4"} and set(log._ended) == {"k2", "k3", "k4"}
+    assert not log.holds_since(at(11)) and log.holds_since(at(12))
+    # A call that left is not ended again, and ends nothing.
+    assert log.ended("k0", at(100), ok=True) is None and len(log) == 6
+    with pytest.raises(ValueError, match="at least two events"):
+        EventLog(limit=1)
+
+
+def test_a_set_says_how_far_back_it_reads() -> None:
+    plain = parse_set(PERMIT_STATUS)
+    assert plain.reach == 0
+    one = parse_set(
+        f"permit (principal, action == {DISBURSE}, resource) when temporal {{ formerly within 5m {APPROVE}::response }};"
+    )
+    assert one.reach == 300
+    nested = parse_set(
+        f"permit (principal, action == {DISBURSE}, resource) when temporal {{"
+        f" formerly within 1h (previous within 10m {APPROVE}::response) }};\n"
+        f"permit (principal, action == {STATUS}, resource) when temporal {{ formerly within 2m {APPROVE}::response }};"
+    )
+    assert nested.reach == 3600 + 600
+
+
+FIVE_MINUTES = (
+    PERMIT_STATUS
+    + PERMIT_APPROVE
+    + f"""forbid (principal, action == {DISBURSE}, resource)
+when temporal {{ formerly within 5m {APPROVE}::error }};
+permit (principal, action == {DISBURSE}, resource);"""
+)
+
+
+def test_a_set_that_reads_further_back_than_the_history_holds_cannot_decide() -> None:
+    """An approval that failed forbids the payment for five minutes: a history that lost it must not permit."""
+    parsed = parse_set(FIVE_MINUTES)
+    pay = CedarCall(principal=USER, action=DISBURSE, resource=GW, context={"input": {}})
+    log = EventLog(limit=4)
+    failed = CedarCall(principal=USER, action=APPROVE, resource=GW, context={"input": {}})
+    log.decided("bad", failed, allowed=False, at=at(0))
+    assert not evaluate(parsed, pay, log.events, at(1), lost=log.lost).allowed
+    _fill(log, 2, start=1)  # four events, 10 to 21 seconds: the refused approval is gone
+    assert [e.key for e in log.events] == ["k1", "k1", "k2", "k2"] and log.lost == at(0)
+    answer = evaluate(parsed, pay, log.events, at(30), lost=log.lost)
+    assert not answer.allowed and answer.slots == {}
+    assert "the last 5 minutes" in answer.sentence and "cannot decide" in answer.sentence
+    # Once what was lost is further back than the set reads, the set decides again.
+    assert evaluate(parsed, pay, log.events, at(301), lost=log.lost).allowed
+    # A set with no temporal clause reads no history: it decides whatever was lost.
+    assert evaluate(
+        parse_set(PERMIT_STATUS),
+        pay.__class__(principal=USER, action=STATUS, resource=GW),
+        log.events,
+        at(30),
+        lost=log.lost,
+    ).allowed
+
+
+def test_the_shield_refuses_by_a_set_whose_history_is_short() -> None:
+    policy = Policy(scope="organization", dogwood=Dogwood(policies=GUARD), rules=[Rule(name="go", decision="allow")])
+    log = EventLog(limit=2)
+    assert _shield_step([policy], log, 0, "k1", _tool(APPROVE_TOOL, claim="c1")).verdict == "allow"
+    assert _shield_step([policy], log, 10, "k2", _tool(APPROVE_TOOL, claim="c2")).verdict == "allow"
+    refused = _shield_step([policy], log, 20, "k3", _tool(PAY, claim="c1"))
+    assert refused.verdict == "deny" and refused.decided_by == "dogwood"
+    assert "cannot decide" in refused.sentence and "2 events" in refused.sentence
+
+
+def test_a_set_reads_only_as_far_back_as_its_windows() -> None:
+    """Deciding costs what the set's windows hold, not what the session holds."""
+    parsed = parse_set(FIVE_MINUTES)
+    pay = CedarCall(principal=USER, action=DISBURSE, resource=GW, context={"input": {}})
+    log = EventLog()
+    _fill(log, 500)  # 5,000 seconds of history
+    read: list[int] = []
+    real = temporal.Evaluator
+
+    class Counted(real):  # type: ignore[misc, valid-type]
+        def __init__(self, events, call) -> None:
+            read.append(len(events))
+            super().__init__(events, call)
+
+    temporal.Evaluator = Counted  # type: ignore[misc]
+    try:
+        assert evaluate(parsed, pay, log.events, at(5000)).allowed
+    finally:
+        temporal.Evaluator = real  # type: ignore[misc]
+    # Thirty calls in five minutes, two events each, and the request itself.
+    assert read == [61]
+
+
+def test_windows_one_in_another_read_past_one_day() -> None:
+    text = (
+        PERMIT_APPROVE
+        + f"""permit (principal, action == {DISBURSE}, resource == {GW})
+when temporal {{ formerly within 24h (formerly within 24h {APPROVE}::response) }};"""
+    )
+    s = Session(text)
+    assert s.parsed.reach == 48 * 3600
+    assert s.request(0, APPROVE) == "ALLOW"
+    assert s.request(20 * 3600, APPROVE.replace("approve_claim", "get_claim_status")) == "DENY"
+    assert s.request(30 * 3600, DISBURSE) == "ALLOW"
+    assert s.request(49 * 3600, DISBURSE) == "DENY"
 
 
 def test_without_cedarpy_the_set_refuses_in_a_sentence(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -771,6 +771,7 @@ Dogwood policy sets: the parser, AgentCore's quotas and the lowering to Cedar.
 - `DogwoodSet` — A parsed policy set and its lowering.
 - `count_operators` — The temporal operators in a condition: formerly, previous, since, count and sum.
 - `windows_of` — Every window in a condition.
+- `reach_of` — How far back a condition reads, in seconds: its window and the furthest its parts read from there.
 - `normalize_uid` — An entity's uid written ``Type::"id"`` with no spaces, as the evaluator compares them.
 - `parse_temporal` — Parse the body of a ``temporal &#123; … &#125;`` block.
 - `lower` — The set as standard Cedar: each temporal clause a boolean ``context.dogwood`` slot.

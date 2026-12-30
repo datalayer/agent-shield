@@ -33,13 +33,15 @@ action is let through to the rules — AgentCore's ``LOG_ONLY``.
 from __future__ import annotations
 
 import json
+from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from .cedar import CedarCall, Dec, Ext, Uid, cedar_decide, number, ten_thousandths
 from .dogwood import (
+    MAX_TEMPORAL_OPERATORS,
     MAX_WINDOW_SECONDS,
     SLOT_RECORD,
     Agg,
@@ -64,8 +66,10 @@ from .dogwood import (
 )
 
 EventKind = Literal["request", "response", "error"]
-#: How long the log keeps an event: no window looks further back.
-HORIZON = timedelta(seconds=MAX_WINDOW_SECONDS)
+#: How long the log keeps an event: no set reads further back (its most windows, one in another).
+HORIZON = timedelta(seconds=MAX_TEMPORAL_OPERATORS * MAX_WINDOW_SECONDS)
+#: How many events a session's log holds: 5,000 calls decided and completed.
+EVENTS_HELD = 10_000
 _I64 = (-(2**63), 2**63 - 1)
 
 
@@ -131,17 +135,29 @@ class EventLog:
     """A session's history: what the Shield decided and what completed, oldest first.
 
     Timestamps are kept strictly increasing (a clock that steps back is
-    read as the last moment plus a microsecond), and events older than the
-    24-hour horizon are dropped as new ones arrive.
+    read as the last moment plus a microsecond).
+
+    The log is bounded twice. Events older than the horizon — the furthest
+    a set may read — are dropped as new ones arrive. And it holds ``limit``
+    events at most: one more, and the oldest goes. ``lost`` is the moment
+    of the latest event that left: a set whose windows read back to that
+    moment or before it no longer has the whole of what it reads, and
+    refuses (:func:`evaluate`). A set that reads a shorter time back
+    decides as before.
 
     A call's decision and its end are found by the call's key, in one
-    lookup: recording an event costs the same at the session's first call
-    and at its ten-thousandth.
+    lookup, and the oldest event leaves in one step: recording an event
+    costs the same at the session's first call and at its hundred-thousandth.
     """
 
-    def __init__(self, horizon: timedelta = HORIZON) -> None:
+    def __init__(self, horizon: timedelta = HORIZON, limit: int = EVENTS_HELD) -> None:
+        if limit < 2:
+            raise ValueError("a history holds at least two events: a call and its end")
         self.horizon = horizon
-        self.events: list[Event] = []
+        self.limit = limit
+        self.events: deque[Event] = deque()
+        self.lost: datetime | None = None
+        """The moment of the latest event no longer held; ``None`` while nothing left."""
         # By key: the call's decisions (its request or its error, and the error it ended with), and its end.
         self._decisions: dict[str, list[Event]] = {}
         self._ended: dict[str, Event] = {}
@@ -149,22 +165,30 @@ class EventLog:
     def __len__(self) -> int:
         return len(self.events)
 
+    def holds_since(self, moment: datetime) -> bool:
+        """Whether every event from ``moment`` on is still held."""
+        return self.lost is None or self.lost < moment
+
     def _moment(self, at: datetime) -> datetime:
         if self.events and at <= self.events[-1].at:
             return self.events[-1].at + timedelta(microseconds=1)
         return at
 
     def _append(self, event: Event) -> Event:
-        event = Event(**{**event.__dict__, "at": self._moment(event.at)})
-        self.events.append(event)
+        """Add an event whose moment is the log's (``_moment``); what is too old or one too many leaves."""
+        events = self.events
+        events.append(event)
         cut = event.at - self.horizon
-        while self.events and self.events[0].at < cut:
-            gone = self.events.pop(0)
-            kept = [each for each in self._decisions.get(gone.key, ()) if each is not gone]
-            if kept:
-                self._decisions[gone.key] = kept
-            else:
-                self._decisions.pop(gone.key, None)
+        while len(events) > self.limit or events[0].at < cut:
+            gone = events.popleft()
+            self.lost = gone.at
+            decisions = self._decisions.get(gone.key)
+            if decisions is not None:
+                kept = [each for each in decisions if each is not gone]
+                if kept:
+                    self._decisions[gone.key] = kept
+                else:
+                    del self._decisions[gone.key]
             if self._ended.get(gone.key) is gone:
                 del self._ended[gone.key]
         return event
@@ -194,7 +218,7 @@ class EventLog:
                 action=call.action,
                 principal=call.principal,
                 resource=call.resource,
-                at=at,
+                at=self._moment(at),
                 key=key,
                 input=call.input,
             )
@@ -208,7 +232,7 @@ class EventLog:
         if kept is None or kept.kind == "error":
             return kept
         self._drop(kept)
-        event = self._append(Event(**{**kept.__dict__, "kind": "error", "at": at}))
+        event = self._append(replace(kept, kind="error", at=self._moment(at)))
         self._decisions[key] = [event]
         return event
 
@@ -223,7 +247,7 @@ class EventLog:
                 action=kept.action,
                 principal=kept.principal,
                 resource=kept.resource,
-                at=at,
+                at=self._moment(at),
                 key=key,
                 input=kept.input,
                 output=dict(output) if ok and isinstance(output, Mapping) else {},
@@ -291,7 +315,7 @@ class Evaluator:
     """One condition at one decision: the events up to and including the current request."""
 
     def __init__(self, events: Sequence[Event], call: CedarCall) -> None:
-        self.events = list(events)
+        self.events = events if isinstance(events, list) else list(events)
         self.call = call
 
     def holds(self, cond: Any) -> bool:
@@ -299,17 +323,19 @@ class Evaluator:
         return bool(self.rows(cond, len(self.events) - 1, {}))
 
     def _within(self, i: int, window_seconds: int) -> range:
+        events = self.events
+        since = events[i].at - timedelta(seconds=window_seconds)
         j = i
-        while j - 1 >= 0 and (self.events[i].at - self.events[j - 1].at).total_seconds() <= window_seconds:
+        while j > 0 and events[j - 1].at >= since:
             j -= 1
         return range(i, j - 1, -1)
 
     def rows(self, cond: Any, i: int, env: dict[str, Any]) -> list[dict[str, Any]]:
         """The assignments under which ``cond`` holds at timepoint ``i``, extending ``env``."""
-        handler = getattr(self, f"_{type(cond).__name__.lower()}", None)
+        handler = _CONDITIONS.get(type(cond))
         if handler is None:
             raise TypeError(f"{type(cond).__name__} is not a temporal condition")
-        return handler(cond, i, env)
+        return handler(self, cond, i, env)
 
     def _pred(self, cond: Pred, i: int, env: dict[str, Any]) -> list[dict[str, Any]]:
         event = self.events[i]
@@ -429,6 +455,20 @@ class Evaluator:
         return _clamp(sum(_int(values[column]) or 0 for values in tuples.values()))
 
 
+#: How each kind of condition is read.
+_CONDITIONS: dict[type, Any] = {
+    Pred: Evaluator._pred,
+    Tp: Evaluator._tp,
+    Formerly: Evaluator._formerly,
+    Previous: Evaluator._previous,
+    Since: Evaluator._since,
+    Not: Evaluator._not,
+    And: Evaluator._and,
+    Exists: Evaluator._exists,
+    Compare: Evaluator._compare,
+}
+
+
 # -- deciding a call against a set -----------------------------------------------------------
 
 
@@ -465,8 +505,27 @@ def _names(parsed: DogwoodSet, reasons: Sequence[str]) -> tuple[str, ...]:
     return tuple(names)
 
 
-def evaluate(parsed: DogwoodSet, call: CedarCall, history: Sequence[Event], at: datetime) -> TemporalAnswer:
+def _span(seconds: int) -> str:
+    for unit, name in ((3600, "hour"), (60, "minute")):
+        if seconds % unit == 0:
+            count = seconds // unit
+            return f"{count} {name}{'' if count == 1 else 's'}"
+    return f"{seconds} seconds"
+
+
+def evaluate(
+    parsed: DogwoodSet,
+    call: CedarCall,
+    history: Sequence[Event],
+    at: datetime,
+    *,
+    lost: datetime | None = None,
+) -> TemporalAnswer:
     """Decide one call: the temporal slots from the history and the current request, then Cedar.
+
+    Only the events the set's windows reach are read (``parsed.reach``), from
+    the latest back: deciding costs what the windows hold, whatever the
+    session holds.
 
     Parameters
     ----------
@@ -478,6 +537,11 @@ def evaluate(parsed: DogwoodSet, call: CedarCall, history: Sequence[Event], at: 
         The session's events before it, oldest first.
     at : datetime
         The decision's moment.
+    lost : datetime, optional
+        The moment of the latest event the history no longer holds
+        (``EventLog.lost``). A set that reads back to it or before cannot
+        decide, and the call is refused: a history that is short of what a
+        condition reads may permit what the whole would forbid.
 
     Returns
     -------
@@ -486,7 +550,22 @@ def evaluate(parsed: DogwoodSet, call: CedarCall, history: Sequence[Event], at: 
     """
     last = history[-1].at if history else None
     moment = at if last is None or at > last else last + timedelta(microseconds=1)
-    events = [*history, current_request(call, moment)]
+    since = moment - timedelta(seconds=parsed.reach)
+    if lost is not None and lost >= since:
+        return TemporalAnswer(
+            allowed=False,
+            sentence=(
+                f"the dogwood policies read the last {_span(parsed.reach)} of the session and its history holds "
+                f"its last {len(history)} events, which is less: they cannot decide {call.action} by "
+                f"{call.principal}, so it is denied"
+            ),
+        )
+    events = [current_request(call, moment)]
+    for event in reversed(history):
+        if event.at < since:
+            break
+        events.append(event)
+    events.reverse()
     evaluator = Evaluator(events, call)
     slots = {slot: evaluator.holds(cond) for slot, cond in parsed.slots()}
     answer = cedar_decide(parsed.lowered, call, {SLOT_RECORD: slots})
@@ -526,6 +605,7 @@ def evaluate(parsed: DogwoodSet, call: CedarCall, history: Sequence[Event], at: 
 
 
 __all__ = [
+    "EVENTS_HELD",
     "HORIZON",
     "MISSING",
     "Evaluator",

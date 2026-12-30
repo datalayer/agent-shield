@@ -716,6 +716,34 @@ def test_a_temporal_policy_reads_what_the_session_did(shield) -> None:
     assert decide(shield, agent=doer, session=other).verdict == "deny"
 
 
+def test_a_sessions_history_is_held_to_a_count(tmp_path) -> None:
+    signer = LocalSigner(tmp_path / "key")
+    log = ReceiptLog(tmp_path / "receipts.jsonl", persist=False)
+    with pytest.raises(ShieldError, match="at least two events"):
+        Shield(signer=lambda: signer, receipts=lambda: log, history=1)
+    small = Shield(signer=lambda: signer, receipts=lambda: log, history=4)
+    doer = replace(AGENT, spec=spec(rules=[rule(["write", "send"], "do_it")]))
+    temporal = Policy(scope="organization", dogwood=Dogwood(policies=SEND_ONLY_AFTER_A_DRAFT))
+    session = replace(SESSION, documents=(temporal,))
+    drafted = decide(small, call("draft_message", {"body": "hello"}), agent=doer, session=session)
+    small.completed(drafted, {"id": "d-1"})
+    assert decide(small, agent=doer, session=session).verdict == "allow"
+    history = small.mediators.state(AgentIdentity(id="agent-1"), session.uid).history
+    assert len(history) == 3 and history.limit == 4
+    # Two more calls: the draft's events leave the history, and the set that reads an hour back cannot decide.
+    for _ in range(2):
+        assert decide(small, call("search_messages", {"q": "x"}), agent=doer, session=session).verdict == "allow"
+    assert len(history) == 4 and history.lost is not None
+    refused = decide(small, agent=doer, session=session)
+    assert refused.verdict == "deny" and refused.by == "policy"
+    assert "cannot decide" in refused.reason and "4 events" in refused.reason
+    # A session whose documents read no history goes on at any length.
+    plain = replace(SESSION, uid="agent-1:s-9")
+    for _ in range(6):
+        assert decide(small, call("search_messages", {"q": "x"}), session=plain).verdict == "allow"
+    assert len(small.mediators.state(AgentIdentity(id="agent-1"), plain.uid).history) == 4
+
+
 def _context_allows(*classes: str) -> Policy:
     return Policy.model_validate(
         {
