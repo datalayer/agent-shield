@@ -7,7 +7,7 @@ title: The checks
 
 Beside the decision on a tool call, a host checks text: the prompt a person sent, the arguments of a call, what a tool gave back, the answer. The checks live in `agent_shield.guardrails`. They are pure functions and small objects on the standard library, with no agent framework: a text goes in, what was found comes out. What is done with it — refuse, ask, record — is the host's, from its own hooks.
 
-**Built:** the redaction and the secrets a process holds (`agent_shield.guardrails.credentials`), the content checks (`agent_shield.guardrails.content`). **Not built:** a check that asks a model; every check here is a pattern.
+**Built:** the redaction and the secrets a process holds (`agent_shield.guardrails.credentials`), the content checks (`agent_shield.guardrails.content`), a session's model budget (`agent_shield.guardrails.budget`). **Not built:** a check that asks a model; every check here is a pattern.
 
 ## Credentials
 
@@ -65,3 +65,30 @@ The five together cost 64 µs (770 µs with every pattern put to the text). A te
 ### What they do not do
 
 A check reads patterns. A prompt injection in other words, personal data in a form the patterns do not know, a secret reversed or encoded are not found. The checks lower a risk; the decision on each tool call is what holds an agent to its rules.
+
+## The model budget
+
+A policy document's limits hold a session's model to a **budget** in tokens (`limits.model_tokens`) and to a **spend** in credits (`limits.spend`, 100 credits a USD), each with a soft threshold, where the person is asked once, and a hard one, where the request is refused. `BudgetState` is what a host keeps per session to hold them. It asks no model, no price list and no network: the host gives the tokens and the price, and the decision reads what is in memory.
+
+```python
+from agent_shield.guardrails.budget import BudgetState
+
+budget = BudgetState(limits=session_limits)      # the session's own counters
+
+decision = budget.decide(documents)               # before each model request
+if decision.verdict == "deny":
+    stop(decision.sentence)
+elif decision.verdict == "ask":
+    budget.asked(decision)                        # asked once per limit and scope
+    await ask_the_person(decision.sentence)
+
+budget.spent(tokens, usd=price, model=name, run=run_id)   # after the response
+budget.reconcile(run_id, tokens_the_run_counted)          # when the run ends
+```
+
+- **The last request is the estimate.** `decide` takes what the last request cost as what the next will, and reads the limits strictest scope first.
+- **A model nobody priced cannot be held to a spend limit.** `spent(tokens, usd=None)` counts the tokens and marks the session; under a document with a spend limit the next request is a `deny` that says so, rather than a spend nobody measured. A price that is negative or not a number is no price.
+- **What is under one credit is kept.** Prices add up in USD and are counted in whole credits; the rest waits for the next request.
+- **A run that ended early is counted once.** `reconcile(run, known)` adds the tokens a run counted that no whole response was counted for (a stream left before the usage arrived, a cancelled turn), once however often the end is told. The state remembers its latest 256 runs.
+
+Deciding a request costs about 5 µs, counting a response about 1 µs.

@@ -11,7 +11,9 @@ framework: a host calls them from its own hooks.
   the one redaction of everything written or shown;
 - :mod:`.content` — a prompt that tries to take the agent over, personal
   data, a credential shown, blocked keywords, a data scope, instructions in
-  what a tool gave back.
+  what a tool gave back;
+- :mod:`.budget` — a session's model budget: what its model requests
+  spent, and whether the next one may go on.
 
 Nothing is imported here: a module is loaded when it is named.
 """

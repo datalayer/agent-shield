@@ -579,6 +579,12 @@ The firewall's rules: what an agent's pod may reach, and who may reach it.
 The checks a host runs beside the decision: text in, verdict out.
 
 
+## `agent_shield.guardrails.budget`
+
+A session's model budget: what its model requests spent, and whether the next one may go on.
+
+- `BudgetState` — What one session's model requests spent, and what the last one cost.
+
 ## `agent_shield.guardrails.content`
 
 The content checks: a text in, what was found out.
