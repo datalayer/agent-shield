@@ -614,6 +614,27 @@ Credentials are never shown: one redaction for the audit, the receipts and what 
 - `redacted` — ``value`` with every credential in it redacted, its shape kept.
 - `credentials_in` — The kinds of credential a value holds, each once: a stored secret first, then by shape.
 
+## `agent_shield.guardrails.harness`
+
+The skills and guards rules for a native agent harness, through the Shield's proxy.
+
+- `guard_forms` — Each guard a harness can be held to: what it holds, and what it does not see.
+- `skill_rules` — The ``deny`` rules of one withheld skill: its folder in any skills directory, as a path or in a command.
+- `harness_home` — The home a harness reads its own skills from: its process's ``HOME``, this one's.
+- `workspace_skills` — The skill folders already there, by id.
+- `SetAsideRefused` — A withheld skill's folder that cannot be set aside: the harness does not start, nor its session.
+- `SetAside` — A withheld skill's folder a managed runtime moved out of the workspace.
+- `set_aside_place` — Where one workspace's withheld skills' folders are kept: under the Shield's home, by the workspace's path.
+- `set_aside_kept` — What this machine holds set aside: of one workspace, or of every one, with its workspace.
+- `set_aside_skills` — Set aside every withheld skill's folder, and put back those allowed again.
+- `KnownGuard` — What a host says of one guard: its name, and the Policy it extends when it is one.
+- `HarnessPermissions` — What the skills and guards rules make of one harness agent.
+- `harness_permissions` — The skills and guards rules as the documents of a harness's proxy (see the module).
+- `rules_for_harness` — The rules of a harness about to start, or to open a session.
+- `skill_named` — The withheld skill a call names in its arguments (a harness's skill tool), or ``None``.
+- `enforced_before` — How one harness is made to ask before each step, in sentences; empty when it is not.
+- `not_enforced` — What the Shield does not decide before one of the harness's steps, in sentences.
+
 ## `agent_shield.host`
 
 What a host implements for the Shield: four Protocols, and nothing of the host's comes in.

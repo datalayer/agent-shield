@@ -13,7 +13,10 @@ framework: a host calls them from its own hooks.
   data, a credential shown, blocked keywords, a data scope, instructions in
   what a tool gave back;
 - :mod:`.budget` — a session's model budget: what its model requests
-  spent, and whether the next one may go on.
+  spent, and whether the next one may go on;
+- :mod:`.harness` — the skills and guards rules of an organization, its
+  teams and a person as the documents a native agent's harness is held to,
+  and a withheld skill's folder set aside.
 
 Nothing is imported here: a module is loaded when it is named.
 """
