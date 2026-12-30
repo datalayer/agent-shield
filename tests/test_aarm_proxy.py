@@ -84,7 +84,7 @@ async def test_every_decision_of_a_turn_is_a_signed_receipt_bound_to_the_agent(t
         assert (await channel.prompt(session.session_id, [text_block("edit")])).stop_reason == "end_turn"
     rows = _receipts(tmp_path)
     assert rows and {row["decision"] for row in rows} == {"ALLOW"}
-    assert all(row["session"] == session.session_id and row["agent"]["role"] == "coding-agent" for row in rows)
+    assert all(row["session"] == session.session_id and row["agent"]["role"] == "native-agent" for row in rows)
     assert all(row["agent"]["key_id"] == row["sig"]["key_id"] for row in rows)
     assert _verified(tmp_path)
     assert (workspace / "hello.txt").read_text() == "hello, shield\n"

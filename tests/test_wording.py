@@ -5,9 +5,9 @@
 """The words the package and its documentation use for an agent.
 
 An agent is an agent. One that brings its own harness — Claude Code, Codex,
-Copilot and the others of the register — is a native agent. Identifiers
-(``coding-agent``, a package's name) are not sentences and are left alone,
-and so is the register's page, which is written from agentspecs.
+Copilot and the others of the register — is a native agent, in sentences and
+in identifiers alike (a receipt's role is ``native-agent``). The register's
+page, which is written from agentspecs, is left alone.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED_ELSEWHERE = {ROOT / "docs" / "docs" / "harnesses" / "register.mdx"}
-SAID = re.compile(r"coding\s+agents?", re.IGNORECASE)
+SAID = re.compile(r"coding[\s_-]+agents?", re.IGNORECASE)
 
 
 def _pages() -> list[Path]:

@@ -14,7 +14,7 @@ title: AARM
 | R3 Policy evaluation with intent alignment | the policy document's `aarm.context` rules over those labels; a stricter document's refusal is never lifted; two rules that disagree defer |
 | R4 Five decisions | ALLOW, DENY, MODIFY (`aarm.modify`: redact, set, remove), STEP_UP and DEFER, both denied when their time runs out (`aarm.timeouts`) |
 | R5 Tamper-evident receipts | Ed25519 over canonical JSON, each receipt chained to the one before; `ReceiptLog`, one chain for every process of a machine |
-| R6 Identity binding | each receipt names the requester, the delegation chain, the session, the agent with its role and privileges, and the key that signed |
+| R6 Identity binding | each receipt names the requester, the delegation chain, the session, the agent with its role and privileges, and the key that signed. An agent run behind `agent-shield run` has the role `native-agent` |
 | R7 Semantic distance tracking | the drift of each action from the session's stated intent (`aarm.intent.drift`: asked about from `soft`, deferred from `hard`); the distance is lexical unless a host gives its own |
 | R8 Telemetry export | each receipt is a `shield.aarm.receipt` span event and a count of `shield.aarm.decisions`, and one JSON event in a file or to an HTTP collector where the environment names one |
 | R9 Least privilege | the grant names the class and the resource of the one action it was given for |
