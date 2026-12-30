@@ -379,7 +379,7 @@ def test_a_call_that_asks_with_no_definition_cannot_be_approved_so_it_is_refused
     assert decide(shield, call("search_messages", {}, definition="")).verdict == "allow"
 
 
-def test_with_no_authorizer_a_class_a_document_sends_to_one_is_refused(shield, tmp_path) -> None:
+async def test_with_no_authorizer_a_class_a_document_sends_to_one_is_refused(shield, tmp_path) -> None:
     document = Policy(
         scope="organization", rules=[Rule(name="reads", decision="allow", classes=["read"])], authorize=["read"]
     )
@@ -395,7 +395,12 @@ def test_with_no_authorizer_a_class_a_document_sends_to_one_is_refused(shield, t
         receipts=lambda: log,
         authorize=lambda request: Authorization(verdict="allow", reason="ok", authorizer="test"),
     )
-    assert decide(allowing, call("search_messages", {}), session=session).verdict == "allow"
+    said = {"principal": ANA, "run_as": "ana", "agent": AGENT, "session": session, "call": call("search_messages", {})}
+    # Its answer is fetched before the decision: a decision that finds none held refuses, and asks nobody.
+    unasked = allowing.decide(**said)
+    assert unasked.verdict == "deny" and "no answer of the authorizer is held" in unasked.reason
+    await allowing.ready(**said)
+    assert allowing.decide(**said).verdict == "allow"
 
 
 def test_a_decision_that_cannot_be_receipted_or_recorded_is_refused(tmp_path) -> None:

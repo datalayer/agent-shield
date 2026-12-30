@@ -12,6 +12,16 @@ and approvals given in advance (:class:`SessionSnapshot`). It makes no
 network call and reads no policy source; a host refreshes its snapshots in
 the background and passes the latest.
 
+**What comes from outside is fetched before.** ``await shield.ready(…)``,
+with what ``decide`` is about to be handed, asks the authorizer for each
+class of the call a document sends to one, off the event loop, and holds
+the answers (:class:`~agent_shield.policy.authorize.HeldAuthorizations`):
+an allow for 30 seconds, so a revocation bites within 30 seconds; a refusal
+for the decision that follows, and asked again at the next ``ready``.
+``decide`` reads what is held and asks nobody: finding nothing held, it
+refuses. A host calls the two one after the other
+(:class:`ShieldGate` does).
+
 **The arguments are taken once.** A call's arguments are copied whole as the
 decision starts, and have to be plain JSON. That copy is what the Rules
 read, what the documents may modify, what a person is shown and what the
@@ -100,7 +110,14 @@ from agent_shield.approvals.model import (
 )
 from agent_shield.approvals.model import CHANNEL as CHANNEL_KIND
 from agent_shield.approvals.store import ApprovalStore, MemoryApprovals
-from agent_shield.policy.authorize import Authorization, AuthorizeHook, EvaluationRequest, Subject
+from agent_shield.policy.authorize import (
+    Authorization,
+    AuthorizeHook,
+    AuthorizerUnreachable,
+    EvaluationRequest,
+    HeldAuthorizations,
+    Subject,
+)
 from agent_shield.policy.cedar import call_from_request
 from agent_shield.policy.decide import Context, LimitState, request_for
 from agent_shield.policy.model import Action, Policy, Rule
@@ -447,6 +464,35 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+#: What an authorizer's answer is held under: the principal (its kind and uid), the account the agent is
+#: run as, the agent, the relation asked and the resource (its type and id).
+_AuthorizationKey = tuple[str, str, str, str, str, str, str]
+
+
+def _key(request: EvaluationRequest, run_as: str, agent: str) -> _AuthorizationKey:
+    return (
+        request.subject.type,
+        request.subject.id,
+        run_as,
+        agent,
+        request.relation,
+        request.resource.type,
+        request.resource.id,
+    )
+
+
+def _action(call: ToolCall, action_class: str, arguments: dict[str, Any]) -> Action:
+    """A call as the documents and the authorizer read it."""
+    return Action(
+        kind="mcp" if call.server else "tool",
+        action_class=action_class,
+        title=f"`{call.ref}`",
+        tool=f"{call.server}___{call.name}" if call.server else call.name,
+        input=arguments,
+        resource=call.resource,
+    )
+
+
 @lru_cache(maxsize=1024)
 def _call_document(verdict: str, classes: tuple[str, ...], rule: str, final: bool) -> Policy:
     """A call's own document, kept: the same few are read at every call, and never changed."""
@@ -467,7 +513,11 @@ class Shield:
         Where approvals are kept; in memory unless the host gives its own.
     authorize : AuthorizeHook, optional
         The authorizer the documents send some classes to. With none, every
-        class a document names under ``authorize`` is refused.
+        class a document names under ``authorize`` is refused. It is asked
+        by :meth:`ready`, on a worker thread, never by :meth:`decide`.
+    authorizations : HeldAuthorizations, optional
+        Where its answers are held: an allow for 30 seconds, 4,096 answers
+        at most, unless the host gives its own.
     audit : Callable[[Mapping], None], optional
         The sink of every decision's record (``Host.record``). When it
         raises, the call is refused.
@@ -489,6 +539,7 @@ class Shield:
         receipts: Callable[[], ReceiptLog],
         approvals: ApprovalStore | None = None,
         authorize: AuthorizeHook | None = None,
+        authorizations: HeldAuthorizations | None = None,
         audit: Callable[[Mapping[str, Any]], None] | None = None,
         deferrals: Callable[[], Deferrals] = MemoryDeferrals,
         telemetry_labels: Mapping[str, Any] | None = None,
@@ -508,8 +559,93 @@ class Shield:
             history=history,
         )
         self._authorize = authorize
+        self.authorizations = authorizations if authorizations is not None else HeldAuthorizations()
+        self._asking: dict[_AuthorizationKey, asyncio.Future[None]] = {}
         self._audit = audit
         self._clock = clock
+
+    # -- before deciding -----------------------------------------------------
+
+    async def ready(
+        self,
+        *,
+        principal: Principal,
+        run_as: str,
+        agent: AgentSnapshot,
+        session: SessionSnapshot,
+        call: ToolCall,
+    ) -> None:
+        """Fetch what the decision of this call needs from outside, and hold it: awaited before :meth:`decide`.
+
+        The authorizer is asked, on a worker thread, for each class of the
+        call a document sends to one — unless an unexpired allow is held
+        for it. Calls that wait for the same answer wait for one question.
+        Never raises: what could not be fetched is not held, and the
+        decision refuses in a sentence.
+        """
+        try:
+            asked = self._to_ask(principal, run_as, agent, session, call)
+        except Exception:
+            # What cannot be read here cannot be decided either: `decide` says why.
+            return
+        if asked:
+            await asyncio.gather(*(self._ask(key, request) for key, request in asked))
+
+    def _to_ask(
+        self, principal: Principal, run_as: str, agent: AgentSnapshot, session: SessionSnapshot, call: ToolCall
+    ) -> list[tuple[_AuthorizationKey, EvaluationRequest]]:
+        """What the decision would ask the authorizer and does not hold as an unexpired allow."""
+        if self._authorize is None or not session.documents:
+            return []
+        sent = {item for policy in session.documents for item in policy.authorize}
+        if not sent:
+            return []
+        arguments = plain(call.arguments)
+        ruled = decision_for(agent.spec, call.ref, tables=agent.tables, arguments=arguments, classes=call.classes)
+        classes = [item for item in call_classes(ruled.classes, runs_code=call.runs_code) if item in sent]
+        if not classes:
+            return []
+        now = self._clock()
+        context = Context(
+            workspace=session.workspace, session_id=session.uid, subject=Subject(type=principal.kind, id=principal.uid)
+        )
+        action = _action(call, classes[0], arguments)
+        asked = []
+        for item in classes:
+            request = request_for(action.model_copy(update={"action_class": item}), context)
+            key = _key(request, run_as, agent.uid)
+            if not self.authorizations.allowed(key, now):
+                asked.append((key, request))
+        return asked
+
+    async def _ask(self, key: _AuthorizationKey, request: EvaluationRequest) -> None:
+        """One question to the authorizer, its answer held; whoever asks the same meanwhile waits for it."""
+        asking = self._asking.get(key)
+        if asking is not None:
+            await asking
+            return
+        asking = self._asking[key] = asyncio.get_running_loop().create_future()
+        try:
+            host = self._authorize
+            try:
+                answer: Any = await asyncio.to_thread(host, request)  # type: ignore[arg-type]
+                if not isinstance(answer, Authorization):
+                    answer = Authorization(
+                        verdict="deny",
+                        reason="the authorizer answered nothing the Shield reads, so nothing is authorized",
+                        authorizer=SHIELD_AUTHORIZER,
+                    )
+            except Exception as error:
+                why = str(error) if isinstance(error, AuthorizerUnreachable) else f"{type(error).__name__}: {error}"
+                answer = Authorization(
+                    verdict="deny",
+                    reason=f"the authorizer could not be asked ({why}), so nothing is authorized",
+                    authorizer=SHIELD_AUTHORIZER,
+                )
+            self.authorizations.put(key, answer, self._clock())
+        finally:
+            del self._asking[key]
+            asking.set_result(None)
 
     # -- deciding ------------------------------------------------------------
 
@@ -646,14 +782,7 @@ class Shield:
 
         # 5. The mediator: the documents in force, the session's context, the receipt.
         classes = call_classes(ruled.classes, runs_code=call.runs_code)
-        action = Action(
-            kind="mcp" if call.server else "tool",
-            action_class=classes[0],
-            title=f"`{call.ref}`",
-            tool=f"{call.server}___{call.name}" if call.server else call.name,
-            input=arguments,
-            resource=call.resource,
-        )
+        action = _action(call, classes[0], arguments)
         named = rule or "the agent's rules"
         policies = [*session.documents, _call_document(verdict, classes, named, final)]
         subject = Subject(type=principal.kind, id=principal.uid)
@@ -665,7 +794,7 @@ class Shield:
             session_id=session.uid,
             state=state.limits,
             subject=subject,
-            authorize=self._authorizer(reason if final else None, by),
+            authorize=self._authorizer(reason if final else None, by, run_as, agent.uid, now),
             history=state.history,
             now=now,
         )
@@ -773,21 +902,29 @@ class Shield:
             return f"Nobody is there, and no rule of the agent's own says `{call.ref}` may {does}: it did nothing."
         return ""
 
-    def _authorizer(self, refusal: str | None, by: str) -> AuthorizeHook:
-        """The authorize hook of one call: the Shield's final refusal first, then the host's authorizer."""
-        host = self._authorize
-        answered: dict[tuple[str, str, str], Authorization] = {}
+    def _authorizer(self, refusal: str | None, by: str, run_as: str, agent: str, now: datetime) -> AuthorizeHook:
+        """The authorize hook of one call: the Shield's final refusal first, then what is held of the
+        host's authorizer. It asks nobody: an answer that is not held is a refusal."""
+        configured = self._authorize is not None
+        held = self.authorizations
 
         def ask(request: EvaluationRequest) -> Authorization:
             if refusal is not None:
                 return Authorization(verdict="deny", reason=refusal, authorizer=f"{SHIELD_AUTHORIZER}:{by}")
-            if host is None:
+            if not configured:
                 return Authorization(verdict="deny", reason="no authorizer is configured", authorizer=SHIELD_AUTHORIZER)
-            # Asked once for a class and a resource of one call, however often the call is read.
-            asked = (request.action.name, request.resource.type, request.resource.id)
-            if asked not in answered:
-                answered[asked] = host(request)
-            return answered[asked]
+            answer = held.get(_key(request, run_as, agent), now)
+            if answer is None:
+                return Authorization(
+                    verdict="deny",
+                    reason=(
+                        f"no answer of the authorizer is held for {request.user} {request.relation} "
+                        f"{request.object}: it is asked before the call is decided (Shield.ready) and held "
+                        f"{held.ttl.total_seconds():g} seconds, so nothing is authorized"
+                    ),
+                    authorizer=SHIELD_AUTHORIZER,
+                )
+            return answer
 
         return ask
 
@@ -1128,6 +1265,7 @@ class ShieldGate:
                 call=ToolCall(name=tool, server=server, origin=self.origin),
             )
             raise CallRefused(decision) from error
+        await self.shield.ready(principal=principal, run_as=run_as, agent=agent, session=session, call=call)
         decision = self.shield.decide(principal=principal, run_as=run_as, agent=agent, session=session, call=call)
         if decision.verdict == ASK:
             decision = await self.shield.asked(decision, self.approver)

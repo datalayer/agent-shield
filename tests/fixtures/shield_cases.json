@@ -719,5 +719,448 @@
    "held": 512,
    "per_agent": 64
   }
+ },
+ "authorizations": {
+  "about": "The authorizer's answers, held for a decision to read. A document sends the class `send` to an authorizer; the agent's own rule does it. A timeline's steps happen at `at` seconds: `answer` sets what the authorizer says from then on (allow, deny, or down: it cannot be reached); `ready` asks it for what the next decision needs and is not held as an unexpired allow, and `asked` is how many times the authorizer was asked since the timeline began; `decide` decides the call from what is held and never asks: `verdict`, words its sentence holds, and whether the allow was reused (`cached`). `as` changes one thing of the call for that step: the principal, the account the agent is run as, the agent, the resource. An allow is held `allow_seconds`, a refusal `refusal_seconds` and never longer than an allow; `ready` asks again for anything but an unexpired allow; a decision that finds nothing held is a deny.",
+  "allow_seconds": 30,
+  "refusal_seconds": 5,
+  "held": 4096,
+  "key": [
+   "subject.type",
+   "subject.id",
+   "run_as",
+   "agent",
+   "relation",
+   "resource.type",
+   "resource.id"
+  ],
+  "timelines": [
+   {
+    "name": "an allow is reused for 30 seconds",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": false
+     },
+     {
+      "at": 10,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 10,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": true
+     },
+     {
+      "at": 29.999,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 29.999,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": true
+     },
+     {
+      "at": 30,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 30,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": false
+     }
+    ]
+   },
+   {
+    "name": "a revocation bites within 30 seconds",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "allow"
+     },
+     {
+      "at": 1,
+      "do": "answer",
+      "answer": "deny"
+     },
+     {
+      "at": 20,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 20,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": true
+     },
+     {
+      "at": 30,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 30,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "the authorizer said no"
+     }
+    ]
+   },
+   {
+    "name": "a decision with nothing held is a deny, and asks nothing",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held"
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 1,
+      "do": "decide",
+      "verdict": "allow"
+     },
+     {
+      "at": 31,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held"
+     },
+     {
+      "at": 32,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held"
+     },
+     {
+      "at": 33,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 33,
+      "do": "decide",
+      "verdict": "allow"
+     }
+    ]
+   },
+   {
+    "name": "a refusal is asked again at the next ready, so a grant is seen at the next call",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "deny"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "the authorizer said no"
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 1,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "the authorizer said no"
+     },
+     {
+      "at": 2,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 3
+     },
+     {
+      "at": 2,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": false
+     }
+    ]
+   },
+   {
+    "name": "a refusal is held five seconds, never as long as an allow",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "deny"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 4.999,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "the authorizer said no"
+     },
+     {
+      "at": 5,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held"
+     }
+    ]
+   },
+   {
+    "name": "an answer is for one principal, one run-as account, one agent and one resource",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "allow"
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held",
+      "as": {
+       "principal": "bo"
+      }
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held",
+      "as": {
+       "run_as": "acme"
+      }
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held",
+      "as": {
+       "agent": "agent-2"
+      }
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "no answer of the authorizer is held",
+      "as": {
+       "resource": "connection:globex.example"
+      }
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 2,
+      "as": {
+       "principal": "bo"
+      }
+     },
+     {
+      "at": 1,
+      "do": "decide",
+      "verdict": "allow",
+      "as": {
+       "principal": "bo"
+      }
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 3,
+      "as": {
+       "run_as": "acme"
+      }
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 4,
+      "as": {
+       "agent": "agent-2"
+      }
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 5,
+      "as": {
+       "resource": "connection:globex.example"
+      }
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 5
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 5,
+      "as": {
+       "principal": "bo"
+      }
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 5,
+      "as": {
+       "run_as": "acme"
+      }
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 5,
+      "as": {
+       "agent": "agent-2"
+      }
+     },
+     {
+      "at": 2,
+      "do": "ready",
+      "asked": 5,
+      "as": {
+       "resource": "connection:globex.example"
+      }
+     },
+     {
+      "at": 2,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": true
+     }
+    ]
+   },
+   {
+    "name": "an authorizer that cannot be reached is a deny, and a held allow lasts its 30 seconds",
+    "steps": [
+     {
+      "at": 0,
+      "do": "answer",
+      "answer": "down"
+     },
+     {
+      "at": 0,
+      "do": "ready",
+      "asked": 1
+     },
+     {
+      "at": 0,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "could not be asked"
+     },
+     {
+      "at": 1,
+      "do": "answer",
+      "answer": "allow"
+     },
+     {
+      "at": 1,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 1,
+      "do": "decide",
+      "verdict": "allow"
+     },
+     {
+      "at": 2,
+      "do": "answer",
+      "answer": "down"
+     },
+     {
+      "at": 20,
+      "do": "ready",
+      "asked": 2
+     },
+     {
+      "at": 20,
+      "do": "decide",
+      "verdict": "allow",
+      "cached": true
+     },
+     {
+      "at": 31,
+      "do": "ready",
+      "asked": 3
+     },
+     {
+      "at": 31,
+      "do": "decide",
+      "verdict": "deny",
+      "words": "could not be asked"
+     }
+    ]
+   }
+  ]
  }
 }

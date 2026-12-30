@@ -42,7 +42,29 @@ decision = shield.decide(
 )
 ```
 
-`decide` is synchronous and decides **in memory**. It makes no network call and reads no policy source: the host refreshes its snapshots in the background and passes the latest.
+`decide` is synchronous and decides **in memory**. It makes no network call and reads no policy source: the host refreshes its snapshots in the background and passes the latest. What a decision needs from outside is fetched before it, by `ready`.
+
+### Before the decision: `ready`
+
+```python
+said = dict(principal=principal, run_as=run_as, agent=agent, session=session, call=call)
+await shield.ready(**said)
+decision = shield.decide(**said)
+```
+
+`await shield.ready(…)` takes what `decide` is about to be handed, fetches what that decision needs from outside the process, and holds it in memory. `decide` reads what is held and asks nobody. `ready` never raises: what it could not fetch is not held, and the decision refuses in a sentence. A call that needs nothing from outside costs `ready` about a microsecond. `shield.gate(…)` calls the two one after the other.
+
+**The authorizer's answers.** When a document sends a class to an authorizer (`authorize: [send, buy]`), `ready` asks it — on a worker thread, never on the event loop — once for each class of the call that a document sends there. Calls that need the same answer at the same moment wait for one question.
+
+- **An allow is reused for 30 seconds.** Until it expires the authorizer is not asked again for the same principal, run-as account, agent, class and resource. **A revocation therefore bites within 30 seconds**: a relationship taken away in IAM stops the next call at the latest 30 seconds after the allow was given. An outage shorter than that stops nothing that was already allowed.
+- **A refusal is never reused in place of asking.** It is held 5 seconds, for the decision that follows to read its sentence, and the next `ready` asks again: a grant made during a session is seen at the next call.
+- **A decision that finds no answer held is a `deny`**: *no answer of the authorizer is held for …: it is asked before the call is decided (Shield.ready) and held 30 seconds*. A host that calls `decide` alone, on a document that sends a class to the authorizer, has that class refused.
+- **What an answer is held under** is everything it depends on: the principal (its kind and uid), the account the agent is run as, the agent, the class (as the relation asked: `can_send`) and the resource (its type and id). An answer for one person is not read for another, nor one agent's for another agent.
+- **4,096 answers are held at most** (`Shield(authorizations=HeldAuthorizations(limit=…))`). For one more, those that expired leave, then the oldest; an answer that left is asked again when it is next needed.
+
+An authorizer whose answer depends on a call's arguments is not one to hold answers of: the answer is held for the class and the resource, whatever the arguments.
+
+The same 30 seconds hold where an authorizer is asked in line — the proxy in front of a native agent (`hook_for`, `AllowCache`): an allow is reused until it expires, a refusal is asked again at the next action.
 
 **The arguments are copied when the call is decided.** `decide` takes its own copy of `call.arguments` and decides, hashes, shows and returns that copy: what the host does to its own mapping afterwards changes nothing. The arguments must be plain JSON — objects with string keys, lists, strings, numbers, booleans, `null`, no deeper than 64 levels. Anything else (a date, a set, bytes, `NaN`) is a `deny`: it could not be hashed or shown as it would run. **The host runs the tool with `decision.arguments`, never with its own mapping.**
 
@@ -131,7 +153,8 @@ Anything that fails is a `deny` with a sentence, never a call that goes on:
 - a snapshot that is missing: no principal, no run-as account, no agent, no session, documents that could not be read;
 - an unknown tool;
 - arguments that are not plain JSON;
-- a new session when the Shield already holds its most;
+- a new session when the Shield already holds its most, or its most of that agent;
+- a class a document sends to the authorizer, when no answer of the authorizer is held for it (`ready` was not awaited, or the answer expired), when the authorizer refused, or when it could not be asked;
 - a decision settled after its session ended;
 - a call that asks and has no definition hash: it cannot be approved, so it is refused;
 - a key that cannot sign, a receipt that cannot be written;
@@ -277,4 +300,4 @@ Measured on a laptop, one process, receipts kept in memory:
 
 Most of a decision is its receipt: the digests, the canonical JSON and the Ed25519 signature. The file log is locked and appended on the call, about 60 µs: a log knows the end of its chain from the receipt it wrote last, and reads the file's end again only when another process wrote to it, or when the file was started again. Arguments are read for credentials — to label the session and to show a request — at about 2 µs for 2 kB that hold none: a pattern is put to a text only when the text holds the letters the pattern needs. The cost does not grow with the session's length: the same after 50,000 calls completed in one session as at its first, the counters and the history included; recording a call in the history costs about 6 µs at any length, and the history's memory stops growing at its count; a call of two classes costs about 15 µs more than a call of one. A document with a temporal policy set adds what its windows hold, not what the session holds: about 0.12 ms for Cedar, then about 0.25 µs per event inside the windows (0.4 ms with 1,200 events in a five-minute window; 2.4 ms at the worst, a 24-hour window over a full history). Reading the documents in force is a snapshot, 0.3 µs; with an expired copy the call is refused in 30 µs and nothing is read on it, where `in_force()` held the caller for IAM's whole answer. Importing `agent_shield` costs under a millisecond and imports nothing else of the package; `agent_shield.rules` and `agent_shield.approvals` import the standard library only; `agent_shield.decision` loads the policy document, as any host that decides already does.
 
-**Built:** the decision (`Shield.decide`, `settle`, `asked`, `completed`, `gate`), the Protocols, the rules engine with its bridge, session rules, approvals given in advance and switches, the approval model with its binding and who may answer, the memory and file stores, the audit record of every decision. **Not built:** an authorizer whose answer is held in memory (a class a document sends to the authorizer still asks it on the call) and receipts signed without a round trip per receipt on a managed host; no host calls `Shield.decide` yet: a runtime's and a gateway's wiring, a store backed by a service, and the TypeScript side of the rules and approvals are not in this package.
+**Built:** the decision (`Shield.decide`, `settle`, `asked`, `completed`, `gate`), the Protocols, the rules engine with its bridge, session rules, approvals given in advance and switches, the approval model with its binding and who may answer, the memory and file stores, the audit record of every decision. **Not built:** no host calls `Shield.decide` yet: a runtime's and a gateway's wiring, a store backed by a service, and the TypeScript side of the rules and approvals are not in this package.
