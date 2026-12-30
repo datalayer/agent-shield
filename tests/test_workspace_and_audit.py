@@ -165,3 +165,73 @@ def test_a_diff_is_kept_as_hash_and_size_never_text():
     summary = diff_summary("a.py", "new text", "old")
     assert summary == {"path": "a.py", "sha256": summary["sha256"], "bytes": 8, "old_bytes": 3}
     assert "new text" not in json.dumps(summary)
+
+
+def _every_pattern(text: str) -> str:
+    """What redaction is: every pattern put to the whole text, one after another."""
+    from agent_shield.audit import _PATTERNS
+
+    for pattern in _PATTERNS:
+        text = pattern.sub((lambda m: m.group(1) + REDACTED) if pattern.groups else REDACTED, text)
+    return text
+
+
+_SHAPES = [
+    "sk-ant-api03-abcdefghijklmnop",
+    "sk-0123456789abcdefghij",
+    "AKIAIOSFODNN7EXAMPLE",
+    "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    "ghs_abcdefghijklmnop",
+    "xoxb-1234567890-abcdefghij",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop",
+    "Bearer abcdefghijklmnop",
+    "BEARER  abcdefghijklmnop",
+    "API_KEY=abcd1234",
+    "Api-Key: 'abcd1234'",
+    "client_secret = zzzz9999",
+    "ACCESS_TOKEN_2:abcd",
+    "PassWord=hunter22",
+    "passwd: hunter22",
+    "credentials=abcd",
+    # Letters a pattern that ignores case takes for s, k and i.
+    "\u017fecret=abcd1234",
+    "to\u212aen=abcd1234",
+    "credent\u0131al=abcd1234",
+    "api_\u212aEY=abcd1234 caf\u00e9",
+]
+_PLAIN = [
+    "",
+    "x" * 2000,
+    "the high light of the night: a monkey, a turkey and a keyboard",
+    "ask-first is not a key, nor is task-0123456789abcdefghij",
+    "id=op-sk-0123456789abcdefghij",
+    "eyJ alone, AKIA alone, xox alone, gh alone, sk- alone, bearer alone, token alone",
+    "a token of thanks; the secret garden; my password is long",
+    "line one\nline two\ttabbed",
+]
+
+
+def test_redaction_is_every_pattern_whatever_is_skipped():
+    """A pattern is put to a text only when the text holds what the pattern needs: the result is the same."""
+    texts = [*_SHAPES, *_PLAIN]
+    texts += [f"{before} {shape} {after}" for shape in _SHAPES for before in _PLAIN[2:5] for after in ("", "tail")]
+    texts += [f"{one} then {other}" for one in _SHAPES for other in _SHAPES]
+    texts += [shape.upper() for shape in _SHAPES] + [shape.lower() for shape in _SHAPES]
+    texts += ["caf\u00e9 au lait", "\u00e9 token=abcd1234", "na\u00efve Bearer abcdefghijkl"]
+    assert len(texts) > 350
+    for text in texts:
+        assert redact(text, environment={}) == _every_pattern(text), text
+    assert all(redact(shape, environment={}) != shape for shape in _SHAPES)
+
+
+def test_redacting_a_text_with_nothing_to_redact_costs_little():
+    import time
+
+    text = "x" * 2000
+    redact(text, environment={})
+    started = time.perf_counter()
+    for _ in range(200):
+        assert redact(text, environment={}) is text
+    each = (time.perf_counter() - started) / 200
+    # About 2 µs on a laptop; every pattern put to it was about 80 µs. The bound is loose for a slow machine.
+    assert each < 0.00003, f"{each * 1e6:.0f} µs to read 2 kB with nothing to redact"

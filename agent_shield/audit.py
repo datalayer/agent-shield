@@ -74,6 +74,19 @@ _PATTERNS = [
         r"(?i)((?:api[_-]?key|secret|token|password|passwd|credential)[A-Za-z0-9_]*\s*[=:]\s*[\"']?)([^\s\"']{4,})"
     ),
 ]
+#: For each pattern, what a text must hold for the pattern to find anything: one of these, as written, or
+#: one of those in the text lowered. A pattern is put only to a text that holds one, which costs a search
+#: of the text for a few letters where the pattern costs a try at every position.
+_NEEDS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
+    (("sk-ant-",), ()),
+    (("sk-",), ()),
+    (("AKIA",), ()),
+    (("ghp_", "gho_", "ghu_", "ghs_", "ghr_"), ()),
+    (("xox",), ()),
+    (("eyJ",), ()),
+    ((), ("bearer",)),
+    ((), ("key", "secret", "token", "passw", "credential")),
+]
 _SECRET_NAME = re.compile(r"(?i)(key|token|secret|password|passwd|credential)")
 
 
@@ -90,14 +103,27 @@ def redact(text: str, *, environment: Mapping[str, str] | None = None) -> str:
     )
     for value in sorted(values, key=len, reverse=True):
         text = text.replace(value, REDACTED)
-    for pattern in _PATTERNS:
-        if pattern.groups == 2:
-            text = pattern.sub(lambda m: m.group(1) + REDACTED, text)
-        elif pattern.groups == 1:
-            text = pattern.sub(lambda m: m.group(1) + REDACTED, text)
-        else:
-            text = pattern.sub(REDACTED, text)
+    lowered: str | None = None
+    for pattern, (as_written, any_case) in zip(_PATTERNS, _NEEDS, strict=True):
+        held = any(need in text for need in as_written)
+        if not held and any_case:
+            if not text.isascii():
+                # Outside ASCII a pattern that ignores case matches letters `lower` does not turn into
+                # these (a long s, a Kelvin sign, a dotless i): the pattern is put to the text.
+                held = True
+            else:
+                if lowered is None:
+                    lowered = text.lower()
+                held = any(need in lowered for need in any_case)
+        if not held:
+            continue
+        text = pattern.sub(_kept_then_redacted if pattern.groups else REDACTED, text)
+        lowered = None
     return text
+
+
+def _kept_then_redacted(match: re.Match[str]) -> str:
+    return match.group(1) + REDACTED
 
 
 def redacted_row(row: Mapping[str, Any], *, environment: Mapping[str, str] | None = None) -> dict[str, Any]:

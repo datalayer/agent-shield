@@ -300,3 +300,84 @@ def test_a_document_changed_in_place_is_hashed_again() -> None:
     assert policy_digest(document) == digest(document.model_dump(mode="json", exclude_none=True))
     # The digest of a value is that of its canonical form, floats written as text.
     assert digest({"b": 1.5, "a": [1, "é"]}) == digest({"a": [1, "é"], "b": 1.5})
+
+
+# -- the canonical form, whatever the value is made of ------------------------------------------
+
+
+def _values() -> dict:
+    import datetime
+    import enum
+    from collections import OrderedDict
+    from types import MappingProxyType
+
+    class Name(str):
+        pass
+
+    class Ratio(float):
+        pass
+
+    class Level(enum.IntEnum):
+        LOW = 1
+
+    class Pair(tuple):
+        pass
+
+    return {
+        "plain": {"b": [1, "two", None, True], "a": {"n": 3}},
+        "float": {"x": 1.5, "y": [0.1, -0.0]},
+        "float_subclass": {"x": Ratio(2.5)},
+        "str_subclass": {"k": Name("v"), Name("key"): 1},
+        "int_keys": {1: "a", 2: {3: "b"}},
+        "ordered": OrderedDict([("z", 1), ("a", 2)]),
+        "proxy": MappingProxyType({"a": [MappingProxyType({"b": 1})]}),
+        "sets": {"s": {3, 1, 2}, "f": frozenset({"b", "a"})},
+        "tuples": (1, (2, 3), Pair((4, 5))),
+        "enum": {"level": Level.LOW},
+        "other": {"when": datetime.date(2026, 1, 2), "b": b"bytes"},
+        "unicode": {"é": "ü", "k": "\u2028"},
+    }
+
+
+#: What each value's digest is: a receipt written before reads the same after.
+DIGESTS = {
+    "plain": "54a20b92e2543d7b08afab4cae9c04d7f9cde759fa72827aa5972ad695eeea43",
+    "float": "2db21a46a38a72c0facc3402d6e2a619fda281fd74f5296f21a59b40bcc0c61e",
+    "float_subclass": "34fd8bcb6ef56407c140b5465bd804b7ef9e0c0c84d8bb12bdc66d5f25f63328",
+    "str_subclass": "d463a359e39617efefe8dec9946280ceaf512a31d390b968015683b1eef46b15",
+    "int_keys": "9f31eb4bf46bc950d81022eca2bcd4f85acbfac60c4980f495e39d195e870aa6",
+    "ordered": "c2985c5ba6f7d2a55e768f92490ca09388e95bc4cccb9fdf11b15f4d42f93e73",
+    "proxy": "c88ec79ca52654d581389421eac76a27c3993c5862182d9c6b92b22570dbcd52",
+    "sets": "fd582651debc79879b9b76676d6025394f780d4561259a909bda696c892bb7ad",
+    "tuples": "5584688de67fb37df4246e07032010efe7942bb348f16e1ffd7f3101ce6ec47a",
+    "enum": "16a5197c426cd95602315f8e3673a9738175687f7f09d44ede8144b2a9be21f3",
+    "other": "91843a8e49a864f464838452fc20ed3191732fc7fc1e36c9419d1ee96217fb7e",
+    "unicode": "a4dffb048e31cdde7a06eac2183e33850acf3d268c47a3fc19fdf7351b7875e0",
+}
+
+
+def test_a_digest_is_the_same_whatever_the_value_is_made_of() -> None:
+    from agent_shield.aarm.receipts import digest
+
+    values = _values()
+    assert set(values) == set(DIGESTS)
+    for name, value in values.items():
+        assert digest(value) == DIGESTS[name], name
+
+
+def test_the_canonical_form_refuses_a_float_and_a_key_that_is_not_a_string_however_deep() -> None:
+    from agent_shield.aarm.receipts import ReceiptError, canonical
+
+    values = _values()
+    assert canonical(values["plain"]) == b'{"a":{"n":3},"b":[1,"two",null,true]}'
+    assert canonical(values["ordered"]) == b'{"a":2,"z":1}'
+    for name in ("float", "float_subclass"):
+        with pytest.raises(ReceiptError, match="no floating-point number"):
+            canonical(values[name])
+    with pytest.raises(ReceiptError, match="no floating-point number"):
+        canonical({"a": [{"b": (1, 2.0)}]})
+    with pytest.raises(ReceiptError, match="keys are strings"):
+        canonical(values["int_keys"])
+    with pytest.raises(ReceiptError, match="keys are strings"):
+        canonical({"a": [{"b": {2: 1}}]})
+    assert canonical(values["str_subclass"]) == b'{"k":"v","key":1}'

@@ -49,13 +49,31 @@ class ReceiptError(ValueError):
 def canonical(value: Any) -> bytes:
     """The canonical bytes of a receipt's value (RFC 8785 for what a receipt carries)."""
     _no_floats(value)
+    return _written(value)
+
+
+def _written(value: Any) -> bytes:
+    """The canonical bytes of a value known to hold no float and no key that is not a string."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def _no_floats(value: Any) -> None:
-    if isinstance(value, float):
+def _no_floats(value: Any) -> None:  # noqa: C901
+    # The plain types first, by their exact type: a receipt is made of them, and asking what a value is
+    # an instance of costs several times more. Anything else takes the general way below.
+    kind = type(value)
+    if kind is str or kind is int or kind is bool or value is None:
+        return
+    if kind is dict:
+        for key, item in value.items():
+            if type(key) is not str and not isinstance(key, str):
+                raise ReceiptError("a receipt's keys are strings")
+            _no_floats(item)
+    elif kind is list or kind is tuple:
+        for item in value:
+            _no_floats(item)
+    elif isinstance(value, float):
         raise ReceiptError("a receipt carries no floating-point number: write thousandths")
-    if isinstance(value, Mapping):
+    elif isinstance(value, Mapping):
         for key, item in value.items():
             if not isinstance(key, str):
                 raise ReceiptError("a receipt's keys are strings")
@@ -67,13 +85,21 @@ def _no_floats(value: Any) -> None:
 
 def _plain(value: Any) -> Any:
     """Any JSON-like value made canonicalizable: a float becomes its shortest text."""
+    # The plain types first, by their exact type (see `_no_floats`).
+    kind = type(value)
+    if kind is str or kind is int or kind is bool or value is None:
+        return value
+    if kind is dict:
+        return {(k if type(k) is str else str(k)): _plain(v) for k, v in value.items()}
+    if kind is list or kind is tuple:
+        return [_plain(v) for v in value]
     if isinstance(value, float):
         return {"$float": repr(value)}
     if isinstance(value, Mapping):
         return {str(k): _plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_plain(v) for v in (sorted(value, key=repr) if isinstance(value, (set, frozenset)) else value)]
-    if value is None or isinstance(value, (str, int, bool)):
+    if isinstance(value, (str, int, bool)):
         return value
     return str(value)
 
@@ -81,8 +107,7 @@ def _plain(value: Any) -> Any:
 def digest(value: Any) -> str:
     """The SHA-256 of any JSON-like value, in its canonical form."""
     # `_plain` leaves no float and no key that is not a string: the check `canonical` makes is already met.
-    plain = json.dumps(_plain(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(plain.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_written(_plain(value))).hexdigest()
 
 
 def b64(data: bytes) -> str:
@@ -177,7 +202,8 @@ def sealed(body: Mapping[str, Any], signer: Signer, prev: str) -> dict[str, Any]
     receipt = {**_plain(dict(body)), "v": RECEIPT_VERSION, "prev": prev}
     receipt.pop("hash", None)
     receipt.pop("sig", None)
-    value = hashlib.sha256(canonical(receipt)).hexdigest()
+    # Made plain above, with a version and a hash beside: the check `canonical` makes is already met.
+    value = hashlib.sha256(_written(receipt)).hexdigest()
     signature = signer.sign(bytes.fromhex(value))
     receipt["hash"] = value
     receipt["sig"] = {"alg": ALGORITHM, "key_id": signer.key_id, "value": b64(signature)}
