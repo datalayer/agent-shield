@@ -1068,6 +1068,19 @@ The policy layers a person may reach on Datalayer, read and written over HTTP.
 - `checked` — A layer's rules as they may be sent, or `LayerRefused`: what can be told without IAM.
 - `Layers` — IAM's policy layers, with the caller's key.
 
+## `agent_shield.saas.permissions`
+
+Which skills an agent may load and which guards must run, as its organization, teams and person say.
+
+- `PermissionsUnavailable` — The skills and guards rules cannot be read: nothing is made without them.
+- `permissions_path` — IAM's path for the layers of an agent when named, else of an account.
+- `skill_id` — A skill's id without its version (``github:0.0.1`` is ``github``).
+- `Layer` — One level's ``skills`` and ``guards`` rules.
+- `layer_of` — One layer as IAM serves it (``scope``, ``subject``, ``skills``, ``guards``).
+- `EffectivePermissions` — What a host applies, from every level's rules, each with the levels that said it.
+- `effective_permissions` — The effective rules of the layers IAM served, strictest level first.
+- `read_layers` — The layers IAM serves for an agent when named, else for an account (the credential's when unsaid).
+
 ## `agent_shield.saas.policies`
 
 The Shield's policy, pulled from IAM and honoured until it expires.
