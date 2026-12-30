@@ -692,12 +692,17 @@ class Shield:
             return None
         if not agent.uid or not session.uid or not isinstance(agent.uid, str) or not isinstance(session.uid, str):
             return None
-        state = self.mediators.get(agent.uid, session.uid)
-        if state is not None:
-            ends_within = getattr(state.mediator.signer, "ends_within", None)
-            if ends_within is None or not ends_within(SESSION_KEY_RENEW_SECONDS, self._clock()):
-                return None
+        if self._has_key(agent.uid, session.uid):
+            return None
         return AgentIdentity(id=agent.uid, role=agent.role, privileges=tuple(agent.privileges))
+
+    def _has_key(self, agent: str, session: str) -> bool:
+        """Whether the session is held with a key that does not end within the next five minutes."""
+        state = self.mediators.get(agent, session)
+        if state is None:
+            return False
+        ends_within = getattr(state.mediator.signer, "ends_within", None)
+        return ends_within is None or not ends_within(SESSION_KEY_RENEW_SECONDS, self._clock())
 
     async def _keyed(self, agent: AgentIdentity, session: str) -> None:
         """Ask for the session's key, once for all who wait, and make the session with it — or replace the
@@ -706,6 +711,9 @@ class Shield:
         waiting = self._keying.get(key)
         if waiting is not None:
             await waiting
+            return
+        if self._has_key(*key):
+            # Another call's key came between this one being needed and its turn.
             return
         waiting = self._keying[key] = asyncio.get_running_loop().create_future()
         try:
@@ -773,6 +781,9 @@ class Shield:
         asking = self._asking.get(key)
         if asking is not None:
             await asking
+            return
+        if self.authorizations.allowed(key, self._clock()):
+            # Another call's question was answered between this one being needed and its turn.
             return
         asking = self._asking[key] = asyncio.get_running_loop().create_future()
         try:

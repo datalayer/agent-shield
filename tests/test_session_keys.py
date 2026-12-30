@@ -290,3 +290,15 @@ def test_a_shield_signs_with_one_key_or_with_session_keys(tmp_path) -> None:
         Shield(signer=lambda: signer, session_keys=Issuer(), receipts=lambda: log)
     # With a key of its own nothing is asked for: the first decision makes the session, as before.
     assert decide(Shield(signer=lambda: signer, receipts=lambda: log), call("search_messages", {})).verdict == "allow"
+
+
+async def test_a_key_asked_for_after_another_came_is_not_asked_for_again() -> None:
+    issuer = Issuer()
+    shield, _ = a_shield(issuer)
+    identity = shield._to_key(SNAPSHOT, SESSION_SNAPSHOT)
+    assert identity is not None
+    await shield._keyed(identity, SESSION_SNAPSHOT.uid)
+    signer = shield.mediators.get("agent-1", "agent-1:s-1").mediator.signer
+    for _ in range(3):
+        await shield._keyed(identity, SESSION_SNAPSHOT.uid)
+    assert len(issuer.asked) == 1 and shield.mediators.get("agent-1", "agent-1:s-1").mediator.signer is signer

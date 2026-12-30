@@ -273,3 +273,25 @@ async def test_what_is_looked_up_is_what_was_asked(tmp_path, tool: str, resource
     asked = len(world.asked.requests)
     await world.shield.ready(**said)
     assert len(world.asked.requests) == asked and world.shield.decide(**said).verdict == "allow"
+
+
+async def test_a_question_that_starts_after_its_answer_came_is_not_asked(tmp_path) -> None:
+    """Of calls that arrive together, one that reaches the authorizer's turn after another's answer was
+    held reads that answer: the loop may run them in any order."""
+    world = World(tmp_path)
+    ((key, request),) = world.shield._to_ask(**world.said())
+    await world.shield._ask(key, request)
+    assert len(world.asked.requests) == 1
+    for _ in range(3):
+        await world.shield._ask(key, request)
+    assert len(world.asked.requests) == 1
+
+    async def late() -> None:
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await world.ready({"resource": "connection:late.example"})
+
+    await asyncio.gather(
+        *(late() for _ in range(4)), *(world.ready({"resource": "connection:late.example"}) for _ in range(4))
+    )
+    assert len(world.asked.requests) == 2
