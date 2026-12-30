@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+import shlex
+
 import pytest
 
 from agent_shield.aarm import ALLOW, DENY, STEP_UP, AgentIdentity, LocalSigner, Mediator, ReceiptLog
 from agent_shield.policy import Action, Authorization, Context, Policy, Rule, decide
-from agent_shield.rules import RuleError
+from agent_shield.policy.reading import READS_THE_WORKSPACE, _words, command_matches, reads_only
+from agent_shield.rules import RuleError, decision_for
 from agent_shield.rules.bridge import (
     BEHAVIOUR_VERDICT,
     SHIELD_LABEL,
@@ -20,7 +23,7 @@ from agent_shield.rules.bridge import (
     shield_class,
 )
 
-from .fixtures.rules_fixture import SPECS, rule, spec
+from .fixtures.rules_fixture import CASES, SPECS, TABLES, rule, spec
 
 CTX = Context(workspace="/w", session_id="s")
 
@@ -89,6 +92,59 @@ def test_a_rule_on_reading_decides_a_command_that_only_reads() -> None:
     assert command("rm file") == "deny"
     # Named before its command is known: the refusal waits for the command.
     assert decide(act("execute"), CTX, [policy]).verdict == "ask"
+
+
+@pytest.mark.parametrize("case", CASES["bridge"], ids=lambda c: f"{c['spec']}:{c['class']}")
+def test_the_engine_and_the_bridge_read_the_same_rule_on_a_class(case: dict) -> None:
+    agent = SPECS[case["spec"]]
+    engine = decision_for(agent, "a-tool-of-that-class", tables=TABLES, classes=[case["class"]])
+    assert (engine.behaviour, engine.rule) == (case["behaviour"], case["rule"])
+    policy = rules_policy(agent)
+    assert policy is not None
+    bridge = decide(act(case["class"]), CTX, [policy])
+    assert (bridge.verdict, bridge.rule) == (case["verdict"], case["rule"])
+    assert BEHAVIOUR_VERDICT[engine.behaviour] == bridge.verdict
+
+
+@pytest.mark.parametrize(("command", "reads"), CASES["commands"], ids=[repr(c) for c, _ in CASES["commands"]])
+def test_a_command_reads_only_when_every_word_of_it_is_understood(command: str, reads: bool) -> None:
+    assert reads_only(command) is reads
+    assert command_matches(READS_THE_WORKSPACE, command) is reads
+    words = _words(command)
+    if words is not None:
+        # Where the line is taken as words, they are the words a shell hands the program.
+        assert [word.text for word in words] == shlex.split(command)
+    assert words is not None or not reads
+
+
+def test_what_reads_only_is_decided_by_no_plain_regular_expression() -> None:
+    import re
+
+    # Anything else that reads a policy's `commands` as regular expressions matches nothing: it fails closed.
+    for command, _ in CASES["commands"]:
+        assert re.search(READS_THE_WORKSPACE, command) is None
+    assert command_matches(r"^ls\b", "ls -l") and not command_matches(r"^ls\b", "cat a")
+
+
+@pytest.mark.parametrize("case", CASES["command_verdicts"], ids=lambda c: f"{c['spec']}:{c['command']}")
+def test_the_rules_read_as_a_policy_decide_a_command(case: dict) -> None:
+    policy = rules_policy(SPECS[case["spec"]])
+    assert policy is not None
+    fields = {"command": case["command"]} if case["command"] is not None else {}
+    assert decide(act("execute", **fields), CTX, [policy]).verdict == case["verdict"]
+
+
+def test_a_rule_on_running_commands_decides_them_and_reading_derives_nothing() -> None:
+    explicit = rules_policy(spec(rules=[rule(["read"], "do_it"), rule(["execute"], "leave_to_me")]))
+    assert explicit is not None and [r.commands for r in explicit.rules] == [[], []]
+    assert decide(act("execute", command="ls"), CTX, [explicit]).verdict == "deny"
+    # Wherever the rule on execute is written, and whatever it says.
+    later = rules_policy(
+        spec(rules=[rule(["read"], "do_it"), rule(["write"], "leave_to_me"), rule(["execute"], "ask_first")])
+    )
+    assert later is not None and all(not r.commands for r in later.rules)
+    assert decide(act("execute", command="ls"), CTX, [later]).verdict == "ask"
+    assert decide(act("execute", command="rm a"), CTX, [later]).verdict == "ask"
 
 
 def test_a_rule_that_cannot_be_read_is_refused() -> None:

@@ -55,6 +55,29 @@ def test_the_shared_cases(case: dict) -> None:
     assert decision.sentence.endswith(".")
 
 
+@pytest.mark.parametrize("case", CASES["tool_behaviours"], ids=lambda c: f"{c['spec']}:{c['tool']}")
+def test_a_tool_classed_by_a_pattern_is_reported_by_the_first_rule_on_its_class(case: dict) -> None:
+    assert tool_behaviours(SPECS[case["spec"]], tables=TABLES)[case["tool"]] == case["behaviour"]
+
+
+def test_the_first_rule_on_a_class_is_the_one_read() -> None:
+    first = spec(rules=[rule(["send"], "leave_to_me"), rule(["send"], "do_it")])
+    assert behaviour_for(first, "mail.send_message", tables=TABLES) == "leave_to_me"
+    other = spec(rules=[rule(["send"], "do_it"), rule(["send"], "leave_to_me")])
+    assert behaviour_for(other, "mail.send_message", tables=TABLES) == "do_it"
+
+
+def test_a_tool_nobody_classed_is_not_given_nor_called_on_a_connection_that_only_reads() -> None:
+    reader = spec(mcp_servers=[Conn("mail", "read")], rules=[rule(["mail.a_tool_added_tomorrow"], "do_it")])
+    assert not gives(reader, "mail.a_tool_added_tomorrow", tables=TABLES)
+    decision = decision_for(reader, "mail.a_tool_added_tomorrow", tables=TABLES, arguments={})
+    assert (decision.behaviour, decision.because, decision.classes) == ("leave_to_me", "read_only", ())
+    assert decision.sentence == "Nobody has said what `mail.a_tool_added_tomorrow` does, and the connection only reads."
+    # The same rule on a connection that writes is the person's own say.
+    writer = spec(rules=[rule(["mail.a_tool_added_tomorrow"], "do_it")])
+    assert behaviour_for(writer, "mail.a_tool_added_tomorrow", tables=TABLES) == "do_it"
+
+
 def test_the_vocabulary_is_one_list_of_seven() -> None:
     assert ACTION_CLASSES == ("read", "write", "send", "buy", "delete", "publish", "execute")
     assert set(DEFAULT_BEHAVIOURS) == set(ACTION_CLASSES)

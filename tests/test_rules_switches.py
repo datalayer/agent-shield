@@ -18,6 +18,8 @@ from agent_shield.rules.switches import (
     switched_off,
 )
 
+from .fixtures.rules_fixture import CASES
+
 OFFERED = Offered(
     servers={"mail": frozenset({"search", "send"}), "files": frozenset({"read"})}, skills=frozenset({"pdf"})
 )
@@ -39,6 +41,12 @@ def test_a_tool_is_switched_off_and_on_for_one_conversation() -> None:
     switches.switch({"kind": "server", "server": "mail", "enabled": True}, OFFERED)
     assert not switched_off(switches, "mail", "send")
     assert enabled_tools(None, {"mail": ["search"]}) == {"mail": ["search"]}
+
+
+@pytest.mark.parametrize("case", CASES["switches"], ids=lambda c: f"{c['given']} {c['mcp_tools']}")
+def test_switches_never_give_a_tool_or_a_server_the_agent_was_not_given(case: dict) -> None:
+    switches = ConversationSwitches(mcp_tools={server: set(tools) for server, tools in case["mcp_tools"].items()})
+    assert enabled_tools(switches, case["given"]) == case["enabled"]
 
 
 def test_a_tool_a_person_said_must_ask_asks() -> None:

@@ -204,15 +204,23 @@ def skill_off(switched: ConversationSwitches | None, skill: str) -> bool:
 
 
 def enabled_tools(switched: ConversationSwitches | None, by_server: Mapping[str, list[str]]) -> dict[str, list[str]]:
-    """An agent's tools on by server, as a conversation switched them."""
+    """An agent's tools on by server, as a conversation switched them.
+
+    A switch only takes away: what comes back is within ``by_server`` — the
+    agent's own tools, in their order. A tool or a server the agent was not
+    given is never added, whatever the conversation holds.
+    """
     result = {server: list(tools) for server, tools in by_server.items()}
     if switched is None:
         return result
-    for server, tools in switched.mcp_tools.items():
-        if tools:
-            result[server] = sorted(tools)
+    for server, on in switched.mcp_tools.items():
+        if server not in result:
+            continue
+        kept = [tool for tool in result[server] if tool in on]
+        if kept:
+            result[server] = kept
         else:
-            result.pop(server, None)
+            del result[server]
     return result
 
 

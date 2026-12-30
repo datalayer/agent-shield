@@ -8,7 +8,7 @@ Two readings, both pure:
 
 - :func:`rules_policy` — the Rules on **classes** as one ``team``-scope
   policy, a rule per class, for a host that decides actions by class alone
-  (a coding agent behind the Shield, the conformance report);
+  (an agent behind the Shield that runs its own tools, the conformance report);
 - :func:`agent_document` — what the Rules decide of **one call** as the
   ``session`` document of that call, for the mediator. A Rule names tools
   (``server.tool``) and what a call asks of them, which a policy Rule — on
@@ -35,6 +35,7 @@ from collections.abc import Sequence
 from agent_shield.policy.aarm import Aarm, ContextRule
 from agent_shield.policy.classify import strictest
 from agent_shield.policy.model import Mcp, Policy, Rule
+from agent_shield.policy.reading import READS_THE_WORKSPACE
 from agent_shield.vocabulary import ACTION_CLASSES
 
 from .engine import ASK_FIRST, BEHAVIOURS, DO_IT, IF_ASKED, LEAVE_TO_ME, RuleError, RuleSpec, RulesSpec
@@ -49,21 +50,13 @@ VERDICT_BEHAVIOUR: dict[str, str] = {"allow": DO_IT, "ask": ASK_FIRST, "deny": L
 #: the context rule of a call's own document applies from the first call.
 SHIELD_LABEL = "shield:decision"
 
-#: A command line that only reads the workspace: one program of these, its
-#: arguments, and nothing that redirects, chains, pipes or substitutes (no
-#: ``; & | < > ` $``), no path that leaves the workspace (``/…``, ``..``,
-#: ``~``), and no ``find`` action that runs or deletes. Decided as the
-#: agent's rule on reading decides a file it reads.
-_IN_THE_WORKSPACE = r"(?!.*(?:\.\.|~|(?:^|[\s=])/))"
-_PLAIN_ARGUMENTS = r"(?:\s[^;&|<>`$\n]*)?$"
-READING_COMMANDS: tuple[str, ...] = (
-    r"^\s*" + _IN_THE_WORKSPACE + r"(?:ls|cat|head|tail|wc|grep|tree|pwd|file|stat|du"
-    r"|git\s+(?:log|show|status|ls-files|blame))" + _PLAIN_ARGUMENTS,
-    r"^\s*"
-    + _IN_THE_WORKSPACE
-    + r"find(?![^;&|<>`$]*\s-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)\b)"
-    + _PLAIN_ARGUMENTS,
-)
+#: A command line that only reads the workspace, as a Rule's ``commands``
+#: names it: one program of a short list, every option one the list knows,
+#: every path inside the workspace, nothing a shell would expand, chain or
+#: redirect — its words are read, not matched by a pattern
+#: (:func:`agent_shield.policy.reading.reads_only`). Decided as the agent's
+#: rule on reading decides a file it reads.
+READING_COMMANDS: tuple[str, ...] = (READS_THE_WORKSPACE,)
 
 #: Any command line at all: what a Rule on commands matches once the command
 #: is known, and never before.
@@ -73,7 +66,7 @@ _VERDICT_CONTEXT = {"ask": "step_up", "deny": "deny"}
 
 
 def _reading_commands_rule(spec: RuleSpec, verdict: str) -> Rule:
-    """The Rule on reading, for a coding agent's commands that only read (:data:`READING_COMMANDS`)."""
+    """The Rule on reading, for an agent's commands that only read (:data:`READING_COMMANDS`)."""
     return Rule(
         name=f"{spec.action}: a command that only reads",
         decision=verdict,
@@ -86,7 +79,7 @@ def _reading_commands_rule(spec: RuleSpec, verdict: str) -> Rule:
 def _changing_commands_rule(spec: RuleSpec) -> Rule:
     """The Rule that leaves writing to a person, for every other command, once it is known.
 
-    A coding agent names a command before it says what the command is, and
+    An agent that runs its own tools names a command before it says what the command is, and
     asks permission with the command a moment later. Refused at the first,
     every command — ``ls`` included — would end the turn before it was read.
     So the refusal waits for the command: until then the default asks, which
@@ -112,7 +105,7 @@ def rules_policy(spec: RulesSpec | None, lent: Sequence[str] = ()) -> Policy | N
         classes and its ``behaviour``.
     lent : Sequence[str]
         The names of the gateway toolsets the agent connects: the policy's
-        ``mcp.allow`` list, the only servers a coding agent is lent.
+        ``mcp.allow`` list, the only servers such an agent is lent.
 
     Returns
     -------
@@ -129,7 +122,10 @@ def rules_policy(spec: RulesSpec | None, lent: Sequence[str] = ()) -> Policy | N
     commands: list[Rule] = []
     changing: list[Rule] = []
     seen: set[str] = set()
-    for rule in (spec.rules if spec is not None else None) or []:
+    written = list((spec.rules if spec is not None else None) or [])
+    # A Rule of the agent's own on running commands decides every command: nothing is read into it.
+    runs = any("execute" in rule.applies_to for rule in written)
+    for rule in written:
         verdict = BEHAVIOUR_VERDICT.get(rule.behaviour)
         if verdict is None:
             raise RuleError(
@@ -145,9 +141,9 @@ def rules_policy(spec: RulesSpec | None, lent: Sequence[str] = ()) -> Policy | N
         # file — so that nobody is asked who is not there; both once the
         # command is known. A Rule that lets a write be done, or asks first,
         # says nothing of commands: the default asks, and a Rule never widens it.
-        if "read" in classes:
+        if "read" in classes and not runs:
             commands.append(_reading_commands_rule(rule, verdict))
-        if "write" in classes and verdict == "deny":
+        if "write" in classes and verdict == "deny" and not runs:
             changing.append(_changing_commands_rule(rule))
         rules.append(
             Rule(
@@ -157,9 +153,9 @@ def rules_policy(spec: RulesSpec | None, lent: Sequence[str] = ()) -> Policy | N
                 reason="the agent's rule; read as ask me first" if rule.behaviour == IF_ASKED else "the agent's rule",
             )
         )
-    # The commands that only read before every other Rule: one is never
-    # refused by the Rule on writing, and they match nothing else. The
-    # refusal of every other command after them.
+    # With no Rule on running commands: the commands that only read before
+    # every other Rule — one is never refused by the Rule on writing, and
+    # they match nothing else — and the refusal of every other command after.
     rules[:0] = commands
     rules.extend(changing)
     if not rules and not lent:

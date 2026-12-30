@@ -883,6 +883,14 @@ What an organization lets its members' agents buy.
 - `purchase_refusal` — The refusal that needs no budget counted: a supplier not listed, a currency not the budget's.
 - `decide_purchase` — Decide one purchase against the rules of the buyer's organizations.
 
+## `agent_shield.policy.reading`
+
+A command line that only reads the workspace: every word of it understood, or it is not one.
+
+- `Reading` — What one reading program is understood to take: nothing else is a reading command.
+- `reads_only` — Whether a command line only reads the workspace (see the module): every word understood, or ``False``.
+- `command_matches` — Whether a command line is one a Rule's ``commands`` entry names.
+
 ## `agent_shield.policy.temporal`
 
 The temporal evaluator: a Dogwood policy set decided over the session's history.

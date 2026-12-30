@@ -15,14 +15,15 @@ The decision, in order:
 1. a tool of a server the agent is not connected to, or that its
    connection leaves out (``only``), is left to the person: an agent
    reaches nothing it does not name;
-2. a tool that can act, on a connection that only reads, is left to the person;
+2. a tool that can act, on a connection that only reads, is left to the
+   person — and so is a tool nobody classed: unknown is taken to write;
 3. a rule that names the tool decides what the tool does of its own — and what
    the arguments of the call make it do *besides* is still decided by its
    class: *label a message: do it* does not become *trash it: do it*;
 4. a tool nobody classed is left to the person;
-5. otherwise each of its classes is decided by the rule on that class — or,
-   with no rule, reading is done and anything that acts waits for a person —
-   and the most restricted wins.
+5. otherwise each of its classes is decided by the rule on that class — the
+   first written, of several — or, with no rule, reading is done and anything
+   that acts waits for a person — and the most restricted wins.
 
 Before any call, the first two steps decide what the agent is *given*
 (:func:`gives`): a connection's level maps to its tools by their classes, so
@@ -421,10 +422,8 @@ def _normal(target: str) -> str:
 
 def _by_classes(spec: RulesSpec, classes: Sequence[str]) -> list[str]:
     """What the rules on classes decide for each of these classes."""
-    by_class = {
-        target: rule.behaviour for rule in spec.rules for target in rule.applies_to if target in DEFAULT_BEHAVIOURS
-    }
-    return [by_class.get(item, DEFAULT_BEHAVIOURS[item]) for item in classes]
+    ruled = _ruled(spec)
+    return [ruled[item][0] if item in ruled else DEFAULT_BEHAVIOURS[item] for item in classes]
 
 
 #: Why a call was decided as it was.
@@ -467,6 +466,8 @@ class RuleDecision:
         if self.because == LEFT_OUT:
             return f"The agent's connection leaves `{self.tool}` out."
         if self.because == READ_ONLY:
+            if not self.classes:
+                return f"Nobody has said what `{self.tool}` does, and the connection only reads."
             return f"`{self.tool}` can {does}, and the connection only reads."
         if self.because == UNCLASSED:
             return f"Nobody has said what `{self.tool}` does, so it is left to you."
@@ -497,18 +498,22 @@ _SAYS = {
 
 
 def _ruled(spec: RulesSpec) -> dict[str, tuple[str, str]]:
-    """The behaviour each class is ruled to, with the rule's own words; every rule read first."""
+    """The behaviour each class is ruled to, with the rule's own words; every rule read first.
+
+    Of two rules on one class the **first** is the one read, here as in the
+    policy the Rules are read into (``rules_policy``): a rule written later
+    never overrules one written before it.
+    """
+    ruled: dict[str, tuple[str, str]] = {}
     for rule in spec.rules:
         if rule.behaviour not in BEHAVIOURS:
             raise RuleError(
                 f"The rule “{rule.action}” says {rule.behaviour!r}, which is not one of {', '.join(BEHAVIOURS)}."
             )
-    return {
-        target: (rule.behaviour, rule.action)
-        for rule in spec.rules
-        for target in rule.applies_to
-        if target in DEFAULT_BEHAVIOURS
-    }
+        for target in rule.applies_to:
+            if target in DEFAULT_BEHAVIOURS:
+                ruled.setdefault(target, (rule.behaviour, rule.action))
+    return ruled
 
 
 def _weight(pair: tuple[str, str]) -> tuple[int, bool]:
@@ -565,7 +570,8 @@ def decision_for(  # noqa: C901
             return RuleDecision(LEAVE_TO_ME, wanted, doing, NOT_CONNECTED)
         if not _reaches(connection, name):
             return RuleDecision(LEAVE_TO_ME, wanted, doing, LEFT_OUT)
-        if connection.access == READ and any(item != READ for item in possible):
+        if connection.access == READ and not is_read_only(possible):
+            # A tool nobody classed is taken to write, as `gives` takes it: no rule names it past the ceiling.
             acting = tuple(item for item in possible if item != READ)
             return RuleDecision(LEAVE_TO_ME, wanted, acting, READ_ONLY)
 
@@ -618,7 +624,7 @@ def tool_behaviours(spec: RulesSpec, *, tables: ActionTables) -> dict[str, str]:
             ref = f"{server}.{name}"
             if not is_pattern(name):
                 behaviours[ref] = behaviour_for(spec, ref, tables=tables, arguments={})
-            elif connection.access == READ and any(item != READ for item in found):
+            elif connection.access == READ and not is_read_only(found):
                 behaviours[ref] = LEAVE_TO_ME
             else:
                 behaviours[ref] = strictest(_by_classes(spec, found)) if found else LEAVE_TO_ME
