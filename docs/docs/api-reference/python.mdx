@@ -291,7 +291,6 @@ Where approvals are kept: found by their binding, answered once, used once.
 
 The audit: every action and decision, one JSON line each, nothing secret.
 
-- `redact` — The text with every credential-looking span replaced by ``[redacted]``.
 - `redacted_row` — A row with every string of it redacted, however deep: what any audit writes, whoever keeps it.
 - `diff_summary` — A diff as the audit keeps it: its path, hash and size, never its text.
 - `default_audit_path`
@@ -574,6 +573,26 @@ The firewall's rules: what an agent's pod may reach, and who may reach it.
 - `messages` — The netlink messages one datagram carries.
 - `config_message` — A ``NFULNL_MSG_CONFIG`` request: a command, or the copy mode, for a group.
 - `Listener` — The bound group: :meth:`connections` yields each logged connection as it comes.
+
+## `agent_shield.guardrails`
+
+The checks a host runs beside the decision: text in, verdict out.
+
+
+## `agent_shield.guardrails.credentials`
+
+Credentials are never shown: one redaction for the audit, the receipts and what a model reads.
+
+- `Shape` — What one kind of credential looks like, and what a text must hold for it to be there.
+- `is_secret_name` — Whether a variable's name says its value is a secret.
+- `hold` — Hold ``value`` as a secret: redacted wherever it would be written or shown.
+- `hold_env` — Hold the values of ``env`` whose names say they are secrets.
+- `hold_expansion` — Hold what ``$&#123;name&#125;`` expanded to in ``raw`` when it is a credential.
+- `release` — No longer hold ``value`` (a secret taken back).
+- `held_secrets` — Every secret held now, longest first: what was given to :func:`hold` and what the environment names.
+- `redact` — The text with every credential in it replaced by ``[redacted]``.
+- `redacted` — ``value`` with every credential in it redacted, its shape kept.
+- `credentials_in` — The kinds of credential a value holds, each once: a stored secret first, then by shape.
 
 ## `agent_shield.host`
 

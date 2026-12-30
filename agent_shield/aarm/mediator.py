@@ -56,7 +56,7 @@ from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 from typing import Any
 
-from agent_shield.audit import redact
+from agent_shield.guardrails.credentials import redact
 from agent_shield.policy.aarm import Aarm, ContextRule, Modify, Timeouts
 from agent_shield.policy.authorize import Subject
 from agent_shield.policy.decide import LOCAL_SUBJECT, Context, decide, request_for

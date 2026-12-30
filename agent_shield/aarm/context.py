@@ -30,7 +30,7 @@ from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import Any
 
-from agent_shield.audit import redact
+from agent_shield.guardrails.credentials import redact
 from agent_shield.policy.model import Action
 
 from .receipts import GENESIS, canonical, digest

@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 
 from agent_shield.acp.workspace import OutsideWorkspace, Terminals, Workspace
-from agent_shield.audit import DECIDERS, EVENTS, REDACTED, AuditLog, diff_summary, redact
+from agent_shield.audit import DECIDERS, EVENTS, AuditLog, diff_summary
+from agent_shield.guardrails.credentials import REDACTED, redact
 
 
 @pytest.fixture
@@ -169,9 +170,10 @@ def test_a_diff_is_kept_as_hash_and_size_never_text():
 
 def _every_pattern(text: str) -> str:
     """What redaction is: every pattern put to the whole text, one after another."""
-    from agent_shield.audit import _PATTERNS
+    from agent_shield.guardrails.credentials import SHAPES
 
-    for pattern in _PATTERNS:
+    for shape in SHAPES:
+        pattern = shape.pattern
         text = pattern.sub((lambda m: m.group(1) + REDACTED) if pattern.groups else REDACTED, text)
     return text
 
@@ -183,6 +185,11 @@ _SHAPES = [
     "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
     "ghs_abcdefghijklmnop",
     "xoxb-1234567890-abcdefghij",
+    "xoxo-1234567890-abcdefghij",
+    "ASIAIOSFODNN7EXAMPLE",
+    "AIza" + "b" * 35,
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+    "-----BEGIN PRIVATE KEY-----\nMIIEow",
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop",
     "Bearer abcdefghijklmnop",
     "BEARER  abcdefghijklmnop",
