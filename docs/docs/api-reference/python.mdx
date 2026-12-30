@@ -900,6 +900,9 @@ A command line that only reads the workspace: every word of it understood, or it
 
 The temporal evaluator: a Dogwood policy set decided over the session's history.
 
+- `Digest` — What the history holds of a value too large to keep: which value it was, and how large.
+- `Unreadable` — A condition read a value of which the history holds a digest only: it cannot be decided.
+- `held` — What the history holds of a call's arguments, or of what it gave back.
 - `Event` — One event of a session: a request, a response or an error, on one call.
 - `EventLog` — A session's history: what the Shield decided and what completed, oldest first.
 - `Evaluator` — One condition at one decision: the events up to and including the current request.

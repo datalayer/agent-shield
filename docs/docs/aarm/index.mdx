@@ -10,7 +10,7 @@ title: AARM
 | Requirement | In the Shield |
 | --- | --- |
 | R1 Pre-execution interception | `Mediator.evaluate` before the action runs; a grant bound to the decided action's digest, checked by `check_execution`; a failure anywhere is a DENY |
-| R2 Context accumulation | `SessionContext`: a hash chain of the session's actions and the labels they left (`sensitive`, `external`, `outside`, `destructive`, `open_world`, `did:<class>`, `tool:<name>`, a host's own such as `confirmed:<what>`) |
+| R2 Context accumulation | `SessionContext`: a hash chain of the session's actions and the labels they left (`sensitive`, `external`, `outside`, `destructive`, `open_world`, `did:<class>`, `tool:<name>`, a host's own such as `confirmed:<what>`). The chain holds its last 10,000 entries; it is verified from the hash of the last that left, and the labels stay for the session's life |
 | R3 Policy evaluation with intent alignment | the policy document's `aarm.context` rules over those labels; a stricter document's refusal is never lifted; two rules that disagree defer |
 | R4 Five decisions | ALLOW, DENY, MODIFY (`aarm.modify`: redact, set, remove), STEP_UP and DEFER, both denied when their time runs out (`aarm.timeouts`) |
 | R5 Tamper-evident receipts | Ed25519 over canonical JSON, each receipt chained to the one before; `ReceiptLog`, one chain for every process of a machine |

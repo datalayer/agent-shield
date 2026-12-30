@@ -32,6 +32,7 @@ action is let through to the rules — AgentCore's ``LOG_ONLY``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -70,6 +71,13 @@ EventKind = Literal["request", "response", "error"]
 HORIZON = timedelta(seconds=MAX_TEMPORAL_OPERATORS * MAX_WINDOW_SECONDS)
 #: How many events a session's log holds: 5,000 calls decided and completed.
 EVENTS_HELD = 10_000
+#: How large a call's arguments, or what it gave back, may be for the log to hold them whole (in characters:
+#: a string its length, a name its length, a number eight). Above it, the log holds their digest.
+ARGUMENTS_HELD = 4_096
+#: Among arguments too large to hold whole, how long a string may be to stay as it is: a longer one is held
+#: as its digest.
+VALUE_HELD = 256
+_DIGEST_WEIGHT = 72
 _I64 = (-(2**63), 2**63 - 1)
 
 
@@ -82,6 +90,118 @@ MISSING: Any = _Missing()
 
 
 @dataclass(frozen=True)
+class Digest:
+    """What the history holds of a value too large to keep: which value it was, and how large."""
+
+    sha256: str
+    size: int
+    """The value's length in characters: a string's own, anything else's as JSON."""
+
+    def row(self) -> dict[str, Any]:
+        return {"sha256": self.sha256, "size": self.size}
+
+
+class Unreadable(Exception):
+    """A condition read a value of which the history holds a digest only: it cannot be decided."""
+
+    def __init__(self, action: str, path: str, size: int) -> None:
+        super().__init__(f"{path} of {action} is held as a digest ({size} characters)")
+        self.action = action
+        self.path = path
+        self.size = size
+
+
+def _weight(item: Any) -> int:
+    kind = type(item)
+    if kind is str or kind is bytes:
+        return len(item)
+    if kind is Digest:
+        return _DIGEST_WEIGHT
+    if isinstance(item, (str, bytes, bytearray)):
+        return len(item)
+    return 8
+
+
+def _fits(value: Any, room: int, longest: int) -> bool:
+    """Whether a value weighs ``room`` at most with no string over ``longest``; stops at the first that does not."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        kind = type(item)
+        if kind is dict or (kind is not str and isinstance(item, Mapping)):
+            for name, inner in item.items():
+                room -= len(name) if type(name) is str else 8
+                stack.append(inner)
+        elif kind is list or kind is tuple:
+            stack.extend(item)
+        else:
+            weight = _weight(item)
+            if weight > longest and kind is not Digest:
+                return False
+            room -= weight
+        if room < 0:
+            return False
+    return True
+
+
+def _weighs(value: Any) -> int:
+    if isinstance(value, Mapping):
+        return sum((len(name) if type(name) is str else 8) + _weighs(inner) for name, inner in value.items())
+    if isinstance(value, (list, tuple)):
+        return sum(_weighs(inner) for inner in value)
+    return _weight(value)
+
+
+def _digest(value: Any) -> Digest:
+    if isinstance(value, str):
+        return Digest(hashlib.sha256(value.encode("utf-8")).hexdigest(), len(value))
+    if isinstance(value, (bytes, bytearray)):
+        return Digest(hashlib.sha256(bytes(value)).hexdigest(), len(value))
+    text = json.dumps(value, sort_keys=True, default=str)
+    return Digest(hashlib.sha256(text.encode("utf-8")).hexdigest(), len(text))
+
+
+def _shorter(value: Any, longest: int) -> Any:
+    """A value with each string too long, and each list holding one, replaced by its digest."""
+    if isinstance(value, Mapping):
+        return {name: _shorter(inner, longest) for name, inner in value.items()}
+    if isinstance(value, (list, tuple)):
+        return value if _fits(value, 2**62, longest) else _digest(value)
+    return _digest(value) if _weight(value) > longest and not isinstance(value, Digest) else value
+
+
+def held(value: dict[str, Any], room: int = ARGUMENTS_HELD, longest: int = VALUE_HELD) -> dict[str, Any] | Digest:
+    """What the history holds of a call's arguments, or of what it gave back.
+
+    The value itself while it weighs ``room`` at most. Otherwise each
+    string over ``longest`` (and each list that holds one) becomes its
+    :class:`Digest`, the rest staying as it is; and when that still weighs
+    over ``room`` — many values, none long — the whole becomes one digest.
+    A condition that reads a digest cannot be decided (:class:`Unreadable`).
+    """
+    if _fits(value, room, room):
+        return value
+    shorter = _shorter(value, longest)
+    return shorter if _weighs(shorter) <= room else _digest(value)
+
+
+def _holds_digest(value: Any) -> bool:
+    if isinstance(value, Digest):
+        return True
+    if isinstance(value, Mapping):
+        return any(_holds_digest(inner) for inner in value.values())
+    return False
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, Digest):
+        return value.row()
+    if isinstance(value, Mapping):
+        return {name: _plain(inner) for name, inner in value.items()}
+    return value
+
+
+@dataclass(frozen=True)
 class Event:
     """One event of a session: a request, a response or an error, on one call."""
 
@@ -91,8 +211,10 @@ class Event:
     resource: str
     at: datetime
     key: str
-    input: dict[str, Any] = field(default_factory=dict)
-    output: dict[str, Any] = field(default_factory=dict)
+    input: dict[str, Any] | Digest = field(default_factory=dict)
+    output: dict[str, Any] | Digest = field(default_factory=dict)
+    shortened: bool = False
+    """Whether a digest stands for some of the input or the output (:func:`held`)."""
 
     def get(self, path: str) -> Any:
         """A field of the event as a predicate names it; ``MISSING`` when it carries none."""
@@ -105,7 +227,28 @@ class Event:
         head, _, rest = path.partition(".")
         if head not in ("input", "output") or not rest:
             return MISSING
+        if self.shortened:
+            return self._read(head, rest.split("."))
         return _walk(self.input if head == "input" else self.output, rest.split("."))
+
+    def _read(self, head: str, path: Sequence[str]) -> Any:
+        """A field of an event that holds a digest: the field when it is held, :class:`Unreadable` when it is not."""
+        value: Any = self.input if head == "input" else self.output
+        said = head
+        for part in path:
+            if isinstance(value, Digest):
+                raise Unreadable(self.action, said, value.size)
+            if not isinstance(value, Mapping) or part not in value:
+                return MISSING
+            value = value[part]
+            said = f"{said}.{part}"
+        if isinstance(value, Digest):
+            raise Unreadable(self.action, said, value.size)
+        if _holds_digest(value):
+            raise Unreadable(self.action, said, _digest(_plain(value)).size)
+        if value is None:
+            return MISSING
+        return number(value) if isinstance(value, float) else value
 
     def row(self) -> dict[str, Any]:
         """The event as the audit and the tests read it."""
@@ -114,8 +257,8 @@ class Event:
             "action": self.action,
             "principal": self.principal,
             "resource": self.resource,
-            "input": self.input,
-            "output": self.output,
+            "input": _plain(self.input) if self.shortened else self.input,
+            "output": _plain(self.output) if self.shortened else self.output,
             "at": self.at.isoformat(),
             "key": self.key,
         }
@@ -145,16 +288,29 @@ class EventLog:
     refuses (:func:`evaluate`). A set that reads a shorter time back
     decides as before.
 
+    What an event holds is bounded too (``arguments``, ``value``): a call's
+    arguments, and what it gave back, are held whole while they fit, and
+    as digests above that (:func:`held`).
+
     A call's decision and its end are found by the call's key, in one
     lookup, and the oldest event leaves in one step: recording an event
     costs the same at the session's first call and at its hundred-thousandth.
     """
 
-    def __init__(self, horizon: timedelta = HORIZON, limit: int = EVENTS_HELD) -> None:
+    def __init__(
+        self,
+        horizon: timedelta = HORIZON,
+        limit: int = EVENTS_HELD,
+        *,
+        arguments: int = ARGUMENTS_HELD,
+        value: int = VALUE_HELD,
+    ) -> None:
         if limit < 2:
             raise ValueError("a history holds at least two events: a call and its end")
         self.horizon = horizon
         self.limit = limit
+        self.arguments = arguments
+        self.value = value
         self.events: deque[Event] = deque()
         self.lost: datetime | None = None
         """The moment of the latest event no longer held; ``None`` while nothing left."""
@@ -212,6 +368,8 @@ class EventLog:
         """
         for earlier in self._decisions.pop(key, ()):
             self._drop(earlier)
+        given = call.input
+        kept = held(given, self.arguments, self.value)
         event = self._append(
             Event(
                 kind="request" if allowed else "error",
@@ -220,7 +378,8 @@ class EventLog:
                 resource=call.resource,
                 at=self._moment(at),
                 key=key,
-                input=call.input,
+                input=kept,
+                shortened=kept is not given,
             )
         )
         self._decisions[key] = [event]
@@ -241,6 +400,8 @@ class EventLog:
         kept = self._decision(key)
         if kept is None or kept.kind == "error" or key in self._ended:
             return None
+        given = dict(output) if ok and isinstance(output, Mapping) else {}
+        gave = held(given, self.arguments, self.value)
         event = self._append(
             Event(
                 kind="response" if ok else "error",
@@ -250,7 +411,8 @@ class EventLog:
                 at=self._moment(at),
                 key=key,
                 input=kept.input,
-                output=dict(output) if ok and isinstance(output, Mapping) else {},
+                output=gave,
+                shortened=kept.shortened or gave is not given,
             )
         )
         self._ended[key] = event
@@ -567,7 +729,17 @@ def evaluate(
         events.append(event)
     events.reverse()
     evaluator = Evaluator(events, call)
-    slots = {slot: evaluator.holds(cond) for slot, cond in parsed.slots()}
+    try:
+        slots = {slot: evaluator.holds(cond) for slot, cond in parsed.slots()}
+    except Unreadable as unread:
+        return TemporalAnswer(
+            allowed=False,
+            sentence=(
+                f"the dogwood policies read {unread.path} of an earlier {unread.action} call, and the session's "
+                f"history holds only a digest of it ({unread.size} characters, too large to hold): they cannot "
+                f"decide {call.action} by {call.principal}, so it is denied"
+            ),
+        )
     answer = cedar_decide(parsed.lowered, call, {SLOT_RECORD: slots})
     who = f"{call.action} by {call.principal}"
     if answer.unavailable:
@@ -605,14 +777,19 @@ def evaluate(
 
 
 __all__ = [
+    "ARGUMENTS_HELD",
     "EVENTS_HELD",
     "HORIZON",
     "MISSING",
+    "VALUE_HELD",
+    "Digest",
     "Evaluator",
     "Event",
     "EventKind",
     "EventLog",
     "TemporalAnswer",
+    "Unreadable",
     "current_request",
     "evaluate",
+    "held",
 ]

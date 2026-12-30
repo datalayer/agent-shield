@@ -736,7 +736,7 @@ def trace_of_audit(rows: Sequence[Mapping[str, Any]], session: str | None = None
         session = sessions[0]
     elif session not in sessions:
         raise TraceRefused(f"the audit holds no decided call of the session {session!r}")
-    log = EventLog(horizon=timedelta(days=36500), limit=sys.maxsize)
+    log = EventLog(horizon=timedelta(days=36500), limit=sys.maxsize, arguments=sys.maxsize, value=sys.maxsize)
     decided: set[str] = set()
     unnamed = 0
     for row in rows:

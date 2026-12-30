@@ -283,9 +283,58 @@ def test_a_receipt_counts_the_context_without_walking_it_again(tmp_path) -> None
         m.completed(outcome, "text")
     assert m.context.summary()["entries"] == 6
     assert (m.context.summary()["actions"], m.context.summary()["results"]) == (3, 3)
-    # A chain cut short is counted again from its start.
-    del m.context.entries[2:]
-    assert (m.context.summary()["actions"], m.context.summary()["results"]) == (1, 1)
+    assert "lost" not in m.context.summary()
+
+
+def test_the_context_holds_so_many_entries_and_says_what_left(tmp_path) -> None:
+    from agent_shield.aarm.context import ENTRIES_HELD, SessionContext
+
+    assert SessionContext().limit == ENTRIES_HELD == 10_000
+    m = mediator(tmp_path, context=SessionContext(limit=4))
+    doc = policy(context=[{"name": "after a secret", "after": ["sensitive"], "decision": "deny"}])
+    first = m.evaluate(action("read", "read", "Read the key", path=".env", inside=True), CONTEXT, [doc])
+    assert first.decision != "DENY" and "sensitive" in m.context.labels
+    hashes = [m.context.head]
+    for n in range(5):
+        m.context.note(action("read", "read", f"Read {n}", path="a", inside=True), "ALLOW", ())
+        hashes.append(m.context.head)
+    context = m.context
+    # The oldest left, whole; the chain goes on from the last that left, and still verifies.
+    assert len(context.entries) == 4 and context.lost == 2 and context.anchor == hashes[1]
+    assert [entry.seq for entry in context.entries] == [3, 4, 5, 6] and context.entries[0].prev == hashes[1]
+    assert context.verify() == []
+    # What was counted stays counted, and a reader is told the context is not whole.
+    summary = context.summary()
+    assert (summary["entries"], summary["actions"], summary["results"], summary["lost"]) == (6, 6, 0, 2)
+    view = context.view()
+    assert view["lost"] == 2 and len(view["actions"]) == 4 and view["head"] == hashes[-1]
+    # An entry changed afterwards is still found.
+    entry = context.entries[1]
+    context.entries[1] = type(entry)(**{**entry.__dict__, "decision": "DENY"})
+    assert context.verify() == ["entry 4 was changed after it was noted"]
+    context.entries[1] = entry
+    # What the session carries does not leave with its entries: the rule after a secret still decides.
+    sent = m.evaluate(action("fetch", "send", "Post it", url="https://x.example"), CONTEXT, [doc])
+    assert sent.decision == "DENY"
+    with pytest.raises(ValueError, match="at least two entries"):
+        SessionContext(limit=1)
+
+
+def test_the_drift_is_read_over_what_a_document_may_name(tmp_path) -> None:
+    from agent_shield.aarm.context import DISTANCES_HELD, drift_of
+    from agent_shield.policy.aarm import Drift, Intent
+
+    assert Intent(drift=Drift(soft=0.9, hard=0.95), window=DISTANCES_HELD).window == 100
+    with pytest.raises(ValueError):
+        Intent(drift=Drift(soft=0.9, hard=0.95), window=DISTANCES_HELD + 1)
+    m = mediator(tmp_path)
+    m.state_intent("read the notes")
+    doc = policy(intent={"drift": {"soft": 0.9, "hard": 0.95}, "window": 100})
+    for n in range(DISTANCES_HELD + 50):
+        m.evaluate(action("read", "read", f"read the notes {n}", path="notes", inside=True), CONTEXT, [doc])
+    assert len(m.context.distances) == DISTANCES_HELD
+    assert drift_of(m.context.distances, 100) == sum(m.context.distances) / 100
+    assert drift_of(m.context.distances, 3) == sum(list(m.context.distances)[-3:]) / 3
 
 
 def test_a_document_changed_in_place_is_hashed_again() -> None:

@@ -69,6 +69,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any
 
+from agent_shield.aarm.context import SessionContext
 from agent_shield.aarm.deferral import Deferrals, MemoryDeferrals
 from agent_shield.aarm.mediator import DEFER, STEP_UP, AgentIdentity, Mediator, Outcome
 from agent_shield.aarm.receipts import ReceiptLog, Signer
@@ -366,6 +367,7 @@ class SessionMediators:
             session_id=session,
             deferrals=self._deferrals(),
             telemetry_labels=self._labels,
+            context=SessionContext(limit=self._history),
         )
         mediator.carry(SHIELD_LABEL)
         held = self._held[key] = SessionState(mediator, history=EventLog(limit=self._history))

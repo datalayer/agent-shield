@@ -742,6 +742,10 @@ def test_a_sessions_history_is_held_to_a_count(tmp_path) -> None:
     for _ in range(6):
         assert decide(small, call("search_messages", {"q": "x"}), session=plain).verdict == "allow"
     assert len(small.mediators.state(AgentIdentity(id="agent-1"), plain.uid).history) == 4
+    # Its context holds as many entries, counts them all, and its chain verifies from the last that left.
+    context = small.mediators.of(AgentIdentity(id="agent-1"), plain.uid).context
+    assert len(context.entries) == 4 and context.limit == 4 and context.lost == 2
+    assert context.summary()["entries"] == 6 and context.verify() == []
 
 
 def _context_allows(*classes: str) -> Policy:

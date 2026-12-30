@@ -712,6 +712,156 @@ when temporal {{ formerly within 24h (formerly within 24h {APPROVE}::response) }
     assert s.request(49 * 3600, DISBURSE) == "DENY"
 
 
+# -- what the history holds of a large argument: its digest ------------------------------------------
+
+WRITE = 'AgentCore::Action::"Files___write"'
+PERMIT_WRITE = f"permit (principal, action == {WRITE}, resource == {GW});\n"
+
+
+def _weight(value: object) -> int:
+    if isinstance(value, temporal.Digest):
+        return 72
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, dict):
+        return sum(len(k) + _weight(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return sum(_weight(v) for v in value)
+    return 8
+
+
+def test_arguments_that_fit_are_held_as_they_are() -> None:
+    log = EventLog()
+    call = CedarCall(principal=USER, action=WRITE, resource=GW, context={"input": {"path": "a.txt", "content": "x"}})
+    event = log.decided("k", call, allowed=True, at=at(0))
+    assert event.input == {"path": "a.txt", "content": "x"} and not event.shortened
+    ended = log.ended("k", at(1), ok=True, output={"bytes": 1})
+    assert ended is not None and ended.output == {"bytes": 1} and not ended.shortened
+
+
+def test_a_value_too_large_is_held_as_its_digest() -> None:
+    import hashlib
+    import json
+
+    log = EventLog()
+    text = "é" * 5000
+    call = CedarCall(
+        principal=USER, action=WRITE, resource=GW, context={"input": {"path": "a.txt", "content": text, "n": 3}}
+    )
+    event = log.decided("k", call, allowed=True, at=at(0))
+    kept = event.input["content"]
+    assert isinstance(kept, temporal.Digest) and kept.size == 5000
+    assert kept.sha256 == hashlib.sha256(text.encode("utf8")).hexdigest()
+    # The rest of the arguments is held as it was, and is read as before.
+    assert event.shortened and event.input["path"] == "a.txt" and event.get("input.path") == "a.txt"
+    assert event.get("input.n") == 3 and event.get("input.absent") is temporal.MISSING
+    with pytest.raises(temporal.Unreadable) as refused:
+        event.get("input.content")
+    assert refused.value.path == "input.content" and refused.value.size == 5000
+    # A list with a large value in it, and a record read whole that holds one, are not read either.
+    listed = CedarCall(
+        principal=USER, action=WRITE, resource=GW, context={"input": {"to": ["a", "b" * 300], "meta": {"body": text}}}
+    )
+    event = log.decided("k2", listed, allowed=True, at=at(2))
+    assert isinstance(event.input["to"], temporal.Digest) and isinstance(event.input["meta"]["body"], temporal.Digest)
+    with pytest.raises(temporal.Unreadable):
+        event.get("input.meta")
+    # What a call gave back is held the same way, and the rows stay plain data.
+    ended = log.ended("k", at(3), ok=True, output={"content": text, "lines": 1})
+    assert ended is not None and isinstance(ended.output["content"], temporal.Digest) and ended.output["lines"] == 1
+    row = json.loads(json.dumps(log.rows()))[0]
+    assert row["input"]["content"] == {"sha256": kept.sha256, "size": 5000} and row["input"]["path"] == "a.txt"
+
+
+def test_arguments_of_many_values_are_held_as_one_digest() -> None:
+    log = EventLog()
+    many = {f"field{n}": "v" * 40 for n in range(200)}
+    event = log.decided(
+        "k", CedarCall(principal=USER, action=WRITE, resource=GW, context={"input": many}), allowed=True, at=at(0)
+    )
+    assert isinstance(event.input, temporal.Digest) and event.shortened
+    with pytest.raises(temporal.Unreadable) as refused:
+        event.get("input.field1")
+    assert refused.value.path == "input"
+    # The action, who asked and what was asked for are read whatever the arguments weigh.
+    assert event.get("eventResource") == temporal.Uid(GW) and event.get("requestId") == "k"
+
+
+def test_the_history_weighs_no_more_than_its_events_may() -> None:
+    log = EventLog(limit=40)
+    for n in range(100):
+        big = {
+            "path": f"f{n}",
+            "content": "c" * 100_000,
+            "rows": [["r" * 50] * 50] * 50,
+            **{f"k{i}": i for i in range(600)},
+        }
+        log.decided(
+            f"k{n}",
+            CedarCall(principal=USER, action=WRITE, resource=GW, context={"input": big}),
+            allowed=True,
+            at=at(n),
+        )
+        log.ended(f"k{n}", at(n + 0.5), ok=True, output={"content": "o" * 100_000, "also": {"deep": ["d" * 1000]}})
+    assert len(log) == 40
+    assert all(
+        _weight(e.input) <= temporal.ARGUMENTS_HELD and _weight(e.output) <= temporal.ARGUMENTS_HELD for e in log.events
+    )
+
+
+WROTE_NOTES = (
+    PERMIT_WRITE
+    + f"""permit (principal, action == {DISBURSE}, resource)
+when temporal {{ formerly within 5m {WRITE}::request{{ input.path: "notes.txt" }} }};"""
+)
+WROTE_GO = (
+    PERMIT_WRITE
+    + f"""forbid (principal, action == {DISBURSE}, resource)
+when temporal {{ formerly within 5m {WRITE}::request{{ input.content: "stop" }} }};
+permit (principal, action == {DISBURSE}, resource);"""
+)
+
+
+def test_a_set_reads_what_is_held_and_refuses_over_what_is_a_digest() -> None:
+    pay = CedarCall(principal=USER, action=DISBURSE, resource=GW, context={"input": {}})
+    log = EventLog()
+    wrote = CedarCall(
+        principal=USER, action=WRITE, resource=GW, context={"input": {"path": "notes.txt", "content": "s" * 9000}}
+    )
+    log.decided("w", wrote, allowed=True, at=at(0))
+    # The path is held: a set that reads it decides as it would over the whole.
+    assert evaluate(parse_set(WROTE_NOTES), pay, log.events, at(10)).allowed
+    # The content is a digest: a set that reads it cannot tell, and a forbid it might have met is not guessed away.
+    answer = evaluate(parse_set(WROTE_GO), pay, log.events, at(10))
+    assert not answer.allowed and answer.slots == {}
+    assert "cannot decide" in answer.sentence and "input.content" in answer.sentence
+    assert "9000 characters" in answer.sentence and "Files___write" in answer.sentence
+    # Once that call is further back than the set reads, the set decides again.
+    assert evaluate(parse_set(WROTE_GO), pay, log.events, at(400)).allowed
+    # The call being decided is read whole, whatever it weighs.
+    large = CedarCall(principal=USER, action=WRITE, resource=GW, context={"input": {"content": "stop" * 3000}})
+    own = parse_set(
+        f"permit (principal, action == {WRITE}, resource) when temporal {{ {WRITE}::request{{ input.content: context.input.content }} }};"
+    )
+    assert evaluate(own, large, EventLog().events, at(0)).allowed
+
+
+def test_the_shield_refuses_by_a_set_that_reads_a_digest() -> None:
+    guard = f"""permit (principal, action, resource) unless {{ action == Datalayer::Action::"{PAY}" }};
+permit (principal, action == Datalayer::Action::"{PAY}", resource)
+when temporal {{ formerly within 1h Datalayer::Action::"{APPROVE_TOOL}"::response{{ input.note: context.input.note }} }};"""
+    policy = Policy(scope="organization", dogwood=Dogwood(policies=guard), rules=[Rule(name="go", decision="allow")])
+    log = EventLog()
+    # A note that fits is held and read: the payment with the same note goes on.
+    assert _shield_step([policy], log, 0, "k0", _tool(APPROVE_TOOL, note="n" * 2000)).verdict == "allow"
+    assert _shield_step([policy], log, 5, "k0b", _tool(PAY, note="n" * 2000)).verdict == "allow"
+    log = EventLog()
+    assert _shield_step([policy], log, 0, "k1", _tool(APPROVE_TOOL, note="n" * 6000)).verdict == "allow"
+    refused = _shield_step([policy], log, 10, "k2", _tool(PAY, note="n" * 6000))
+    assert refused.verdict == "deny" and refused.decided_by == "dogwood"
+    assert "cannot decide" in refused.sentence and "input.note" in refused.sentence
+
+
 def test_without_cedarpy_the_set_refuses_in_a_sentence(monkeypatch: pytest.MonkeyPatch) -> None:
     import builtins
 
