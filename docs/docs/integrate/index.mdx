@@ -159,7 +159,7 @@ A standing approval is bound as its request was. It does not cover another sessi
 4. on an agent run as another account, never the person whose call it is;
 5. then: the person the turn is for when the agent is run as their own account; whoever the run-as account is, or the owners of that organization, otherwise.
 
-Who is asked is decided by the Shield (`answerers_for`), not written by whoever asks. A store checks every request it is handed (`checked`): its binding is computed again from its own fields, and a list of answerers that goes beyond the rule is refused.
+Who is asked is decided by the Shield (`answerers_for`), not written by whoever asks. A store checks every request it is handed (`checked`): its binding is computed again from its own fields, and a list of answerers that goes beyond the rule is refused. On a person's own agent the request names that person and nobody else. On an agent run as another account it names that account and roles held in it, and no other person by name: who belongs to an organization is said by a role the host verified.
 
 For rule 2 to hold, the host builds the answering `Principal` from the credential that came with the answer, and sets `agent_uid` whenever that credential belongs to an agent or was minted for one.
 
@@ -177,7 +177,7 @@ For rule 2 to hold, the host builds the answering `Principal` from the credentia
 | `standing(binding)`, `standing_of(session)`, `revoke(id, by)` | the standing approvals |
 | `end_session(session)` | gone with the session |
 
-`MemoryApprovals` keeps them in one process. `FileApprovals` keeps them in a directory only its owner reads, shared by an agent and a command line on one machine. A store's methods answer from memory or one read: a store backed by a service keeps a local copy fresh and answers from it.
+`MemoryApprovals` keeps them in one process. `FileApprovals` keeps them in a directory only its owner reads, shared by an agent and a command line on one machine: two processes filing the same call are handed one request, and an answer, a use and an expiry are each written by the one process that claimed it. A store a host writes holds the same: `create` looks up and files in one step per binding, and `decide`, `consume` and expiry are compare-and-set. A store's methods answer from memory or one read: a store backed by a service keeps a local copy fresh and answers from it.
 
 ### Asking
 

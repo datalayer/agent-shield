@@ -448,9 +448,9 @@ def checked(request: ApprovalRequest) -> ApprovalRequest:
     Its binding is computed again from its own fields; its times are within
     bounds; a turn that is not a person's is given no standing approval; and
     who it waits on stays within what :func:`answerers_for` allows — on a
-    person's own agent that person alone, on an organization's agent people
-    and roles of that organization alone, never a list the asker is free to
-    write.
+    person's own agent that person alone; on an agent run as another account
+    that account itself and roles held in it, and no other person by name —
+    never a list the asker is free to write.
 
     Raises
     ------
@@ -474,18 +474,29 @@ def checked(request: ApprovalRequest) -> ApprovalRequest:
         raise ApprovalError(
             f"A standing approval lasts between 1 and {MAX_STANDING_SECONDS} seconds, not {request.standing_seconds}."
         )
+    _answerers_checked(request)
+    return request
+
+
+def _answerers_checked(request: ApprovalRequest) -> None:
+    """Who a request waits on, held within what :func:`answerers_for` allows for who asked and the run-as account."""
     waits_on, allowed = request.answerers, answerers_for(request.asker, request.run_as)
     if not waits_on.people and not waits_on.roles:
         raise ApprovalError("Nobody may answer this call: there is no person to ask.")
     if allowed.excludes_asker:
-        # Another account's: its people and its roles, and never the asker.
+        # Another account's: its roles, the account itself, and never the asker.
         if not waits_on.excludes_asker or any(account != request.run_as for account, _ in waits_on.roles):
             raise ApprovalError(
                 "An approval for an agent run as another account waits on that account's people, never on the asker."
             )
+        if set(waits_on.people) - set(allowed.people):
+            # Who belongs to the account is said by a role the host verified, never by a name on the request.
+            raise ApprovalError(
+                "An approval for an agent run as another account names nobody but that account: "
+                "its people answer by a role they hold in it."
+            )
     elif waits_on.roles or set(waits_on.people) - set(allowed.people):
         raise ApprovalError("A person's own agent asks that person, and nobody else.")
-    return request
 
 
 def answer_refusal(request: ApprovalRequest, caller: Principal) -> str | None:

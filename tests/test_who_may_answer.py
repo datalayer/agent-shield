@@ -13,6 +13,8 @@ import pytest
 from agent_shield.approvals import (
     Answerers,
     ApprovalError,
+    FileApprovals,
+    MemoryApprovals,
     Principal,
     answer_refusal,
     answerers_for,
@@ -138,6 +140,28 @@ def test_the_asker_cannot_write_its_own_list_of_answerers() -> None:
     security = Principal(uid="sam", kind="person", account_uid="acme", roles=("security",))
     assert who_may_answer(narrowed, security) and not who_may_answer(narrowed, OWNER)
     assert not who_may_answer(narrowed, replace(security, agent_uid="agent-1"))
+
+
+def test_an_organizations_approval_names_no_person_outside_it(tmp_path) -> None:
+    eve = Principal(uid="eve", kind="person", account_uid="eve")
+    for people in (("eve",), ("acme", "eve"), ("mia",)):
+        with pytest.raises(ApprovalError, match="names nobody but that account"):
+            request(asker=MEMBER, run_as="acme", answerers=Answerers(people=people, excludes_asker=True))
+        with pytest.raises(ApprovalError, match="names nobody but that account"):
+            request(
+                asker=MEMBER,
+                run_as="acme",
+                answerers=Answerers(people=people, roles=(("acme", "organization_owner"),), excludes_asker=True),
+            )
+    # A request forged after it was made is refused by every store it is handed to.
+    forged = replace(request(asker=MEMBER, run_as="acme"), answerers=Answerers(people=("eve",), excludes_asker=True))
+    for store in (MemoryApprovals(), FileApprovals(tmp_path / "approvals")):
+        with pytest.raises(ApprovalError, match="names nobody but that account"):
+            store.create(forged)
+    assert not who_may_answer(request(asker=MEMBER, run_as="acme"), eve)
+    # The account itself is the one person an approval for another account may name.
+    theirs = request(asker=BO, run_as="ana", answerers=Answerers(people=("ana",), excludes_asker=True))
+    assert who_may_answer(theirs, ANA) and not who_may_answer(theirs, BO) and not who_may_answer(theirs, eve)
 
 
 def test_an_agent_asks_nobody_for_itself_and_gets_no_standing_approval() -> None:

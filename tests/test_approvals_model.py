@@ -266,6 +266,80 @@ def test_two_processes_share_the_files_and_one_answer_wins(tmp_path) -> None:
     assert (tmp_path / "a" / "records" / f"{asked.id}.json").stat().st_mode & 0o077 == 0
 
 
+def test_two_processes_filing_one_call_file_it_once(tmp_path) -> None:
+    import threading
+
+    ours, theirs = FileApprovals(tmp_path / "a"), FileApprovals(tmp_path / "a")
+    looked, go = threading.Event(), threading.Event()
+    read = ours.by_binding
+
+    def slow(binding: str):
+        found = read(binding)
+        looked.set()
+        go.wait(0.5)  # The other process files the same call while this one has only looked.
+        return found
+
+    ours.by_binding = slow  # type: ignore[method-assign]
+    filed: dict[str, str] = {}
+
+    def other() -> None:
+        looked.wait(2)
+        filed["theirs"] = theirs.create(request()).id
+        go.set()
+
+    thread = threading.Thread(target=other)
+    thread.start()
+    filed["ours"] = ours.create(request()).id
+    thread.join(5)
+    # One request is kept for the call: both are handed it, and its answer releases the call.
+    assert filed["ours"] == filed["theirs"]
+    assert theirs.by_binding(request().binding).id == filed["ours"]
+    assert [record.id for record in theirs.pending("agent-1:s-1")] == [filed["ours"]]
+    theirs.decide(filed["ours"], Answer(approved=True, by=ANA), now=SOON)
+    assert theirs.consume(request().binding, now=SOON) is not None
+
+
+def test_a_memory_store_files_one_call_once_from_many_threads() -> None:
+    import threading
+
+    store = MemoryApprovals()
+    start = threading.Barrier(8)
+    filed: list[str] = []
+
+    def file() -> None:
+        start.wait(2)
+        filed.append(store.create(request()).id)
+
+    threads = [threading.Thread(target=file) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert len(filed) == 8 and len(set(filed)) == 1
+
+
+def test_a_late_reader_does_not_write_expired_over_the_answer_that_won(tmp_path) -> None:
+    ours, theirs = FileApprovals(tmp_path / "a"), FileApprovals(tmp_path / "a")
+    asked = request(wait_seconds=60)
+    ours.create(asked)
+    stale = theirs.get(asked.id)  # read while it still waits
+    assert ours.decide(asked.id, Answer(approved=True, by=ANA), now=SOON).status == "approved"
+    theirs.get = lambda approval_id: stale  # type: ignore[method-assign]
+    with pytest.raises(ApprovalExpired):
+        theirs.decide(asked.id, Answer(approved=False, by=ANA), now=NOW + timedelta(seconds=61))
+    assert ours.get(asked.id).status == "approved" and ours.get(asked.id).answered_by == ANA
+    assert ours.consume(asked.binding, now=SOON) is not None
+    # The same for a use: a reader that still sees it approved, past its time, does not undo the use.
+    again = request(arguments={"n": 2})
+    ours.create(again)
+    ours.decide(again.id, Answer(approved=True, by=ANA), now=SOON)
+    approved = ours.get(again.id)
+    assert ours.consume(again.binding, now=SOON).status == "used"
+    theirs.by_binding = lambda binding: approved  # type: ignore[method-assign]
+    assert theirs.consume(again.binding, now=SOON + timedelta(seconds=USE_SECONDS)) is None
+    assert ours.get(again.id).status == "used"
+
+
 def test_the_package_imports_the_standard_library_only() -> None:
     code = (
         "import sys, agent_shield.approvals\n"

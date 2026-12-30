@@ -12,18 +12,22 @@ line share on one machine.
 Every lookup a decision makes is by key — an approval's id or its binding —
 never a scan; :meth:`ApprovalStore.pending` and
 :meth:`ApprovalStore.standing_of` list, for a page, and are bounded by one
-session. An answer and a use are compare-and-set: of two people answering
-one approval the first is kept and the second is told; an approved call is
-made once.
+session. Filing is one step per binding: of two filings of one call the
+second is handed the first's request. An answer, a use and an expiry are
+compare-and-set: of two people answering one approval the first is kept and
+the second is told; an approved call is made once; a reader that saw an
+approval before it was answered never writes over the answer.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -230,6 +234,18 @@ def default_approvals_path() -> Path:
     return shield_home() / "approvals"
 
 
+def _lock(descriptor: int) -> None:
+    """Take the exclusive lock of an open file, waiting for whoever holds it; released when the file is closed."""
+    try:
+        import fcntl
+    except ImportError:  # Windows
+        import msvcrt
+
+        msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
+    else:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+
+
 def _safe(name: str) -> str:
     if not name or not name.isalnum():
         raise ApprovalError(f"{name!r} is not an approval's id or binding.")
@@ -240,9 +256,12 @@ class FileApprovals:
     """Approvals as JSON files in a directory only its owner reads: an agent files one, a command line answers it.
 
     ``records/<id>.json``, ``bindings/<binding>`` naming the latest id,
-    ``standing/<binding>.json`` and ``sessions/<session>/<id>``. An answer and
-    a use are each claimed by creating a marker file exclusively, so that of
-    two processes one wins.
+    ``standing/<binding>.json`` and ``sessions/<session>/<id>``. Filing is
+    serialized per binding by a lock file (``locks/<binding>``), so that of
+    two processes filing one call the second is handed the first's request.
+    An answer, a use and an expiry are each claimed by creating a marker file
+    exclusively (``claims/<id>.answered``, ``claims/<id>.used``): of two
+    processes one wins, and what the other read before is never written over it.
     """
 
     def __init__(self, directory: Path | None = None) -> None:
@@ -259,6 +278,16 @@ class FileApprovals:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
         os.replace(scratch, target)
+
+    @contextlib.contextmanager
+    def _locked(self, name: str) -> Iterator[None]:
+        """Hold ``locks/<name>`` for one short step: one process at a time, whichever opened the directory."""
+        descriptor = os.open(self._dir("locks") / _safe(name), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            _lock(descriptor)
+            yield
+        finally:
+            os.close(descriptor)  # closing releases the lock
 
     def _claim(self, name: str) -> bool:
         try:
@@ -280,16 +309,18 @@ class FileApprovals:
 
     def create(self, request: ApprovalRequest) -> ApprovalRecord:
         checked(request)
-        held = self.by_binding(request.binding)
-        if held is not None and held.status == PENDING and not held.expired(request.created_at):
-            return held
-        record = ApprovalRecord(request=request)
-        self._save(record)
-        self._write(self._dir("bindings") / _safe(request.binding), record.id)
-        listed = self._session(request.session)
-        listed.mkdir(parents=True, exist_ok=True, mode=0o700)
-        (listed / record.id).touch(mode=0o600)
-        return record
+        # Looked up and filed in one step per binding: two processes never both find nothing and both file.
+        with self._locked(request.binding):
+            held = self.by_binding(request.binding)
+            if held is not None and held.status == PENDING and not held.expired(request.created_at):
+                return held
+            record = ApprovalRecord(request=request)
+            self._save(record)
+            listed = self._session(request.session)
+            listed.mkdir(parents=True, exist_ok=True, mode=0o700)
+            (listed / record.id).touch(mode=0o600)
+            self._write(self._dir("bindings") / _safe(request.binding), record.id)
+            return record
 
     def get(self, approval_id: str) -> ApprovalRecord | None:
         target = self.directory / "records" / f"{_safe(approval_id)}.json"
@@ -318,7 +349,8 @@ class FileApprovals:
         try:
             decided = answered(record, answer, at)
         except ApprovalError:
-            if record.status == PENDING and record.expired(at):
+            # Expiry is a transition as an answer is: whoever claims it writes it, and nobody writes over the winner.
+            if record.status == PENDING and record.expired(at) and self._claim(f"{record.id}.answered"):
                 self._save(replace(record, status=EXPIRED))
             raise
         if not self._claim(f"{record.id}.answered"):
@@ -336,7 +368,8 @@ class FileApprovals:
         if record is None or record.status != APPROVED or record.request.scope != CALL:
             return None
         if record.expired(at):
-            self._save(replace(record, status=EXPIRED))
+            if self._claim(f"{record.id}.used"):
+                self._save(replace(record, status=EXPIRED))
             return None
         if not self._claim(f"{record.id}.used"):
             return None
@@ -379,6 +412,10 @@ class FileApprovals:
                     binding = self.directory / "bindings" / record.request.binding
                     if binding.is_file() and binding.read_text("utf-8").strip() == record.id:
                         binding.unlink()
+                    # A binding names its session: nothing is filed under it again.
+                    (self.directory / "locks" / record.request.binding).unlink(missing_ok=True)
+                    for claim in ("answered", "used"):
+                        (self.directory / "claims" / f"{record.id}.{claim}").unlink(missing_ok=True)
                 path.unlink()
             listed.rmdir()
         for held in self._all_standing():
