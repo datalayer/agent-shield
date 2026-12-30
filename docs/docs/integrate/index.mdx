@@ -63,6 +63,23 @@ decision = shield.decide(**said)
 - **What an answer is held under** is everything it depends on: the principal (its kind and uid), the account the agent is run as, the agent, the class (as the relation asked: `can_send`) and the resource (its type and id). An answer for one person is not read for another, nor one agent's for another agent.
 - **4,096 answers are held at most** (`Shield(authorizations=HeldAuthorizations(limit=…))`). For one more, those that expired leave, then the oldest; an answer that left is asked again when it is next needed.
 
+```python
+from agent_shield.decision import Shield
+from agent_shield.policy import HeldAuthorizations, hook_for
+from agent_shield.saas import IamAuthorizer
+
+shield = Shield(
+    signer=lambda: signer,
+    receipts=lambda: log,
+    authorize=hook_for(IamAuthorizer(iam_url, token_now)),   # asked by ready, never by decide
+    authorizations=HeldAuthorizations(limit=4096),            # 30 seconds an allow, 5 a refusal
+)
+await shield.ready(**said)          # asks IAM for can_send, off the loop; nothing for the next 30 seconds
+decision = shield.decide(**said)    # reads the answer held; `deny` in a sentence when none is
+```
+
+Why it is there: asked on every call, the authorizer was a network round trip inside the decision, on the event loop. Held, a `send` that the authorizer allows is decided in about 0.22 ms, as a read is, and `ready` finds the allow in about 6 µs; the authorizer was asked once for 10,500 sends in a row. A call no document sends to the authorizer costs `ready` 0.4 µs. A first question costs what the authorizer takes, plus about 0.1 ms to go to a worker thread and back. The time an allow is held can be shortened (`HeldAuthorizations(ttl=timedelta(seconds=10))`); a refusal is never held longer than an allow.
+
 **The session's receipt key.** A Shield made with `session_keys=` (on Datalayer, `agent_shield.saas.IamSessionKeys(iam_url, credential_now)`) signs each session's receipts under a key of that session's own, certified once by the agent's key. `ready` asks for it when the session has none, or one that ends within five minutes — one round trip per session and per hour, on a worker thread — and never for a session the Shield would refuse. `decide` asks for no key: a session with none is a `deny` (*the session has no key to sign its receipts under*, with why when it was asked for and could not be had), and the next `ready` asks again. See [A session's key](/aarm#a-sessions-key).
 
 An authorizer whose answer depends on a call's arguments is not one to hold answers of: the answer is held for the class and the resource, whatever the arguments.
@@ -142,6 +159,15 @@ Per agent and session, in memory: the mediator (what the session accumulated, it
 
 - **`shield.end_session(agent, session)` is how state leaves.** The host calls it when a session ends. Nothing is dropped to make room: a Shield holds 512 sessions at most (`Shield(sessions=…)`), and a call for a new session beyond that is a `deny` saying so, until one is ended.
 - **One agent has a share, not the whole Shield.** Of those sessions one agent holds 64 at most (`Shield(sessions_per_agent=…)`). Its 65th is a `deny` saying so — *the Shield holds 64 sessions of this agent, the most one agent has: one of them is ended before another starts* — until one of its own is ended. No other agent is touched: an agent that starts sessions without end fills its own share, and the others go on starting theirs.
+  ```python
+  shield = Shield(signer=lambda: signer, receipts=lambda: log, sessions=512, sessions_per_agent=64)
+  decision = shield.decide(**said)       # the agent's 65th session
+  decision.verdict                       # "deny"
+  decision.reason                        # "the Shield holds 64 sessions of this agent, the most one agent has: …"
+  shield.end_session(agent_uid, session_uid)   # one of its own ended: the next one starts
+  ```
+
+  Why it is there: with the one bound of 512, one agent that never ended its sessions refused every other agent on the runtime. The share is read from a count the Shield keeps per agent — one dictionary lookup on a session's first call, nothing on the calls that follow — and a refused session takes no state and asks for no key.
 - **The history is held to a count.** A session's history holds its last 10,000 events (`Shield(history=…)`): about 5,000 calls decided and completed, about 5 MB with small arguments. One more, and the oldest leaves. What is lost is what a temporal policy could have read: a policy set whose windows read back to an event that left can no longer decide, and every call it decides is a `deny` saying so, until what left is further back than the set reads. A set that reads five minutes back is not touched by events that left an hour ago; rules, limits and approvals read no history and go on at any length. Events older than the furthest a set may read (three windows of 24 hours, one in another) leave as well.
 - **The history is held to a size.** A call's arguments, and what it gave back, are held whole while they weigh 4,096 characters at most (a string its length, a name its length, a number eight). Above that, each string longer than 256 characters, and each list that holds one, is held as its **digest** (SHA-256 and length), the rest staying as it is; arguments that are still too large — many values, none long — are held as one digest. A session's history therefore holds about 40 MB of arguments and outputs at the very most, and about 5 MB as a rule. What is lost is what a temporal policy could have read in a value that large: a condition that reads a digest (`input.content` of a 20 kB write) cannot be decided, and the call is a `deny` naming the field and the earlier call, until that call is further back than the set reads. A condition on the fields that are held (`input.path` of the same write), on the action, on who asked or on the resource decides as before, and the call being decided is always read whole.
 - **The context is held to the same count.** The session's context — the hash chain of every action put to the Shield and of what each gave back — holds its last 10,000 entries (the same `Shield(history=…)`). The oldest leaves, and the chain of those still held is verified from the hash of the last that left (`SessionContext.anchor`, `lost`). No decision reads an entry: the labels a context rule reads stay on the session for its whole life, the counts a receipt carries go on, and the drift is read over the latest 100 distances, the most a document may name. So nothing is refused for an entry that left; a receipt's `context` says how many did (`lost`).
@@ -244,6 +270,23 @@ A standing approval is bound as its request was. It does not cover another sessi
 
 **An agent run as an organization is answered by its owners and its admins, and by nobody else of it.** The request names two roles in the run-as account, `organization_owner` and `organization_admin` (`ANSWERING_ROLES`). An ordinary member does not answer, nor does a holder of any other role (an auditor, a reviewer). A policy may narrow a request to one of the two roles; a request that names any other role is refused when it is made (`checked`), and a role that is not one of the two is not read when an answer comes, whatever the request says. People outside the organization are refused as before, and nobody approves their own call: an owner's or an admin's own call waits on another owner or admin.
 
+```python
+from agent_shield.approvals import Principal, answer_refusal, answerers_for
+
+mia = Principal(uid="mia", account_uid="acme", roles=("member",))
+olga = Principal(uid="olga", account_uid="acme", roles=("organization_owner",))
+max_ = Principal(uid="max", account_uid="acme", roles=("organization_member",))
+
+answerers_for(mia, "acme")
+# Answerers(people=("acme",), roles=(("acme", "organization_owner"), ("acme", "organization_admin")), excludes_asker=True)
+
+answer_refusal(request, olga)   # None: an owner answers
+answer_refusal(request, max_)   # "This approval waits on somebody else."
+answer_refusal(request, mia)    # "Nobody approves their own call on an agent run as another account: …"
+```
+
+Why it is there: an approval given by any member let two colleagues approve each other's calls on the organization's agent; the people who answer for an organization are the ones it made responsible for it. What the person who may not answer sees is the sentence above, and the request stays pending for somebody who may. The check reads the two identities in memory and asks nobody: under half a microsecond.
+
 Who is asked is decided by the Shield (`answerers_for`), not written by whoever asks. A store checks every request it is handed (`checked`): its binding is computed again from its own fields, and a list of answerers that goes beyond the rule is refused. On a person's own agent the request names that person and nobody else. On an agent run as another account it names that account and its owners and admins by their role, and no other person by name: who administers an organization is said by a role the host verified.
 
 For rule 2 to hold, the host builds the answering `Principal` from the credential that came with the answer, and sets `agent_uid` whenever that credential belongs to an agent or was minted for one.
@@ -300,7 +343,16 @@ Measured on a laptop, one process, receipts kept in memory:
 | the same, receipts appended to the chained file log | about 0.27 ms |
 | `decide`, a send that asks (the request built and bound, 2 kB of arguments) | about 0.3 ms |
 | `decide`, a send allowed by a standing approval (2 kB of arguments) | about 0.25 ms |
+| `decide`, a send the authorizer allows, read from the answer held | about 0.22 ms |
+| `decide`, receipts signed under the session's key | about 0.21 ms, as under a key in a file |
+| `ready`, nothing to fetch | 0.4 µs |
+| `ready`, the authorizer's allow already held | about 6 µs |
+| `ready`, the session's key already held | about 1.2 µs |
+| `ready`, a new session's key certified by a local issuer | about 0.2 ms, once per session and per hour |
+| who may answer (`answer_refusal`) | about 0.4 µs |
+
+What `ready` took out of the decision: a signature asked of a key holder over HTTP costs 0.43 ms on the same machine before any network, so a decision signed that way took 0.74 ms where it takes 0.21 ms; an authorizer asked in line added its own round trip to every call of a class sent to it, where it is now asked once in 30 seconds.
 
 Most of a decision is its receipt: the digests, the canonical JSON and the Ed25519 signature. The file log is locked and appended on the call, about 60 µs: a log knows the end of its chain from the receipt it wrote last, and reads the file's end again only when another process wrote to it, or when the file was started again. Arguments are read for credentials — to label the session and to show a request — at about 2 µs for 2 kB that hold none: a pattern is put to a text only when the text holds the letters the pattern needs. The cost does not grow with the session's length: the same after 50,000 calls completed in one session as at its first, the counters and the history included; recording a call in the history costs about 6 µs at any length, and the history's memory stops growing at its count; a call of two classes costs about 15 µs more than a call of one. A document with a temporal policy set adds what its windows hold, not what the session holds: about 0.12 ms for Cedar, then about 0.25 µs per event inside the windows (0.4 ms with 1,200 events in a five-minute window; 2.4 ms at the worst, a 24-hour window over a full history). Reading the documents in force is a snapshot, 0.3 µs; with an expired copy the call is refused in 30 µs and nothing is read on it, where `in_force()` held the caller for IAM's whole answer. Importing `agent_shield` costs under a millisecond and imports nothing else of the package; `agent_shield.rules` and `agent_shield.approvals` import the standard library only; `agent_shield.decision` loads the policy document, as any host that decides already does.
 
-**Built:** the decision (`Shield.decide`, `settle`, `asked`, `completed`, `gate`), the Protocols, the rules engine with its bridge, session rules, approvals given in advance and switches, the approval model with its binding and who may answer, the memory and file stores, the audit record of every decision. **Not built:** no host calls `Shield.decide` yet: a runtime's and a gateway's wiring, a store backed by a service, and the TypeScript side of the rules and approvals are not in this package.
+**Built:** the decision (`Shield.decide`, `settle`, `asked`, `completed`, `gate`), the Protocols, the rules engine with its bridge, session rules, approvals given in advance and switches, the approval model with its binding and who may answer, the memory and file stores, the audit record of every decision. **Not built:** no host calls `Shield.decide` yet: a runtime's and a gateway's wiring, and a store backed by a service are not in this package. The TypeScript package decides the Rules, says who may answer and verifies receipts ([API](/api-reference)); it does not hold `Shield.decide`.
