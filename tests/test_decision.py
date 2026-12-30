@@ -127,7 +127,7 @@ def test_a_call_that_asks_carries_a_request_bound_to_it(shield) -> None:
     assert single.approval.scope == "call" and single.approval.covers == "this one call of `mail.send_message`"
 
 
-def test_a_document_defers_and_its_resolution_settles(shield) -> None:
+def _deferred(shield) -> Decision:
     deferring = Policy.model_validate(
         {
             "scope": "organization",
@@ -147,8 +147,12 @@ def test_a_document_defers_and_its_resolution_settles(shield) -> None:
     return deferred
 
 
+def test_a_document_defers(shield) -> None:
+    _deferred(shield)
+
+
 async def test_a_deferral_resolved_allows_or_refuses(shield) -> None:
-    deferred = test_a_document_defers_and_its_resolution_settles(shield)
+    deferred = _deferred(shield)
     mediator = deferred._held.mediator
     resolved = mediator.deferrals.resolve(deferred.deferral["id"], "allow", by="security", method="person")
     settled = await shield.settle(deferred, resolved)

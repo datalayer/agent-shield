@@ -212,3 +212,5 @@ Measured on a laptop, one process, receipts kept in memory:
 | `decide`, a send allowed by a standing approval (2 kB of arguments) | about 0.55 ms |
 
 Most of a decision is its receipt: the digests, the canonical JSON and the Ed25519 signature. The cost does not grow with the session's length. Importing `agent_shield` costs under a millisecond and imports nothing else of the package; `agent_shield.rules` and `agent_shield.approvals` import the standard library only; `agent_shield.decision` loads the policy document, as any host that decides already does.
+
+**Built:** the decision (`Shield.decide`, `settle`, `asked`, `completed`, `gate`), the Protocols, the rules engine with its bridge, session rules, approvals given in advance and switches, the approval model with its binding and who may answer, the memory and file stores, the audit record of every decision. **Not built:** no host calls `Shield.decide` yet: a runtime's and a gateway's wiring, a store backed by a service, and the TypeScript side of the rules and approvals are not in this package.
