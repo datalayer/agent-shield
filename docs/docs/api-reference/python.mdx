@@ -1073,12 +1073,24 @@ The policy layers a person may reach on Datalayer, read and written over HTTP.
 The Shield's policy, pulled from IAM and honoured until it expires.
 
 - `shield_policies_path`
+- `shield_agent_policies_path` — IAM's path for the documents that apply to one agent.
+- `policies_socket_url` — The ``/ws`` of ai-agents at ``ai_agents_url``, which tells of a changed document.
 - `PolicyUnavailable` — No policy can be honoured: IAM did not answer and no unexpired copy is held.
 - `ServedPolicies` — What IAM answered: the documents in force, and until when they are honoured.
 - `PolicySource` — Where the documents come from: IAM over HTTP, or a fake in a test.
 - `fingerprint` — What makes two answers the same policy: the documents' content, scope-ordered.
-- `IamPolicySource` — IAM over HTTP, with the runtime's token: the one source on Datalayer.
+- `IamPolicySource` — IAM over HTTP: the one source on Datalayer, for an account's documents or for one agent's.
 - `ManagedPolicies` — The documents in force for one Shield, pulled, cached until ``expires``, fail closed.
+
+## `agent_shield.saas.tokens`
+
+What a credential says of itself: the account, the deployment, the subject a run acts as.
+
+- `claims_of` — A token's claims, read unverified; ``&#123;&#125;`` for what is not a JWT.
+- `expired` — Whether a token says it has run out; one that says nothing has not.
+- `account_of_token` — The account a token is minted for; ``""`` when it names none.
+- `deployment_of_token` — The deployment an agent's credential acts for, from its task (``deployment:&lt;uid>:&lt;ulid>``); else ``""``.
+- `subject_of` — Who a run acts as, for the authorizer: the deployment named, else the token's account, else local.
 
 ## `agent_shield.tracing`
 

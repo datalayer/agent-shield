@@ -8,26 +8,34 @@ from __future__ import annotations
 
 from .authorizer import EVALUATE_PATH, IamAuthorizer, evaluate_url
 from .policies import (
+    AGENT_SCOPE,
     POLL_SECONDS,
+    SOCKET_EVENT,
     IamPolicySource,
     ManagedPolicies,
     PolicySource,
     PolicyUnavailable,
     ServedPolicies,
     fingerprint,
+    policies_socket_url,
+    shield_agent_policies_path,
     shield_policies_path,
 )
 
 __all__ = [
+    "AGENT_SCOPE",
     "EVALUATE_PATH",
-    "IamAuthorizer",
     "POLL_SECONDS",
-    "evaluate_url",
+    "SOCKET_EVENT",
+    "IamAuthorizer",
     "IamPolicySource",
     "ManagedPolicies",
     "PolicySource",
     "PolicyUnavailable",
     "ServedPolicies",
+    "evaluate_url",
     "fingerprint",
+    "policies_socket_url",
+    "shield_agent_policies_path",
     "shield_policies_path",
 ]

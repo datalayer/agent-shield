@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from datetime import datetime, timedelta, timezone
@@ -209,3 +210,192 @@ def test_an_iam_that_answers_an_error_or_cannot_be_reached_is_said_by_name(iam):
         IamPolicySource("ftp://iam", "tok", "acct1")
     with pytest.raises(ValueError, match="token"):
         IamPolicySource(iam, "", "acct1")
+
+
+# --- a host that decides per call: a snapshot, renewed behind it ------------------------
+
+
+def test_a_snapshot_is_the_copy_held_and_never_asks_the_source():
+    source = FakeSource(served(ORG))
+    clock = Clock()
+    managed = ManagedPolicies(source, clock=clock)
+    with pytest.raises(PolicyUnavailable, match="it holds no copy"):
+        managed.snapshot()
+    assert source.calls == 0  # nothing held is a refusal, not a read
+    managed.pull()
+    documents = managed.snapshot()
+    assert isinstance(documents, tuple) and documents[0].version == 3
+    for _ in range(100):
+        assert managed.snapshot() is documents
+    assert source.calls == 1
+    clock.at = NOW + timedelta(minutes=11)
+    with pytest.raises(PolicyUnavailable, match="its copy expired at") as refused:
+        managed.snapshot()
+    assert "IAM at https://iam.test" in str(refused.value) and source.calls == 1
+
+
+def test_a_decision_with_the_snapshot_makes_no_network_call(tmp_path, monkeypatch):
+    import socket
+    import urllib.request
+
+    from agent_shield.aarm import LocalSigner, ReceiptLog
+    from agent_shield.decision import AgentSnapshot, SessionSnapshot, Shield, ToolCall
+
+    from .fixtures.approvals_fixture import ANA
+    from .fixtures.rules_fixture import SPECS, TABLES
+
+    source = FakeSource(
+        served(Policy(scope="organization", rules=[Rule(name="no buying", decision="deny", classes=["buy"])]))
+    )
+    clock = Clock()
+    managed = ManagedPolicies(source, clock=clock)
+    managed.pull()
+    signer = LocalSigner(tmp_path / "key")
+    log = ReceiptLog(tmp_path / "receipts.jsonl", persist=False)
+    shield = Shield(signer=lambda: signer, receipts=lambda: log)
+
+    def refused(*args, **kwargs):
+        raise AssertionError("a decision opened a connection")
+
+    monkeypatch.setattr(socket.socket, "connect", refused)
+    monkeypatch.setattr(socket, "create_connection", refused)
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
+    agent = AgentSnapshot(uid="agent-1", spec=SPECS["triage"], tables=TABLES)
+    read = ToolCall(name="search_messages", server="mail", arguments={"q": "x"}, definition="d")
+
+    def decide():
+        session = SessionSnapshot(uid="agent-1:s-1", documents=managed.snapshot())
+        return shield.decide(principal=ANA, run_as="ana", agent=agent, session=session, call=read)
+
+    for _ in range(20):
+        assert decide().verdict == "allow"
+    assert source.calls == 1
+    # A copy that expired is not read again on the call: the host has a sentence to refuse with.
+    clock.at = NOW + timedelta(minutes=11)
+    with pytest.raises(PolicyUnavailable, match="nothing is decided"):
+        decide()
+    assert source.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_pulls_off_the_loop_and_tells_who_listens():
+    changed = served(ORG.model_copy(update={"version": 4}))
+    source = FakeSource(served(ORG), served(ORG), changed, PolicyUnavailable("IAM answered 503"), changed)
+    clock = Clock()
+    managed = ManagedPolicies(source, clock=clock)
+    managed.pull()
+    seen: list = []
+    refused: list = []
+    stop = managed.listen(lambda p: seen.append([x.version for x in p]), refused.append)
+    threads: list = []
+    real = source.fetch
+
+    def fetch():
+        threads.append(threading.current_thread())
+        return real()
+
+    source.fetch = fetch
+    await managed.refresh()  # the same documents: nobody is told
+    assert seen == [] and managed.snapshot()[0].version == 3
+    await managed.refresh()
+    assert seen == [[4]] and managed.snapshot()[0].version == 4
+    clock.at = NOW + timedelta(hours=1)
+    await managed.refresh()  # an outage with nothing unexpired: said once
+    assert len(refused) == 1 and "IAM answered 503" in refused[0]
+    await managed.refresh()
+    assert seen == [[4], [4]]  # IAM answers again: the documents are in force again
+    assert threads and all(thread is not threading.main_thread() for thread in threads)
+    stop()
+    clock.at = NOW
+    source.answers = [served(ORG.model_copy(update={"version": 5}))]
+    await managed.refresh()
+    assert seen == [[4], [4]] and managed.snapshot()[0].version == 5
+
+
+def test_the_copy_is_renewed_before_it_expires():
+    clock = Clock()
+    managed = ManagedPolicies(FakeSource(served(ORG, minutes=10)), clock=clock, poll_seconds=30)
+    assert managed.next_pull_in() == 30  # nothing held: the poll
+    managed.pull()
+    assert managed.next_pull_in() == 30
+    clock.at = NOW + timedelta(minutes=9, seconds=40)  # 20 seconds left: half of what is left
+    assert managed.next_pull_in() == 10
+    clock.at = NOW + timedelta(minutes=11)  # expired: asked again at once, then every second
+    assert managed.next_pull_in() == 1
+
+
+def test_one_source_reads_an_accounts_or_an_agents_documents_with_the_credential_held_now(iam):
+    from agent_shield.saas import shield_agent_policies_path
+
+    _Iam.answer = {"policies": [], "expires": (NOW + timedelta(minutes=10)).isoformat()}
+    _Iam.status = 200
+    _Iam.seen = []
+    held = ["first", "second"]
+    source = IamPolicySource(iam, lambda: held[0], "acct1")
+    source.fetch()
+    held.pop(0)
+    source.fetch()
+    for_agent = IamPolicySource(iam, lambda: "principal", "acct1", agent_uid="01AGENT/x")
+    for_agent.fetch()
+    assert shield_agent_policies_path("01AGENT/x") == "/api/iam/v1/mcp-policies/shield/agents/01AGENT%2Fx"
+    assert _Iam.seen == [
+        (shield_policies_path("acct1"), "Bearer first"),
+        (shield_policies_path("acct1"), "Bearer second"),
+        (shield_agent_policies_path("01AGENT/x"), "Bearer principal"),
+    ]
+    # No credential held now is an outage like any other: the copy is honoured until it expires.
+    with pytest.raises(PolicyUnavailable, match="no credential is held"):
+        IamPolicySource(iam, lambda: "", "acct1").fetch()
+    with pytest.raises(ValueError, match="account or the agent"):
+        IamPolicySource(iam, "tok")
+    # A push for an agent's own document concerns the source of that agent alone.
+    assert source.concerns({"scope": "organization", "subject_uid": "o1"})
+    assert not source.concerns({"scope": "agent", "subject_uid": "01AGENT/x"})
+    assert for_agent.concerns({"scope": "agent", "subject_uid": "01AGENT/x"})
+    assert not for_agent.concerns({"scope": "agent", "subject_uid": "another"})
+    assert for_agent.concerns({"scope": "team", "subject_uid": "t1"})
+
+
+@pytest.mark.asyncio
+async def test_a_change_told_over_the_socket_is_pulled_at_once():
+    websockets = pytest.importorskip("websockets")
+    from websockets.asyncio.server import serve
+
+    from agent_shield.saas import SOCKET_EVENT, policies_socket_url
+
+    assert (
+        policies_socket_url("https://prod.example/api/ai-agents/v1/", "t k")
+        == "wss://prod.example/api/ai-agents/v1/ws?token=t+k"
+    )
+    assert websockets is not None
+    changed = served(ORG.model_copy(update={"version": 7}))
+    source = FakeSource(served(ORG), changed)
+    source.concerns = lambda told: told.get("scope") != "agent"
+    managed = ManagedPolicies(source, clock=Clock())
+    managed.pull()
+    seen: list = []
+    told = asyncio.Event()
+
+    def changed_to(policies):
+        seen.append([p.version for p in policies])
+        told.set()
+
+    managed.listen(changed_to, lambda sentence: None)
+
+    async def ai_agents(socket):
+        await socket.send("not json")
+        await socket.send(json.dumps({"event": "something_else"}))
+        await socket.send(json.dumps({"event": SOCKET_EVENT, "data": {"scope": "agent", "subject_uid": "x"}}))
+        await socket.send(json.dumps({"event": SOCKET_EVENT, "data": {"scope": "organization", "version": 7}}))
+        await socket.wait_closed()
+
+    async with serve(ai_agents, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        holding = asyncio.create_task(managed.hold_socket(lambda: f"ws://127.0.0.1:{port}"))
+        await asyncio.wait_for(told.wait(), 10)
+        holding.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await holding
+    assert seen == [[7]] and managed.pushed == 1 and source.calls == 2
+    # Nowhere to listen is no socket: the poll stands in.
+    await asyncio.wait_for(managed.hold_socket(lambda: None), 1)

@@ -65,6 +65,34 @@ Every decision carries `reason` (a sentence), `rule` (the rule that decided, in 
 | `session` | `SessionSnapshot(uid, documents, rules, switches, advance, attended, intent, workspace)`. `documents` are the policy documents in force above the agent; `None` says they could not be read |
 | `call` | `ToolCall(name, server, arguments, definition, annotations, origin, call_id, classes, runs_code, resource, approval_scope)`. `origin` is `model`, `code`, `mention`, `attached` or `subagent` |
 
+### The documents in force, on Datalayer
+
+On Datalayer the organization's and the teams' documents are IAM's. A host that decides per call never reads IAM on the call: it hands the decision a **snapshot**, and keeps the copy current behind it.
+
+```python
+from agent_shield.saas import IamPolicySource, ManagedPolicies, PolicyUnavailable, policies_socket_url
+
+source = IamPolicySource(iam_url, credential_held_now, account_uid, agent_uid=agent_uid)
+managed = ManagedPolicies(source)
+await managed.refresh()                      # the first read, before the first call
+managed.listen(documents_changed, policy_unavailable)
+watching = asyncio.create_task(managed.watch())
+pushed = asyncio.create_task(managed.hold_socket(lambda: policies_socket_url(ai_agents_url, credential_held_now())))
+
+try:
+    documents = managed.snapshot()           # in memory: no read, no wait
+except PolicyUnavailable as unavailable:
+    refuse(str(unavailable))                 # no unexpired copy: nothing is decided
+```
+
+- **`IamPolicySource`** is the one source: an account's documents, or — named an agent — what applies to that agent: the documents of the one entity it is run as, then its own, which only narrows. Its credential is a value or a function read at each fetch, so a credential renewed since is the one IAM is asked with.
+- **`snapshot()`** answers the unexpired copy as a tuple, the same object until the copy changes, in about 0.3 µs. It never asks the source. With no unexpired copy it raises `PolicyUnavailable`, a sentence naming IAM: the host refuses the call with it.
+- **`refresh()`** pulls on a worker thread, so the loop is not held, and tells who listens when the documents changed or when an outage leaves nothing unexpired (once per outage).
+- **`watch()`** refreshes on a poll of 30 seconds, sooner as the copy nears its expiry (half of what is left, a second at the least): a copy IAM serves for ten minutes is renewed long before it runs out.
+- **`hold_socket(url)`** listens to ai-agents' socket and refreshes the moment a change that concerns the source is told (`shield_policy_changed`); a lost socket is opened again and the poll stands in. It needs the `websocket` extra.
+
+`agent_shield.saas.tokens` reads what a credential says of itself, unverified, to know whom to ask IAM for: `account_of_token`, `deployment_of_token`, `expired`, and `subject_of(credential, deployment_uid)`, the subject a run acts as at the authorizer.
+
 ### The order of a decision
 
 1. The agent's **Rules** say what the call does and one of four behaviours. A tool nobody classed, a server the agent is not connected to, a tool that acts on a connection that only reads: left to the person.
@@ -238,6 +266,6 @@ Measured on a laptop, one process, receipts kept in memory:
 | `decide`, a send that asks (the request built and bound, 2 kB of arguments) | about 0.85 ms |
 | `decide`, a send allowed by a standing approval (2 kB of arguments) | about 0.58 ms |
 
-Most of a decision is its receipt: the digests, the canonical JSON and the Ed25519 signature. The cost does not grow with the session's length: the same after 50,000 calls completed in one session as at its first, the counters and the history included; recording a call in the history costs about 6 µs at any length, and the history's memory stops growing at its count; a call of two classes costs about 15 µs more than a call of one. A document with a temporal policy set adds what its windows hold, not what the session holds: about 0.12 ms for Cedar, then about 0.25 µs per event inside the windows (0.4 ms with 1,200 events in a five-minute window; 2.4 ms at the worst, a 24-hour window over a full history). Importing `agent_shield` costs under a millisecond and imports nothing else of the package; `agent_shield.rules` and `agent_shield.approvals` import the standard library only; `agent_shield.decision` loads the policy document, as any host that decides already does.
+Most of a decision is its receipt: the digests, the canonical JSON and the Ed25519 signature. The cost does not grow with the session's length: the same after 50,000 calls completed in one session as at its first, the counters and the history included; recording a call in the history costs about 6 µs at any length, and the history's memory stops growing at its count; a call of two classes costs about 15 µs more than a call of one. A document with a temporal policy set adds what its windows hold, not what the session holds: about 0.12 ms for Cedar, then about 0.25 µs per event inside the windows (0.4 ms with 1,200 events in a five-minute window; 2.4 ms at the worst, a 24-hour window over a full history). Reading the documents in force is a snapshot, 0.3 µs; with an expired copy the call is refused in 30 µs and nothing is read on it, where `in_force()` held the caller for IAM's whole answer. Importing `agent_shield` costs under a millisecond and imports nothing else of the package; `agent_shield.rules` and `agent_shield.approvals` import the standard library only; `agent_shield.decision` loads the policy document, as any host that decides already does.
 
-**Built:** the decision (`Shield.decide`, `settle`, `asked`, `completed`, `gate`), the Protocols, the rules engine with its bridge, session rules, approvals given in advance and switches, the approval model with its binding and who may answer, the memory and file stores, the audit record of every decision. **Not built:** no host calls `Shield.decide` yet: a runtime's and a gateway's wiring, a store backed by a service, and the TypeScript side of the rules and approvals are not in this package.
+**Built:** the decision (`Shield.decide`, `settle`, `asked`, `completed`, `gate`), the Protocols, the rules engine with its bridge, session rules, approvals given in advance and switches, the approval model with its binding and who may answer, the memory and file stores, the audit record of every decision. **Not built:** an authorizer whose answer is held in memory (a class a document sends to the authorizer still asks it on the call), receipts signed without a round trip per receipt on a managed host, the sender of receipts to the gateway, and the reading of an agent's permissions; no host calls `Shield.decide` yet: a runtime's and a gateway's wiring, a store backed by a service, and the TypeScript side of the rules and approvals are not in this package.
