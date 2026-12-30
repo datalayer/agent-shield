@@ -6,6 +6,12 @@
 
 # Changelog
 
+## Unreleased
+
+- **An agent's Rules live in the Shield** (`agent_shield.rules`): the four behaviours — *do it*, *do it if I asked*, *ask me first*, *leave it to me* — decided per tool call by `decision_for(spec, tool, tables=…, arguments=…)`, with the reason and the rule that decided. The engine is pure: the host passes its action tables (`ActionTables`) and its agent, read through the structural `RulesSpec`; it imports no host and no policy document. `agent_shield.rules.bridge` reads the Rules into the policy document (`rules_policy`, `agent_document`, `shield_class`); `agent_shield.rules.session` holds the rules a person adds to a running session, which only tighten (`SessionRules`, `tightened`); `agent_shield.rules.advance` says what an approval given in advance covers (`covers`); `agent_shield.rules.switches` is what one conversation switched on, off, or to ask. A rule that cannot be read raises `RuleError`: nothing is decided from it. `tests/fixtures/rules_cases.json` is the table the Python and the TypeScript engines agree on.
+- **Seven action classes, one list** (`agent_shield.vocabulary`): `read`, `write`, `send`, `buy`, `delete`, `publish`, `execute`. `publish` — making something reachable by people outside — is new in the policy document, its JSON Schema and the TypeScript `ACTION_CLASSES`: a Rule, a context rule, a modification and `authorize` may name it. A document that does not name it decides as before; an action classed `publish` that no rule names is asked, as any class is.
+- **A reason names the rule:** where a class decided by a rule and a class decided by default are as restricted as each other, the decision names the rule.
+
 ## 0.2.42
 
 - **Tests without the reactor:** the host-registration test checks the entry points, then skips where `datalayer_reactor` is not installed, as the plugin's group is added through the reactor's `add_lazy_typer`.

@@ -885,6 +885,84 @@ The conformance report, with the Shield report as its Shield section.
 - `lexical_state` — A Lexical editor state from the report's Markdown: headings, paragraphs, quotes, bullet lists and tables.
 - `report_json_text`
 
+## `agent_shield.rules`
+
+An agent's Rules: four behaviours, decided per tool call.
+
+
+## `agent_shield.rules.advance`
+
+*Do it if I asked*, decided from what the person approved in advance.
+
+- `AdvanceApproval` — One approval a person gave in advance: an agent, an action, to whom, until when, in their words.
+- `recipients_of` — The recipients a call's arguments name, lower-cased; `Ana &lt;ana@example.com>` is read as the address.
+- `reaches` — Whether one recipient is one an approval names: itself, its domain, or its channel.
+- `stands` — Whether an approval has not ended; one with no end, or an end nobody can read, does not stand.
+- `covers` — Whether an approval given in advance covers one call, as decided.
+- `covering` — The approval of ``agent`` covering a call, or ``None``: then the person is asked.
+
+## `agent_shield.rules.bridge`
+
+An agent's Rules, read into the Shield's policy document.
+
+- `rules_policy` — An agent's Rules on classes as a ``team``-scope policy, or ``None`` with none.
+- `shield_class` — The one class a call is decided as, from what the engine says it does.
+- `agent_document` — What an agent's Rules decide of one call, as the ``session`` document of that call.
+
+## `agent_shield.rules.engine`
+
+What an agent does when it calls a tool: its Rules, in four behaviours.
+
+- `Condition` — When the arguments of a call make a tool do more than its own classes.
+- `ServerActions` — What the tools of one MCP server do, as a catalogue says it.
+- `Connection` — An agent's connection to an MCP server.
+- `RuleSpec` — One rule of an agent, in its author's words.
+- `OwnTool` — A tool the agent brings itself, which says what it does.
+- `RulesSpec` — What the engine reads of an agent: its rules, its connections, its own tools.
+- `RuleError` — A rule that cannot be read: nothing is decided from it.
+- `split_ref` — A tool reference as (server, tool): `tavily.tavily_search`, or a tool id alone.
+- `is_pattern` — Whether a tool name is a pattern: it stands for several.
+- `matches` — Whether a name matches a pattern: `*` is any run of characters, `?` any one.
+- `is_comparable` — Whether a value is one every reader compares the same way.
+- `condition_holds` — Whether the arguments of a call make a condition true.
+- `Forwarding` — Where a call of a tool that forwards mail says what it forwards, from where, and to whom.
+- `ActionTables` — The catalogue a host passes in: what every tool it knows does.
+- `addresses` — The mail addresses an argument holds — one, several separated by commas, or a list — in lower case.
+- `domain_of` — The domain of a mail address, in lower case.
+- `forwards_outside` — Whether a call forwards a message to somebody outside the organization.
+- `classes_of` — The classes of a tool, by reference; empty when nobody classed it.
+- `signs_of` — The argument of a server's tool that carries what it sends, which is
+- `is_read_only` — Whether a tool only reads. An unknown tool — no class — does not.
+- `strictest` — The most restricted of several behaviours.
+- `gives` — Whether the agent is given a tool of a server: its connection's level.
+- `RuleDecision` — What an agent does about a tool call, and why.
+- `decision_for` — What an agent does when it calls a tool, and why.
+- `behaviour_for` — What an agent does when it calls a tool: see `decision_for`.
+- `tool_behaviours` — What the agent does about every classed tool of the servers it connects to.
+- `tool_escalations` — Where what a tool is asked changes what the agent does about it.
+
+## `agent_shield.rules.session`
+
+Rules a person adds to a running session: they last as long as the session, and only tighten.
+
+- `SessionRuleRefused` — A rule that cannot be added, said in a sentence.
+- `rule_from` — A rule from what a panel sent, or a refusal naming the field.
+- `agent_widening` — Every rule of the agent that ``rule`` would loosen, in sentences; empty when it only tightens.
+- `SessionRules` — The rules of every running session of one host, by session uid.
+- `tightened` — An agent's behaviour on a call, tightened by the session's rules on its classes.
+
+## `agent_shield.rules.switches`
+
+A conversation's switches: its MCP tools and its skills, on, off, or asked first, for that conversation alone.
+
+- `SwitchRefused` — A switch that is not taken, with its status and its sentence.
+- `Offered` — What a conversation may switch: the running servers with their tools, the active skills.
+- `ConversationSwitches` — What one conversation switched: only what it switched, the rest as the agent has it.
+- `switched_off` — Whether the conversation switched a server's tool off.
+- `must_ask` — Whether the conversation said a server's tool asks first, whatever its class.
+- `skill_off` — Whether the conversation switched a skill off.
+- `enabled_tools` — An agent's tools on by server, as a conversation switched them.
+
 ## `agent_shield.saas`
 
 Managed from the SaaS: the policies pulled from IAM.
@@ -941,3 +1019,8 @@ The Shield over OTEL: one trace across the chain, counts under the account.
 - `configure_export` — Export spans and counts to Datalayer's observability at ``url`` with ``token``; ``False`` without the SDK.
 - `refresh_export_token` — A new bearer for the exporters already configured (a token exchanged again); how many took it.
 - `flush_export` — Hand what is batched to the ingest now (at exit, or before a check).
+
+## `agent_shield.vocabulary`
+
+The one list of action classes: what a tool call does to the world.
+

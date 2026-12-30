@@ -1,0 +1,108 @@
+{
+  "about": "What an agent's Rules decide, case by case: the Python engine (agent_shield.rules) and the TypeScript one read this file and must agree on every line of it.",
+  "tables": {
+    "servers": {
+      "mail": {
+        "default": [],
+        "tools": {
+          "search_messages": ["read"],
+          "draft_message": ["write"],
+          "send_message": ["send"],
+          "label_message": ["write"],
+          "manage_filter": ["write", "send"],
+          "search_files": ["read"],
+          "share_file": ["publish", "write"],
+          "run_script": ["execute"],
+          "get_*": ["read"]
+        },
+        "conditions": {
+          "label_message": [
+            {"argument": "add_label_ids", "includes": ["TRASH", "SPAM"], "classes": ["delete"]}
+          ],
+          "manage_filter": [
+            {"argument": "action", "equals": ["delete"], "classes": ["delete"]}
+          ]
+        },
+        "signs": {"send_message": "body"}
+      },
+      "search": {"default": ["read"], "tools": {"web_search": ["read"]}, "conditions": {}, "signs": {}},
+      "unchecked": {"default": [], "tools": {}, "conditions": {}, "signs": {}}
+    },
+    "backend": {"current-time": ["read"], "send-mail": ["send"], "report": ["read", "write"]},
+    "forwarding": [
+      {"server": "mail", "tool": "send_message", "message": "forward_message_id", "mailbox": "from", "recipients": ["to", "cc", "bcc"]}
+    ]
+  },
+  "specs": {
+    "plain": {"mcp_servers": [{"server": "mail:0.0.1", "access": "write", "only": []}], "rules": [], "tools": {}},
+    "reader": {
+      "mcp_servers": [{"server": "mail", "access": "read", "only": []}],
+      "rules": [{"action": "Send anything", "applies_to": ["send"], "behaviour": "do_it"}],
+      "tools": {}
+    },
+    "scoped": {"mcp_servers": [{"server": "mail", "access": "write", "only": ["*message*"]}], "rules": [], "tools": {}},
+    "triage": {
+      "mcp_servers": [{"server": "mail", "access": "write", "only": []}],
+      "rules": [
+        {"action": "Send a message", "applies_to": ["send"], "behaviour": "ask_first"},
+        {"action": "Label and archive a message", "applies_to": ["mail:0.0.1.label_message"], "behaviour": "do_it"},
+        {"action": "Delete anything", "applies_to": ["delete"], "behaviour": "leave_to_me"},
+        {"action": "Share a file", "applies_to": ["publish"], "behaviour": "if_asked"},
+        {"action": "Run a script", "applies_to": ["execute"], "behaviour": "leave_to_me"}
+      ],
+      "tools": {"file_ticket": ["write"], "look_up": ["read"]}
+    }
+  },
+  "cases": [
+    {"spec": "plain", "tool": "mail.search_messages", "behaviour": "do_it", "because": "default", "rule": "", "classes": ["read"]},
+    {"spec": "plain", "tool": "mail.draft_message", "behaviour": "ask_first", "because": "default", "rule": "", "classes": ["write"]},
+    {"spec": "plain", "tool": "mail.send_message", "behaviour": "ask_first", "because": "default", "rule": "", "classes": ["send"]},
+    {"spec": "plain", "tool": "mail.share_file", "behaviour": "ask_first", "because": "default", "rule": "", "classes": ["publish", "write"]},
+    {"spec": "plain", "tool": "mail.run_script", "behaviour": "ask_first", "because": "default", "rule": "", "classes": ["execute"]},
+    {"spec": "plain", "tool": "mail.get_thread", "behaviour": "do_it", "because": "default", "rule": "", "classes": ["read"]},
+    {"spec": "plain", "tool": "mail.a_tool_added_tomorrow", "behaviour": "leave_to_me", "because": "unclassed", "rule": "", "classes": []},
+    {"spec": "plain", "tool": "search.web_search", "behaviour": "leave_to_me", "because": "not_connected", "rule": "", "classes": ["read"]},
+    {"spec": "plain", "tool": "current-time", "behaviour": "do_it", "because": "default", "rule": "", "classes": ["read"]},
+    {"spec": "plain", "tool": "send-mail:0.0.1", "behaviour": "ask_first", "because": "default", "rule": "", "classes": ["send"]},
+    {"spec": "plain", "tool": "no-such-tool", "behaviour": "leave_to_me", "because": "unclassed", "rule": "", "classes": []},
+    {"spec": "reader", "tool": "mail.search_messages", "behaviour": "do_it", "because": "default", "rule": "", "classes": ["read"]},
+    {"spec": "reader", "tool": "mail.send_message", "behaviour": "leave_to_me", "because": "read_only", "rule": "", "classes": ["send"]},
+    {"spec": "scoped", "tool": "mail.search_messages", "behaviour": "do_it", "because": "default", "rule": "", "classes": ["read"]},
+    {"spec": "scoped", "tool": "mail.search_files", "behaviour": "leave_to_me", "because": "left_out", "rule": "", "classes": ["read"]},
+    {"spec": "triage", "tool": "mail.send_message", "arguments": {}, "behaviour": "ask_first", "because": "rule_on_class", "rule": "Send a message", "classes": ["send"]},
+    {"spec": "triage", "tool": "mail.label_message", "arguments": {"remove_label_ids": ["INBOX"]}, "behaviour": "do_it", "because": "rule_on_tool", "rule": "Label and archive a message", "classes": ["write"]},
+    {"spec": "triage", "tool": "mail.label_message", "arguments": {"add_label_ids": ["STARRED", "trash"]}, "behaviour": "leave_to_me", "because": "rule_on_class", "rule": "Delete anything", "classes": ["write", "delete"]},
+    {"spec": "triage", "tool": "mail.label_message", "behaviour": "leave_to_me", "because": "rule_on_class", "rule": "Delete anything", "classes": ["write", "delete"]},
+    {"spec": "triage", "tool": "mail.manage_filter", "arguments": {"action": "Delete"}, "behaviour": "leave_to_me", "because": "rule_on_class", "rule": "Delete anything", "classes": ["write", "send", "delete"]},
+    {"spec": "triage", "tool": "mail.manage_filter", "arguments": {"action": "create"}, "behaviour": "ask_first", "because": "rule_on_class", "rule": "Send a message", "classes": ["write", "send"]},
+    {"spec": "triage", "tool": "mail.share_file", "arguments": {}, "behaviour": "ask_first", "because": "default", "rule": "", "classes": ["publish", "write"]},
+    {"spec": "triage", "tool": "mail.run_script", "arguments": {}, "behaviour": "leave_to_me", "because": "rule_on_class", "rule": "Run a script", "classes": ["execute"]},
+    {"spec": "triage", "tool": "mail.send_message", "arguments": {"forward_message_id": "m1", "from": "ana@example.com", "to": "Bo <bo@elsewhere.org>"}, "behaviour": "ask_first", "because": "rule_on_class", "rule": "Send a message", "classes": ["send", "publish"]},
+    {"spec": "triage", "tool": "mail.send_message", "arguments": {"forward_message_id": "m1", "from": "ana@example.com", "to": "bo@example.com"}, "behaviour": "ask_first", "because": "rule_on_class", "rule": "Send a message", "classes": ["send"]},
+    {"spec": "triage", "tool": "file_ticket", "behaviour": "ask_first", "because": "default", "rule": "", "classes": ["write"]},
+    {"spec": "triage", "tool": "look_up", "behaviour": "do_it", "because": "default", "rule": "", "classes": ["read"]},
+    {"spec": "triage", "tool": "anything", "given_classes": ["delete", "read"], "behaviour": "leave_to_me", "because": "rule_on_class", "rule": "Delete anything", "classes": ["delete", "read"]},
+    {"spec": "triage", "tool": "anything", "given_classes": ["publish"], "behaviour": "if_asked", "because": "rule_on_class", "rule": "Share a file", "classes": ["publish"]}
+  ],
+  "patterns": [
+    ["search_gmail_messages", "*gmail*", true],
+    ["search_drive_files", "*gmail*", false],
+    ["get_a", "get_?", true],
+    ["get_ab", "get_?", false],
+    ["a.b", "a.b", true],
+    ["axb", "a.b", false],
+    ["a[1]", "a[1]", true],
+    ["a1", "a[1]", false],
+    ["a[!b]c", "a[!b]c", true],
+    ["axc", "a[!b]c", false],
+    ["[", "[", true],
+    ["a{b}", "a{b}", true],
+    ["a|b", "a|b", true],
+    ["a", "a|b", false],
+    ["a+", "a+", true],
+    ["aa", "a+", false],
+    ["Search", "search", false],
+    ["", "*", true],
+    ["line\nbreak", "line*", true]
+  ]
+}

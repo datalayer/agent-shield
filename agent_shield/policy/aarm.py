@@ -28,6 +28,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from agent_shield.vocabulary import ActionClass
+
 #: AARM's five decisions (R4), as a receipt says them.
 AarmDecision = Literal["ALLOW", "DENY", "MODIFY", "STEP_UP", "DEFER"]
 AARM_DECISIONS: tuple[str, ...] = ("ALLOW", "DENY", "MODIFY", "STEP_UP", "DEFER")
@@ -35,7 +37,6 @@ AARM_DECISIONS: tuple[str, ...] = ("ALLOW", "DENY", "MODIFY", "STEP_UP", "DEFER"
 #: What a context rule may decide.
 ContextDecision = Literal["allow", "step_up", "defer", "deny"]
 
-_ActionClass = Literal["read", "write", "send", "buy", "delete", "execute"]
 
 
 class _Strict(BaseModel):
@@ -57,7 +58,7 @@ class ContextRule(_Strict):
             "destructive, open_world, did:<class>, tool:<name>, or a label a host adds (confirmed:<what>)."
         ),
     )
-    classes: list[_ActionClass] = Field(
+    classes: list[ActionClass] = Field(
         default_factory=list, description="The classes the rule names; empty names every class."
     )
     tools: list[str] = Field(
@@ -70,7 +71,7 @@ class Modify(_Strict):
     """One transformation of an action that goes on (AARM's MODIFY)."""
 
     name: str = Field(min_length=1, description="A short name; every sentence quotes it.")
-    classes: list[_ActionClass] = Field(default_factory=list)
+    classes: list[ActionClass] = Field(default_factory=list)
     tools: list[str] = Field(default_factory=list, description="Globs on the tool's name; empty names every tool.")
     redact: bool = Field(default=False, description="Every credential-looking span of the arguments is replaced.")
     set: dict[str, Any] = Field(default_factory=dict, description="Arguments written over the tool's own.")

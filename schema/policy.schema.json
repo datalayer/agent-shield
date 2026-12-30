@@ -176,6 +176,7 @@
               "send",
               "buy",
               "delete",
+              "publish",
               "execute"
             ],
             "type": "string"
@@ -519,6 +520,7 @@
               "send",
               "buy",
               "delete",
+              "publish",
               "execute"
             ],
             "type": "string"
@@ -742,6 +744,7 @@
               "send",
               "buy",
               "delete",
+              "publish",
               "execute"
             ],
             "type": "string"
@@ -902,6 +905,7 @@
           "send",
           "buy",
           "delete",
+          "publish",
           "execute"
         ],
         "type": "string"
