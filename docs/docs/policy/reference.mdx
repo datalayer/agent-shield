@@ -246,7 +246,7 @@ One line of a policy: what it matches and what it decides.
 | Field | Type | Required | What it says |
 |---|---|---|---|
 | `classes` | list of `read` \| `write` \| `send` \| `buy` \| `delete` \| `publish` \| `execute` | no | The classes the rule names; empty names every class. |
-| `commands` | list of string | no | Regular expressions on the whole command line; any matches. |
+| `commands` | list of string | no | Regular expressions on the whole command line, searched; any matches. One entry is a name, not an expression: `(?!)a command that only reads the workspace` (READS_THE_WORKSPACE) names the command lines that only read the workspace, each read as its words; as an expression it matches nothing. |
 | `decision` | `allow` \| `ask` \| `deny` | yes |  |
 | `kinds` | list of `read` \| `edit` \| `delete` \| `move` \| `search` \| `execute` \| `think` \| `fetch` \| `switch_mode` \| `other` | no | The ACP tool kinds the rule names; empty names every kind. |
 | `name` | string | yes | A short name; every sentence quotes it. |

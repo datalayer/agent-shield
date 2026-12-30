@@ -85,7 +85,8 @@ def test_a_rule_on_reading_decides_a_command_that_only_reads() -> None:
         return decide(act("execute", command=line), CTX, [policy]).verdict
 
     assert command("ls -la src") == "allow"
-    assert command("git status") == "allow"
+    # git runs what the repository's own configuration names: it is no reading command.
+    assert command("git status") == "deny"
     assert command("cat ../secrets") == "deny"
     assert command("ls; rm -rf .") == "deny"
     assert command("find . -delete") == "deny"

@@ -438,6 +438,13 @@ def test_the_schema_file_is_the_models_schema():
     assert json.loads(SCHEMA_PATH.read_text()) == policy_json_schema()
 
 
+def test_the_schema_says_the_named_entry_of_commands():
+    from agent_shield.policy.reading import READS_THE_WORKSPACE
+
+    said = json.loads(SCHEMA_PATH.read_text())["$defs"]["Rule"]["properties"]["commands"]["description"]
+    assert READS_THE_WORKSPACE in said and "READS_THE_WORKSPACE" in said
+
+
 def test_the_schema_names_the_classes_scopes_and_verdicts():
     schema = policy_json_schema()
     defs = schema["$defs"]

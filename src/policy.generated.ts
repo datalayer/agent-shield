@@ -154,7 +154,7 @@ export type Rate1 = number;
  */
 export type Classes2 = ('read' | 'write' | 'send' | 'buy' | 'delete' | 'publish' | 'execute')[];
 /**
- * Regular expressions on the whole command line; any matches.
+ * Regular expressions on the whole command line, searched; any matches. One entry is a name, not an expression: `(?!)a command that only reads the workspace` (READS_THE_WORKSPACE) names the command lines that only read the workspace, each read as its words; as an expression it matches nothing.
  */
 export type Commands = string[];
 export type Decision = 'allow' | 'ask' | 'deny';

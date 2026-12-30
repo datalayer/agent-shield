@@ -75,7 +75,11 @@ class Rule(_Strict):
     )
     commands: list[str] = Field(
         default_factory=list,
-        description="Regular expressions on the whole command line; any matches.",
+        description=(
+            "Regular expressions on the whole command line, searched; any matches. One entry is a name, not an "
+            "expression: `(?!)a command that only reads the workspace` (READS_THE_WORKSPACE) names the command "
+            "lines that only read the workspace, each read as its words; as an expression it matches nothing."
+        ),
     )
     reason: str | None = Field(default=None, description="Why; shown in the sentence.")
 
