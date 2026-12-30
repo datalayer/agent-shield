@@ -1082,6 +1082,18 @@ The Shield's policy, pulled from IAM and honoured until it expires.
 - `IamPolicySource` — IAM over HTTP: the one source on Datalayer, for an account's documents or for one agent's.
 - `ManagedPolicies` — The documents in force for one Shield, pulled, cached until ``expires``, fail closed.
 
+## `agent_shield.saas.receipts`
+
+A managed host's receipts, sent to the Datalayer MCP gateway, which keeps them.
+
+- `ReceiptGatewayUnconfigured` — A managed host that was not given the gateway's address: its receipts would reach nobody.
+- `cursor_path` — Where the cursor of a log is: beside it.
+- `gateway_base` — The gateway's base from its MCP endpoint (``…/mcp``).
+- `log_id_of` — A log's id for the gateway: opaque, and stable for the log — from its first receipt's hash.
+- `ReceiptSender` — Send one log's receipts to the gateway, from a cursor kept beside it (see the module).
+- `SentReceiptLog` — The Shield's log on a managed host: each receipt written wakes the sender, and is sent by its worker.
+- `gateway_state` — What reached the gateway from a log: ``None`` when nothing of this machine sends.
+
 ## `agent_shield.saas.tokens`
 
 What a credential says of itself: the account, the deployment, the subject a run acts as.
