@@ -274,3 +274,29 @@ def test_the_proxy_takes_an_audit_that_is_no_file(tmp_path, monkeypatch):
 
     proxy = ShieldProxy(["agent"], policies=[], audit=RecordAudit())
     assert proxy.receipts.path == tmp_path / "home" / "receipts.jsonl"
+
+
+def test_a_receipt_counts_the_context_without_walking_it_again(tmp_path) -> None:
+    m = mediator(tmp_path)
+    for n in range(3):
+        outcome = m.evaluate(action("read", "read", f"Read {n}", path="a", inside=True), CONTEXT, [policy()])
+        m.completed(outcome, "text")
+    assert m.context.summary()["entries"] == 6
+    assert (m.context.summary()["actions"], m.context.summary()["results"]) == (3, 3)
+    # A chain cut short is counted again from its start.
+    del m.context.entries[2:]
+    assert (m.context.summary()["actions"], m.context.summary()["results"]) == (1, 1)
+
+
+def test_a_document_changed_in_place_is_hashed_again() -> None:
+    from agent_shield.aarm.mediator import policy_digest
+    from agent_shield.aarm.receipts import digest
+
+    document = policy()
+    first = policy_digest(document)
+    assert first == policy_digest(policy()) == digest(document.model_dump(mode="json", exclude_none=True))
+    document.rules[0].decision = "ask"
+    assert policy_digest(document) != first
+    assert policy_digest(document) == digest(document.model_dump(mode="json", exclude_none=True))
+    # The digest of a value is that of its canonical form, floats written as text.
+    assert digest({"b": 1.5, "a": [1, "é"]}) == digest({"a": [1, "é"], "b": 1.5})

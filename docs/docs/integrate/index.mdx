@@ -1,0 +1,214 @@
+---
+sidebar_position: 4.5
+title: Integrate a host
+---
+
+# Integrate a host: decisions, approvals and rules
+
+A **host** is whatever runs an agent's tools: a runtime, a gateway, a coding agent's proxy. The Shield decides every tool call for it. The host keeps thin wiring: it says who the turn is for, hands the Shield what it holds in memory, asks a person when the Shield says to, and runs the tool with the arguments the Shield returns.
+
+The Shield imports no host, no agent framework and no web framework. A host imports the Shield.
+
+| Module | What it holds |
+| --- | --- |
+| `agent_shield.decision` | `Shield.decide`, `settle`, `asked`, `completed`, the gate |
+| `agent_shield.host` | the Protocols a host implements: `Host`, `Approver`, `ApprovalStore`, `ToolGate` |
+| `agent_shield.approvals` | the approval model, its binding, who may answer, the stores |
+| `agent_shield.rules` | an agent's Rules (four behaviours), session rules, approvals given in advance, switches |
+| `agent_shield.vocabulary` | the seven action classes |
+
+## One call, one decision
+
+```python
+from agent_shield.aarm import LocalSigner, ReceiptLog
+from agent_shield.approvals import Principal, definition_hash
+from agent_shield.decision import AgentSnapshot, SessionSnapshot, Shield, ToolCall
+
+signer, log = LocalSigner(), ReceiptLog()
+shield = Shield(signer=lambda: signer, receipts=lambda: log, audit=keep_the_row)
+
+decision = shield.decide(
+    principal=Principal(uid="ana", kind="person", account_uid="ana"),
+    run_as="ana",
+    agent=AgentSnapshot(uid=agent_uid, spec=spec, tables=tables),
+    session=SessionSnapshot(uid=session_uid, documents=documents_in_force),
+    call=ToolCall(
+        name="send_message",
+        server="mail",
+        arguments=arguments,
+        definition=definition_hash(tool_definition),
+        call_id=call_id,
+    ),
+)
+```
+
+`decide` is synchronous and decides **in memory**. It makes no network call and reads no policy source: the host refreshes its snapshots in the background and passes the latest.
+
+| `decision.verdict` | What the host does |
+| --- | --- |
+| `allow` | runs the tool with `decision.arguments` (a document may have modified them), then calls `shield.completed(decision, result)` |
+| `deny` | does not run it; `decision.reason` is the sentence to show |
+| `ask` | asks a person: `await shield.asked(decision, approver)`, or brings the answer itself to `await shield.settle(decision, answer)` |
+| `defer` | waits for the deferral in `decision.deferral` to be resolved outside the session, then `await shield.settle(decision, resolved_deferral)` |
+
+Every decision carries `reason` (a sentence), `rule` (the rule that decided, in its author's words), `by` (the layer that decided: `rules`, `switch`, `who`, `approved_in_advance`, `standing_approval`, `policy`, `person`, `shield`), the signed `receipt` and the audit `record`.
+
+### What is handed in
+
+| Argument | What it is |
+| --- | --- |
+| `principal` | who the turn is for, from a credential the host verified: `Principal(uid, kind, account_uid, agent_uid, roles, credential)`. `kind` is `person`, `visitor`, `channel` or `agent`. `agent_uid` is set when the credential belongs to an agent or was minted for one |
+| `run_as` | the account the agent is run as: a person's own uid, or an organization's |
+| `agent` | `AgentSnapshot(uid, spec, tables)`: its Rules and connections (anything shaped like `RulesSpec`; `PlainSpec` for a host with no model of its own) and the action tables (`ActionTables`) |
+| `session` | `SessionSnapshot(uid, documents, rules, switches, advance, attended, intent, workspace)`. `documents` are the policy documents in force above the agent; `None` says they could not be read |
+| `call` | `ToolCall(name, server, arguments, definition, annotations, origin, call_id, classes, runs_code, resource, approval_scope)`. `origin` is `model`, `code`, `mention`, `attached` or `subagent` |
+
+### The order of a decision
+
+1. The agent's **Rules** say what the call does and one of four behaviours. A tool nobody classed, a server the agent is not connected to, a tool that acts on a connection that only reads: left to the person.
+2. The conversation's **switches** and the **session's rules** tighten it. They never loosen.
+3. **Who the turn is for** narrows it. A visitor only reads and nobody is asked for them. Nobody is asked from a channel. With nobody present (`attended=False`), what acts is done only when a rule of the agent's own says so.
+4. *Do it if I asked* is done when an **approval given in advance** covers the call. *Ask me first* is done when the person **approved the tool for this conversation**.
+5. The **mediator** puts the result beside the documents in force and what the session accumulated. The strictest stands. It writes the receipt.
+
+### Fail closed
+
+Anything that fails is a `deny` with a sentence, never a call that goes on:
+
+- a rule that cannot be read, a class that is not one of the seven;
+- a snapshot that is missing: no principal, no run-as account, no agent, no session, documents that could not be read;
+- an unknown tool;
+- a call that asks and has no definition hash: it cannot be approved, so it is refused;
+- a key that cannot sign, a receipt that cannot be written;
+- an audit record the host's sink refuses to keep;
+- an approvals store that fails.
+
+There is no setting that turns approvals off. An agent that should not ask says *do it* in its Rules, which is visible and recorded; a policy document may allow a class outright.
+
+### The audit record
+
+`decision.record` is produced for every decision, the refusals included, and handed to the `audit` sink the Shield was made with. It names the principal (uid, kind, account, the agent a credential belongs to, the credential's kind), the run-as account, the agent, the session, the tool with its server and definition hash, where the call came from, its id, the **names** of its arguments (never their values), the verdict, the reason, the rule, the layer, the receipt's id, and the approval or standing approval that let it through. When the sink raises, the call is refused.
+
+## An agent's Rules
+
+A rule is written in a person's words and applies to classes of action or to named tools (`server.tool`). Four behaviours, from the freest: `do_it`, `if_asked`, `ask_first`, `leave_to_me`. With no rule, reading is done and everything else asks first.
+
+```python
+from agent_shield.rules import ActionTables, PlainConnection, PlainRule, PlainSpec, decision_for
+
+spec = PlainSpec(
+    mcp_servers=(PlainConnection("mail", access="write"),),
+    rules=(PlainRule("Send a message", ("send",), "ask_first"),),
+)
+found = decision_for(spec, "mail.send_message", tables=tables, arguments=arguments)
+found.behaviour, found.because, found.rule, found.sentence
+```
+
+The engine owns no catalogue: the host passes `ActionTables(servers, backend, forwarding)`, what each tool it knows does. The seven classes are `read`, `write`, `send`, `buy`, `delete`, `publish`, `execute` (`agent_shield.vocabulary.ACTION_CLASSES`).
+
+| Module | Names |
+| --- | --- |
+| `agent_shield.rules` | `decision_for`, `behaviour_for`, `classes_of`, `gives`, `tool_behaviours`, `tool_escalations`, `RuleDecision`, `RuleError`, `ActionTables`, `RulesSpec`, `PlainSpec` |
+| `agent_shield.rules.bridge` | `rules_policy(spec, lent)` (the Rules on classes as a `team` policy), `agent_document`, `shield_class`, `BEHAVIOUR_VERDICT`, `VERDICT_BEHAVIOUR` |
+| `agent_shield.rules.session` | `SessionRules` (`add`, `remove`, `of`, `forget`), `rule_from`, `tightened`, `agent_widening` |
+| `agent_shield.rules.advance` | `AdvanceApproval`, `covers`, `covering`, `recipients_of` |
+| `agent_shield.rules.switches` | `ConversationSwitches`, `Offered`, `switched_off`, `must_ask`, `skill_off`, `enabled_tools` |
+
+A **session rule** may only tighten. One that would permit more than the agent's Rules, their implicit default included, or more than the documents above the session, is refused when it is added, in a sentence. The host passes those documents to `SessionRules.add(session, rule, agent=…, above=…)`.
+
+A **switch** only tightens a decision: a tool switched off is not called, and a tool a person said must ask asks. A switch never lets a call go on unasked. That is an approval's.
+
+## Approvals
+
+An approval is a person's answer to a call that asks first. It lets through only what it was given for.
+
+### The binding
+
+`binding_of(scope, asker=…, run_as=…, agent=…, session=…, tool=ToolRef(name, server, definition), arguments=…, classes=…)` is a SHA-256 over:
+
+- who the turn is for: kind, uid, account;
+- the account the agent is run as;
+- the agent and the session;
+- the tool's **full name**, its server and its name, and the **hash of its definition** (`definition_hash`);
+- by scope: the canonical, **whole** arguments (`call`), or the classes of action the call does (`tool`).
+
+Nothing is cut and nothing is compared by prefix. Two calls that differ in one character, in their server, their asker or their session have two bindings. An approval is found by its binding in one lookup.
+
+### The scope is said
+
+| `request.scope` | What approving covers | What it writes |
+| --- | --- | --- |
+| `tool` (the default when the Rules ask a person) | the tool, doing what it does in this call, for the rest of this session | a `StandingApproval`: who gave it, for what, until when |
+| `call` | this one call | nothing that lasts: it is used once, within 5 minutes of the answer |
+
+`request.covers` is the sentence for the button: *`mail.send_message`, for the rest of this conversation*, or *this one call of `mail.send_message`*. A host chooses `call` with `ToolCall(approval_scope="call")`. The Shield chooses `call` itself when a policy document, the session's context or a *must ask* switch asks, and when the turn is not a person's.
+
+A standing approval is bound as its request was. It does not cover another session, another agent, another asker, another run-as account, a tool of the same name on another server, a changed definition, or the same tool doing more (a call that also deletes). It ends with the session, after 8 hours by default and 24 at most, or when somebody who could have answered revokes it (`store.revoke`). `store.standing_of(session)` lists them for the person.
+
+### Who may answer
+
+`answer_refusal(request, caller)` returns the sentence that refuses, or `None`. It reads the two identities and nothing else:
+
+1. only a person answers: not a visitor, a channel or an agent;
+2. never with a credential an agent holds or one minted for an agent (`caller.agent_uid`): a runtime's own token is such a credential;
+3. never the agent that asked;
+4. on an agent run as another account, never the person whose call it is;
+5. then: the person the turn is for when the agent is run as their own account; whoever the run-as account is, or the owners of that organization, otherwise.
+
+Who is asked is decided by the Shield (`answerers_for`), not written by whoever asks. A store checks every request it is handed (`checked`): its binding is computed again from its own fields, and a list of answerers that goes beyond the rule is refused.
+
+For rule 2 to hold, the host builds the answering `Principal` from the credential that came with the answer, and sets `agent_uid` whenever that credential belongs to an agent or was minted for one.
+
+### The store
+
+`ApprovalStore` is the Protocol a host or a service implements to keep approvals where its people answer.
+
+| Method | What it does |
+| --- | --- |
+| `create(request)` | files a request, checked; one still pending with the same binding is returned instead |
+| `get(id)`, `by_binding(binding)` | one lookup each |
+| `pending(session)` | the approvals of one session still waiting |
+| `decide(id, answer)` | answers once: refused for who may not (`AnswerRefused`), a second answer (`AlreadyAnswered`), one too late (`ApprovalExpired`); an approved `tool` request writes its standing approval in the same step |
+| `consume(binding)` | uses an approved single call, once |
+| `standing(binding)`, `standing_of(session)`, `revoke(id, by)` | the standing approvals |
+| `end_session(session)` | gone with the session |
+
+`MemoryApprovals` keeps them in one process. `FileApprovals` keeps them in a directory only its owner reads, shared by an agent and a command line on one machine. A store's methods answer from memory or one read: a store backed by a service keeps a local copy fresh and answers from it.
+
+### Asking
+
+```python
+class PageApprover:
+    async def ask(self, request):  # -> Answer | None
+        show(request.covers, request.reason, request.arguments)
+        said = await the_persons_click(request.id, until=request.expires_at)
+        return Answer(approved=said.approved, by=principal_of(said.credential)) if said else None
+
+decision = await shield.asked(decision, PageApprover())
+```
+
+`asked` files the request, waits no longer than the request's own time, and settles. No answer is a `deny`. An answer by somebody who may not give it is refused and is no answer. `settle` raises `AnswerRefused` for it, and the approval still waits for the person it waits on.
+
+## The Protocols
+
+| Protocol | What the host provides |
+| --- | --- |
+| `Host` | `principal()`, `run_as()`, `agent()`, `session()`, `classes_of(server, tool)`, `definition_of(server, tool)`, `notify(decision)`, `record(row)` |
+| `Approver` | `async ask(request) -> Answer \| None` |
+| `ApprovalStore` | the store above |
+| `ToolGate` | `async before_tool_call(server, tool, arguments, run) -> arguments` |
+
+`shield.gate(host, approver, origin="code")` is a `ToolGate` over the Shield: what an executor of code or skills calls before every tool call it makes. It returns the arguments to call with, or raises `CallRefused` carrying the decision. An executor with no gate makes no call.
+
+## Speed
+
+Measured on a laptop, one process, receipts kept in memory:
+
+| | Per call |
+| --- | --- |
+| the rules engine alone (`decision_for`) | about 7 µs |
+| `decide`, a read allowed, receipted and signed | about 0.25 ms |
+| the same, receipts appended to the chained file log | about 0.45 ms |
+| `decide`, a send allowed by a standing approval (2 kB of arguments) | about 0.55 ms |
+
+Most of a decision is its receipt: the digests, the canonical JSON and the Ed25519 signature. The cost does not grow with the session's length. Importing `agent_shield` costs under a millisecond and imports nothing else of the package; `agent_shield.rules` and `agent_shield.approvals` import the standard library only; `agent_shield.decision` loads the policy document, as any host that decides already does.

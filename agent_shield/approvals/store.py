@@ -27,7 +27,7 @@ from collections import OrderedDict
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from .model import (
     APPROVED,
@@ -58,6 +58,7 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+@runtime_checkable
 class ApprovalStore(Protocol):
     """Where approvals are kept. Every method is in memory or one read: none waits on a person."""
 

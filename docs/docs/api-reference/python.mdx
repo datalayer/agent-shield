@@ -104,7 +104,7 @@ The mediator: one action in, one of AARM's five decisions out, with its receipt.
 - `ExecutionRefused` — What is about to execute is not what was decided.
 - `AgentIdentity` — The agent a receipt is bound to: its id, its role, and the privileges it holds.
 - `Outcome` — What the mediator decided for one action.
-- `policy_digest`
+- `policy_digest` — The digest of a document. Kept by the document's own text, so a document changed in place is hashed again.
 - `policies_context` — The policies in force as a receipt names them: each by scope, version and hash, and one hash of all.
 - `modified` — The action with every modification applied, in order.
 - `Mediator` — A session's mediator: its context, its agent's key, its receipts.
@@ -462,6 +462,20 @@ The evidence map: AIUC-1's 55 controls, each with its collectors and its status 
 - `covering_standard` — The standard whose controls cover another's clauses, from the catalogue.
 - `answer_covered` — A clause answered through the controls that cover it: the weakest of them, bounded by the coverage.
 
+## `agent_shield.decision`
+
+The decision API: one tool call in, *allow*, *deny*, *ask* or *defer* out, with its reason and its record.
+
+- `ShieldError` — What the Shield was handed cannot be decided from, in a sentence: the call is refused.
+- `CallRefused` — A call that is not made, with the decision that says why.
+- `ToolCall` — One tool call, as the host sees it before it runs.
+- `AgentSnapshot` — The agent, as much of it as a decision reads.
+- `SessionSnapshot` — The session, as much of it as a decision reads: what the host held when the call came.
+- `Decision` — What the Shield decided of one call.
+- `SessionMediators` — The mediator of each session of one agent, made at its first call and held while it is used.
+- `Shield` — Decides every tool call of a host. One per process; it holds each session's mediator and nothing else.
+- `ShieldGate` — A tool gate over a :class:`Shield`: what a host's executor of code or skills calls before each tool call.
+
 ## `agent_shield.dogwood_cli`
 
 `agent-shield dogwood`: Dogwood policy sets checked, lowered, replayed, used and assigned.
@@ -556,6 +570,14 @@ The firewall's rules: what an agent's pod may reach, and who may reach it.
 - `messages` — The netlink messages one datagram carries.
 - `config_message` — A ``NFULNL_MSG_CONFIG`` request: a command, or the copy mode, for a group.
 - `Listener` — The bound group: :meth:`connections` yields each logged connection as it comes.
+
+## `agent_shield.host`
+
+What a host implements for the Shield: four Protocols, and nothing of the host's comes in.
+
+- `Host` — The turn under way, as the host knows it. Every answer is read from memory: none waits.
+- `Approver` — Asks a person. It is never the agent's own voice: the answer names who gave it.
+- `ToolGate` — Where a tool call is checked before it is made, whoever makes it.
 
 ## `agent_shield.pap`
 
@@ -960,6 +982,10 @@ What an agent does when it calls a tool: its Rules, in four behaviours.
 - `RuleSpec` — One rule of an agent, in its author's words.
 - `OwnTool` — A tool the agent brings itself, which says what it does.
 - `RulesSpec` — What the engine reads of an agent: its rules, its connections, its own tools.
+- `PlainConnection` — A connection to an MCP server, for a host with no spec model of its own.
+- `PlainRule` — A rule, for a host with no spec model of its own.
+- `PlainOwnTool`
+- `PlainSpec` — An agent as the engine reads it, for a host with no spec model of its own.
 - `RuleError` — A rule that cannot be read: nothing is decided from it.
 - `split_ref` — A tool reference as (server, tool): `tavily.tavily_search`, or a tool id alone.
 - `is_pattern` — Whether a tool name is a pattern: it stands for several.

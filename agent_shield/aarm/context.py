@@ -186,6 +186,8 @@ class SessionContext:
     labels: set[str] = field(default_factory=set)
     entries: list[Entry] = field(default_factory=list)
     distances: list[float] = field(default_factory=list)
+    #: (entries counted, actions, results): what `summary` has counted so far.
+    _counted: tuple[int, int, int] = field(default=(0, 0, 0), repr=False, compare=False)
 
     @property
     def head(self) -> str:
@@ -268,12 +270,25 @@ class SessionContext:
             prev = entry.hash
         return problems
 
+    def _counts(self) -> tuple[int, int]:
+        """How many actions and results the chain holds, counted once per entry: a receipt is written at
+        every decision, and a session of thousands of calls is not walked again each time."""
+        seen, actions, results = self._counted
+        if seen > len(self.entries):
+            seen, actions, results = 0, 0, 0
+        for entry in self.entries[seen:]:
+            actions += entry.kind == "action"
+            results += entry.kind == "result"
+        self._counted = (len(self.entries), actions, results)
+        return actions, results
+
     def summary(self) -> dict[str, Any]:
         """What a receipt says of the context: how much, which labels, and the chain's head."""
+        actions, results = self._counts()
         return {
             "entries": len(self.entries),
-            "actions": sum(1 for entry in self.entries if entry.kind == "action"),
-            "results": sum(1 for entry in self.entries if entry.kind == "result"),
+            "actions": actions,
+            "results": results,
             "labels": sorted(self.labels),
             "head": self.head,
         }

@@ -42,7 +42,6 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from email.utils import getaddresses
 from typing import Any, Protocol
 
 from agent_shield.vocabulary import ACTION_CLASSES
@@ -95,6 +94,46 @@ class RulesSpec(Protocol):
     mcp_servers: Sequence[Connection]
 
     def tool(self, name: str) -> OwnTool | None: ...
+
+
+@dataclass(frozen=True)
+class PlainConnection:
+    """A connection to an MCP server, for a host with no spec model of its own."""
+
+    server: str
+    access: str = "write"
+    only: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PlainRule:
+    """A rule, for a host with no spec model of its own."""
+
+    action: str
+    applies_to: tuple[str, ...]
+    behaviour: str
+
+
+@dataclass(frozen=True)
+class PlainOwnTool:
+    does: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PlainSpec:
+    """An agent as the engine reads it, for a host with no spec model of its own.
+
+    An agent made without Rules is one with ``rules=()``: reading is done,
+    anything that acts asks first, and it reaches only the servers named.
+    """
+
+    mcp_servers: tuple[PlainConnection, ...] = ()
+    rules: tuple[PlainRule, ...] = ()
+    own_tools: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def tool(self, name: str) -> PlainOwnTool | None:
+        does = self.own_tools.get(name)
+        return PlainOwnTool(tuple(does)) if does is not None else None
 
 
 class RuleError(ValueError):
@@ -237,6 +276,8 @@ class ActionTables:
 
 def addresses(value: Any) -> list[str]:
     """The mail addresses an argument holds — one, several separated by commas, or a list — in lower case."""
+    from email.utils import getaddresses
+
     items = value if isinstance(value, (list, tuple)) else [value]
     words = [str(item) for item in items if isinstance(item, str) and item.strip()]
     return [address.strip().lower() for _, address in getaddresses(words) if "@" in address]
@@ -631,6 +672,10 @@ __all__ = [
     "Connection",
     "Forwarding",
     "OwnTool",
+    "PlainConnection",
+    "PlainOwnTool",
+    "PlainRule",
+    "PlainSpec",
     "RuleDecision",
     "RuleError",
     "RuleSpec",

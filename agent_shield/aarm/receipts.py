@@ -80,7 +80,9 @@ def _plain(value: Any) -> Any:
 
 def digest(value: Any) -> str:
     """The SHA-256 of any JSON-like value, in its canonical form."""
-    return hashlib.sha256(canonical(_plain(value))).hexdigest()
+    # `_plain` leaves no float and no key that is not a string: the check `canonical` makes is already met.
+    plain = json.dumps(_plain(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(plain.encode("utf-8")).hexdigest()
 
 
 def b64(data: bytes) -> str:

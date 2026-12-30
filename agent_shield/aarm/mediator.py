@@ -42,6 +42,7 @@ was decided — a read's grant cannot write (R9).
 from __future__ import annotations
 
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -167,8 +168,22 @@ class Outcome:
         return str(self.receipt["id"]) if self.receipt else None
 
 
+#: The digests of the documents last seen, by what each document says: the same few are named on every receipt.
+_POLICY_DIGESTS: OrderedDict[str, str] = OrderedDict()
+_POLICY_DIGESTS_HELD = 256
+
+
 def policy_digest(policy: Policy) -> str:
-    return digest(policy.model_dump(mode="json", exclude_none=True))
+    """The digest of a document. Kept by the document's own text, so a document changed in place is hashed again."""
+    said = policy.model_dump_json(exclude_none=True)
+    held = _POLICY_DIGESTS.get(said)
+    if held is None:
+        held = _POLICY_DIGESTS[said] = digest(policy.model_dump(mode="json", exclude_none=True))
+        while len(_POLICY_DIGESTS) > _POLICY_DIGESTS_HELD:
+            _POLICY_DIGESTS.popitem(last=False)
+    else:
+        _POLICY_DIGESTS.move_to_end(said)
+    return held
 
 
 def policies_context(policies: Sequence[Policy]) -> dict[str, Any]:
