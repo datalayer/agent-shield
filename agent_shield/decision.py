@@ -22,8 +22,10 @@ caller does to its own mapping afterwards changes nothing.
 mediator (the labels, the drift, the chain), the counters the documents'
 limits read and the events their temporal policies read, from the session's
 first call to :meth:`Shield.end_session`. It is never dropped to make room:
-a Shield that holds as many sessions as it may refuses a new one. Once a
-session ended, nothing that waited in it is settled.
+a Shield that holds as many sessions as it may refuses a new one, and so
+does one that holds as many of one agent as an agent may have — the other
+agents start theirs. Once a session ended, nothing that waited in it is
+settled.
 
 The order:
 
@@ -142,6 +144,10 @@ SHIELD_AUTHORIZER = "agent-shield"
 #: How many sessions a Shield holds at once, unless it is told another number. None is dropped to make
 #: room: one more is refused until a session is ended.
 SESSIONS_HELD = 512
+
+#: How many of them one agent may have, unless the Shield is told another number: an agent that starts
+#: sessions without end fills its own share, never the Shield.
+SESSIONS_PER_AGENT = 64
 
 #: How deep a call's arguments may nest.
 ARGUMENTS_DEPTH = 64
@@ -324,7 +330,9 @@ class SessionMediators:
 
     Nothing is dropped to make room: a session's labels, its drift and its
     counters are what its documents decide over. Holding as many sessions as
-    it may (``held``), the Shield refuses a new one.
+    it may (``held``), the Shield refuses a new one; holding as many of one
+    agent as an agent may have (``per_agent``), it refuses that agent's next
+    and no other agent's.
     """
 
     def __init__(
@@ -335,10 +343,13 @@ class SessionMediators:
         deferrals: Callable[[], Deferrals] = MemoryDeferrals,
         telemetry_labels: Mapping[str, Any] | None = None,
         held: int = SESSIONS_HELD,
+        per_agent: int = SESSIONS_PER_AGENT,
         history: int = EVENTS_HELD,
     ) -> None:
         if held < 1:
             raise ShieldError("a Shield holds at least one session")
+        if per_agent < 1:
+            raise ShieldError("a Shield holds at least one session of an agent")
         if history < 2:
             raise ShieldError("a session's history holds at least two events: a call and its end")
         self._history = history
@@ -347,17 +358,29 @@ class SessionMediators:
         self._deferrals = deferrals
         self._labels = dict(telemetry_labels or {"host": "agent-shield"})
         self._held: dict[tuple[str, str], SessionState] = {}
+        self._by_agent: dict[str, int] = {}
         self._most = held
+        self._most_of_one = per_agent
 
     def __len__(self) -> int:
         return len(self._held)
 
+    def of_agent(self, agent: str) -> int:
+        """How many sessions of one agent are held."""
+        return self._by_agent.get(agent, 0)
+
     def state(self, agent: AgentIdentity, session: str) -> SessionState:
-        """The session's state; made at its first call, and refused when the Shield holds its most."""
+        """The session's state; made at its first call, and refused when the Shield holds its most,
+        or its most of that agent."""
         key = (agent.id, session)
         held = self._held.get(key)
         if held is not None:
             return held
+        if self._by_agent.get(agent.id, 0) >= self._most_of_one:
+            raise ShieldError(
+                f"the Shield holds {self._most_of_one} sessions of this agent, the most one agent has: "
+                "one of them is ended before another starts"
+            )
         if len(self._held) >= self._most:
             raise ShieldError(f"the Shield holds {self._most} sessions, its most: one is ended before another starts")
         mediator = Mediator(
@@ -371,6 +394,7 @@ class SessionMediators:
         )
         mediator.carry(SHIELD_LABEL)
         held = self._held[key] = SessionState(mediator, history=EventLog(limit=self._history))
+        self._by_agent[agent.id] = self._by_agent.get(agent.id, 0) + 1
         return held
 
     def of(self, agent: AgentIdentity, session: str) -> Mediator:
@@ -381,7 +405,13 @@ class SessionMediators:
         return self._held.get((agent, session)) is state
 
     def forget(self, agent: str, session: str) -> None:
-        self._held.pop((agent, session), None)
+        if self._held.pop((agent, session), None) is None:
+            return
+        left = self._by_agent.get(agent, 0) - 1
+        if left > 0:
+            self._by_agent[agent] = left
+        else:
+            self._by_agent.pop(agent, None)
 
 
 def plain(value: Any, depth: int = 0) -> Any:
@@ -446,6 +476,10 @@ class Shield:
     sessions : int
         How many sessions it holds at once. None is dropped to make room:
         a new one is refused until :meth:`end_session` ends another.
+    sessions_per_agent : int
+        How many of them one agent may have (64): its next is refused in a
+        sentence until one of its own is ended, and no other agent is
+        touched.
     """
 
     def __init__(
@@ -460,6 +494,7 @@ class Shield:
         telemetry_labels: Mapping[str, Any] | None = None,
         clock: Callable[[], datetime] = _now,
         sessions: int = SESSIONS_HELD,
+        sessions_per_agent: int = SESSIONS_PER_AGENT,
         history: int = EVENTS_HELD,
     ) -> None:
         self.approvals: ApprovalStore = approvals if approvals is not None else MemoryApprovals()
@@ -469,6 +504,7 @@ class Shield:
             deferrals=deferrals,
             telemetry_labels=telemetry_labels,
             held=sessions,
+            per_agent=sessions_per_agent,
             history=history,
         )
         self._authorize = authorize
@@ -1116,6 +1152,7 @@ __all__ = [
     "POLICY",
     "RULES",
     "SESSIONS_HELD",
+    "SESSIONS_PER_AGENT",
     "SHIELD",
     "STANDING",
     "SWITCH",

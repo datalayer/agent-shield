@@ -34,8 +34,9 @@ say it:
 passed in, never from a list the asker wrote: only a person, never with a
 credential an agent holds or one minted for an agent, never the agent that
 asked; the person the turn is for when the agent is run as their own
-account, the owners of the organization when it is run as an organization —
-and then never the person whose call it is.
+account, the owners and the admins of the organization when it is run as an
+organization, and nobody else of it — and then never the person whose call
+it is.
 
 This module imports the standard library only.
 """
@@ -71,8 +72,11 @@ USE_SECONDS = 300
 STANDING_SECONDS = 8 * 3600
 MAX_STANDING_SECONDS = 24 * 3600
 
-#: The role that answers for an organization.
+#: The roles that answer for an organization: its owners and its admins. An ordinary member, or a holder
+#: of any other role in it, never does — whatever a request says.
 ORGANIZATION_OWNER = "organization_owner"
+ORGANIZATION_ADMIN = "organization_admin"
+ANSWERING_ROLES: tuple[str, ...] = (ORGANIZATION_OWNER, ORGANIZATION_ADMIN)
 
 _BINDING = "agent-shield.approval.1"
 
@@ -119,7 +123,7 @@ class Principal:
     Whoever carries one never answers an approval."""
 
     roles: tuple[str, ...] = ()
-    """The roles the principal holds in ``account_uid`` (``organization_owner``)."""
+    """The roles the principal holds in ``account_uid`` (``organization_owner``, ``organization_admin``)."""
 
     credential: str = ""
     """What kind of credential said so (``session``, ``pat``, ``oauth``…): evidence for the record, never a rule."""
@@ -248,7 +252,8 @@ class Answerers:
     """The people who may answer, by uid."""
 
     roles: tuple[tuple[str, str], ...] = ()
-    """``(account, role)`` pairs: whoever holds the role in the account may answer."""
+    """``(account, role)`` pairs: whoever holds the role in the account may answer. The role is one of
+    :data:`ANSWERING_ROLES`."""
 
     excludes_asker: bool = False
     """An approval for an agent run as another account: the person whose call it is never answers it, owner or not."""
@@ -275,13 +280,13 @@ def answerers_for(asker: Principal, run_as: str) -> Answerers:
     A person's own account is their uid. Run as the asker's own account, the
     person the turn is for answers. Run
     as another account, whoever that account is answers — the person it is,
-    or the owners of the organization it is — and never the person whose
-    call it is. A turn that is not a person's (a visitor's, a channel's,
+    or the owners and the admins of the organization it is, and no other
+    member of it — and never the person whose call it is. A turn that is not a person's (a visitor's, a channel's,
     another agent's) has nobody to ask on a person's own agent: the answer
     names nobody, and whoever asks refuses instead.
     """
     if run_as != asker.uid:
-        return Answerers(people=(run_as,), roles=((run_as, ORGANIZATION_OWNER),), excludes_asker=True)
+        return Answerers(people=(run_as,), roles=tuple((run_as, role) for role in ANSWERING_ROLES), excludes_asker=True)
     if asker.kind == PERSON and not asker.agent_uid:
         return Answerers(people=(asker.uid,))
     return Answerers()
@@ -449,8 +454,9 @@ def checked(request: ApprovalRequest) -> ApprovalRequest:
     bounds; a turn that is not a person's is given no standing approval; and
     who it waits on stays within what :func:`answerers_for` allows — on a
     person's own agent that person alone; on an agent run as another account
-    that account itself and roles held in it, and no other person by name —
-    never a list the asker is free to write.
+    that account itself and its owners and admins by their role, no other
+    role and no other person by name — never a list the asker is free to
+    write.
 
     Raises
     ------
@@ -489,6 +495,11 @@ def _answerers_checked(request: ApprovalRequest) -> None:
             raise ApprovalError(
                 "An approval for an agent run as another account waits on that account's people, never on the asker."
             )
+        if any(role not in ANSWERING_ROLES for _, role in waits_on.roles):
+            raise ApprovalError(
+                "An approval for an agent run as an organization waits on its owners and admins: "
+                "no other role answers it, and an ordinary member never does."
+            )
         if set(waits_on.people) - set(allowed.people):
             # Who belongs to the account is said by a role the host verified, never by a name on the request.
             raise ApprovalError(
@@ -509,8 +520,9 @@ def answer_refusal(request: ApprovalRequest, caller: Principal) -> str | None:
        whichever agent: a runtime's own token is such a credential;
     3. never the agent that asked, under any name the request keeps of it;
     4. where the approval is an organization's, never the person whose call it is;
-    5. then: a person the request waits on, or a holder of a role it names
-       in the account it names.
+    5. then: a person the request waits on, or an owner or an admin of the
+       account it names, by the role it names — no other role answers,
+       whatever the request says.
     """
     if caller.kind != PERSON:
         return f"Only a person answers an approval: a {caller.kind} does not."
@@ -523,12 +535,12 @@ def answer_refusal(request: ApprovalRequest, caller: Principal) -> str | None:
     if request.answerers.excludes_asker and caller.uid == request.asker.uid:
         return (
             "Nobody approves their own call on an agent run as another account: "
-            "that account's owners answer it, and the person who asked is never one of them for that call."
+            "that account's owners and admins answer it, and the person who asked is never one of them for that call."
         )
     if caller.uid in request.answerers.people:
         return None
     for account, role in request.answerers.roles:
-        if account and caller.account_uid == account and role in caller.roles:
+        if account and caller.account_uid == account and role in ANSWERING_ROLES and role in caller.roles:
             return None
     return "This approval waits on somebody else."
 
@@ -702,12 +714,14 @@ def standing_from(record: ApprovalRecord) -> StandingApproval:
 
 __all__ = [
     "AGENT",
+    "ANSWERING_ROLES",
     "APPROVED",
     "CALL",
     "CHANNEL",
     "EXPIRED",
     "MAX_STANDING_SECONDS",
     "MAX_WAIT_SECONDS",
+    "ORGANIZATION_ADMIN",
     "ORGANIZATION_OWNER",
     "PENDING",
     "PERSON",

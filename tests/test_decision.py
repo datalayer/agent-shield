@@ -266,10 +266,10 @@ def test_nobody_is_asked_from_a_channel_or_when_nobody_is_there(shield) -> None:
     assert by_document.verdict == "deny" and by_document.receipt["decision"] == "DENY"
 
 
-def test_an_agent_run_as_an_organization_asks_its_owners_for_one_call(shield) -> None:
+def test_an_agent_run_as_an_organization_asks_its_owners_and_admins_for_one_call(shield) -> None:
     asked = decide(shield, principal=MEMBER, run_as="acme")
     assert asked.verdict == "ask" and asked.approval.answerers.excludes_asker
-    assert asked.approval.answerers.roles == (("acme", "organization_owner"),)
+    assert asked.approval.answerers.roles == (("acme", "organization_owner"), ("acme", "organization_admin"))
     from_agent = decide(shield, principal=Principal(uid="agent-9", kind="agent", account_uid="globex"), run_as="acme")
     assert from_agent.verdict == "ask" and from_agent.approval.scope == "call"
 

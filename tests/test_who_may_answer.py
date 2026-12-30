@@ -33,6 +33,7 @@ from .fixtures.approvals_fixture import (
     VISITOR,
     request,
 )
+from .fixtures.shield_fixture import CASES, PEOPLE, asked, waits_on
 
 #: Ana's own agent, asked in Ana's turn.
 OWN = request()
@@ -92,6 +93,45 @@ def test_the_table(caller: Principal, asked, may: bool, sentence: str) -> None:
         assert sentence in refusal and refusal.endswith(".")
 
 
+ANSWERERS = CASES["answerers"]
+
+
+@pytest.mark.parametrize("case", ANSWERERS["cases"], ids=lambda case: f"{case['caller']} on {case['request']}")
+def test_the_shared_table(case: dict) -> None:
+    """The cases the TypeScript package is held to as well: an organization's owners and admins, nobody else."""
+    request_, caller = asked(case["request"]), PEOPLE[case["caller"]]
+    assert request_.answerers == waits_on(case["request"])
+    refusal = answer_refusal(request_, caller)
+    assert who_may_answer(request_, caller) is case["may"]
+    assert (refusal is None) is case["may"]
+    if refusal is not None:
+        assert case["sentence"] in refusal and refusal.endswith(".")
+
+
+@pytest.mark.parametrize("case", ANSWERERS["refused"], ids=lambda case: str(case["answerers"]))
+def test_a_list_of_answerers_beyond_the_rule_is_refused(case: dict) -> None:
+    with pytest.raises(ApprovalError, match=case["sentence"]):
+        asked(case["request"], answerers=Answerers.from_json(case["answerers"]))
+
+
+@pytest.mark.parametrize("case", ANSWERERS["narrowed"], ids=lambda case: str(case["answerers"]["roles"]))
+def test_a_policy_narrows_an_organizations_approval_within_its_owners_and_admins(case: dict) -> None:
+    narrowed = asked(case["request"], answerers=Answerers.from_json(case["answerers"]))
+    assert all(who_may_answer(narrowed, PEOPLE[name]) for name in case["may"])
+    assert not any(who_may_answer(narrowed, PEOPLE[name]) for name in case["may_not"])
+
+
+def test_an_ordinary_member_never_answers_whatever_the_request_says() -> None:
+    """A request that reached a store before the rule, or was forged since: the role is read again at the answer."""
+    forged = replace(
+        asked("organization"),
+        answerers=Answerers(roles=(("acme", "organization_member"), ("acme", "member")), excludes_asker=True),
+    )
+    for name in ("max", "sam"):
+        assert answer_refusal(forged, PEOPLE[name]) == "This approval waits on somebody else."
+    assert ANSWERERS["roles"] == ["organization_owner", "organization_admin"]
+
+
 def test_an_owner_never_approves_their_own_call() -> None:
     asked = request(asker=OWNER, run_as="acme")
     assert not who_may_answer(asked, OWNER)
@@ -102,7 +142,9 @@ def test_an_owner_never_approves_their_own_call() -> None:
 def test_an_agent_run_as_another_persons_account_asks_that_person() -> None:
     # Bo's turn (a mention) on an agent run as Ana's account: Ana answers, never Bo.
     asked = request(asker=BO, run_as="ana")
-    assert asked.answerers == Answerers(people=("ana",), roles=(("ana", "organization_owner"),), excludes_asker=True)
+    assert asked.answerers == Answerers(
+        people=("ana",), roles=(("ana", "organization_owner"), ("ana", "organization_admin")), excludes_asker=True
+    )
     assert who_may_answer(asked, ANA) and not who_may_answer(asked, BO)
 
 
@@ -133,13 +175,17 @@ def test_the_asker_cannot_write_its_own_list_of_answerers() -> None:
         )
     with pytest.raises(ApprovalError, match="no person to ask"):
         request(answerers=Answerers())
-    # A policy's named resolvers narrow an organization's approval, and the rule still holds.
+    # A policy's named resolvers narrow an organization's approval to its owners, and the rule still holds.
     narrowed = request(
-        asker=MEMBER, run_as="acme", answerers=Answerers(roles=(("acme", "security"),), excludes_asker=True)
+        asker=MEMBER, run_as="acme", answerers=Answerers(roles=(("acme", "organization_owner"),), excludes_asker=True)
     )
-    security = Principal(uid="sam", kind="person", account_uid="acme", roles=("security",))
-    assert who_may_answer(narrowed, security) and not who_may_answer(narrowed, OWNER)
-    assert not who_may_answer(narrowed, replace(security, agent_uid="agent-1"))
+    admin = Principal(uid="adam", kind="person", account_uid="acme", roles=("organization_admin",))
+    assert who_may_answer(narrowed, OWNER) and not who_may_answer(narrowed, admin)
+    assert not who_may_answer(narrowed, replace(OWNER, agent_uid="agent-1"))
+    # Any other role is no answerer of an organization's: a security role, an ordinary member.
+    for role in ("security", "organization_member"):
+        with pytest.raises(ApprovalError, match="its owners and admins"):
+            request(asker=MEMBER, run_as="acme", answerers=Answerers(roles=(("acme", role),), excludes_asker=True))
 
 
 def test_an_organizations_approval_names_no_person_outside_it(tmp_path) -> None:
