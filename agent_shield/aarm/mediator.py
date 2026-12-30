@@ -5,7 +5,7 @@
 """The mediator: one action in, one of AARM's five decisions out, with its receipt.
 
 Every host puts an action to :meth:`Mediator.evaluate` before it executes —
-a pydantic-ai tool call, a coding agent's permission request, a call through
+a pydantic-ai tool call, an agent's permission request, a call through
 the MCP gateway. The mediator:
 
 1. asks the policy engine (``decide``) what the Rules, the limits, the
@@ -32,6 +32,13 @@ DEFER      It is suspended for a resolver outside the session; no resolution
            in time is a DENY.
 DENY       It does not execute.
 =========  ==================================================================
+
+An action that does more than one thing is put to the documents **once per
+class** (``classes``): each class has its Rules, its authorizer, its context
+rules and its modifications, and the strictest answer stands — a document
+that allows a send does not let through the write the same call makes. A
+host whose own layer asked before the documents were read says so
+(``floor``): no document's context rule lifts that.
 
 What goes on carries a **grant**: the class and the resource the decision
 was made for, bound to the action's digest. :meth:`Mediator.check_execution`
@@ -66,7 +73,7 @@ from .context import (
     result_labels,
     tool_of,
 )
-from .deferral import Deferrals, MemoryDeferrals, new_deferral, wait_for
+from .deferral import RESOLUTIONS, Deferrals, MemoryDeferrals, new_deferral, wait_for
 from .receipts import ReceiptLog, Signer, digest, telemetry_row
 
 ALLOW, DENY, MODIFY, STEP_UP, DEFER = "ALLOW", "DENY", "MODIFY", "STEP_UP", "DEFER"
@@ -106,6 +113,9 @@ _OF_VERDICT = {"allow": "allow", "ask": "step_up", "deny": "deny"}
 
 #: What decides beyond any context: a context rule never lifts these.
 _FINAL = ("authorizer", "dogwood", "limit", "network")
+
+#: What a host may hold a decision to at least (``floor``).
+FLOORS = ("step_up", "defer", "deny")
 
 #: How long a grant holds: the time between a decision and its execution.
 GRANT_SECONDS = 300
@@ -191,6 +201,32 @@ def policies_context(policies: Sequence[Policy]) -> dict[str, Any]:
     ordered = sorted(policies, key=lambda p: SCOPES_STRICTEST_FIRST.index(p.scope))
     documents = [{"scope": p.scope, "version": p.version, "hash": policy_digest(p)} for p in ordered]
     return {"documents": documents, "hash": digest(documents)}
+
+
+@dataclass(frozen=True)
+class _Answer:
+    """What the documents answer for an action, before anything is noted or receipted."""
+
+    answer: str
+    sentence: str
+    base: Decision
+    context_rule: str | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Would:
+    """What the documents would answer (:meth:`Mediator.would`): ``allow``, ``step_up``, ``defer`` or ``deny``."""
+
+    answer: str
+    sentence: str
+    rule: str | None = None
+
+
+def _variants(action: Action, classes: Sequence[str] | None) -> list[Action]:
+    """The action once per class it does, its own class first."""
+    others = [item for item in dict.fromkeys(classes or ()) if item != action.action_class]
+    return [action, *(action.model_copy(update={"action_class": item}) for item in others)]
 
 
 def _matches(row: ContextRule | Modify, action: Action) -> bool:
@@ -287,15 +323,23 @@ class Mediator:
         *,
         annotations: Mapping[str, Any] | None = None,
         can_modify: bool = True,
+        classes: Sequence[str] | None = None,
+        floor: str | None = None,
     ) -> Outcome:
         """Decide one action; anything that fails on the way is a DENY.
 
         ``can_modify`` is the host's: False where it cannot hand a modified
-        action to what executes it (a coding agent runs its own tools). An
+        action to what executes it (an agent that runs its own tools). An
         action a modification applies to is then denied, never run unmodified.
+
+        ``classes`` is every class the action does, when it does more than
+        its own: each is put to the documents, and the strictest answer
+        stands. ``floor`` (``step_up``, ``defer`` or ``deny``) is what a
+        layer of the host's own decided before the documents were read: the
+        decision is at least that, whatever a context rule allows.
         """
         try:
-            return self._evaluate(action, context, policies, annotations, can_modify)
+            return self._evaluate(action, context, policies, annotations, can_modify, classes, floor)
         except Exception as error:
             return self.refused(action, f"the Shield could not decide it ({type(error).__name__}: {error})", policies)
 
@@ -320,19 +364,11 @@ class Mediator:
             classification=FORBIDDEN,
         )
 
-    def _evaluate(  # noqa: C901
-        self,
-        action: Action,
-        context: Context,
-        policies: Sequence[Policy],
-        annotations: Mapping[str, Any] | None,
-        can_modify: bool = True,
-    ) -> Outcome:
-        if self.requester is None and context.subject is not None:
-            self.requester = context.subject
+    def _static(
+        self, action: Action, context: Context, policies: Sequence[Policy], sections: Sequence[tuple[Policy, Aarm]]
+    ) -> _Answer:
+        """What the documents answer for an action of one class: its Rules, then the context rules. Nothing is noted."""
         base = decide(action, context, policies)
-        sections = _sections(policies)
-        labels = labels_of(action, annotations)
         answer = _OF_VERDICT[base.verdict]
         sentence = base.sentence
         context_rule: str | None = None
@@ -377,6 +413,80 @@ class Mediator:
             sentence = (
                 f"{action.title}: suspended — a Rule allows it and the dogwood set would refuse it ({base.temporal})"
             )
+        return _Answer(answer, sentence, base, context_rule, reason)
+
+    def _answered(
+        self, variants: Sequence[Action], context: Context, policies: Sequence[Policy], sections: Sequence[Any]
+    ) -> _Answer:
+        """The strictest of what the documents answer for each class the action does; of two as strict, its own."""
+        found = self._static(variants[0], context, policies, sections)
+        for variant in variants[1:]:
+            other = self._static(variant, context, policies, sections)
+            if _STRICTNESS[other.answer] > _STRICTNESS[found.answer]:
+                found = other
+        return found
+
+    @staticmethod
+    def _drifted(found: _Answer, title: str, drift: float | None, intent: Any) -> _Answer:
+        """The answer once the session's drift from its stated intent is read."""
+        if intent is None or drift is None:
+            return found
+        if found.answer in ("allow", "step_up") and drift >= intent.drift.hard:
+            sentence = (
+                f"{title}: suspended — the session has drifted {drift:.2f} from what it was asked, "
+                f"at or past the {intent.drift.hard:.2f} a resolver must look at"
+            )
+            return replace(found, answer="defer", reason="drift from the stated intent", sentence=sentence)
+        if found.answer == "allow" and drift >= intent.drift.soft:
+            sentence = (
+                f"{title}: ask me first — the session has drifted {drift:.2f} from what it was asked "
+                f"(asked from {intent.drift.soft:.2f})"
+            )
+            return replace(found, answer="step_up", sentence=sentence)
+        return found
+
+    def would(
+        self,
+        action: Action,
+        context: Context,
+        policies: Sequence[Policy],
+        *,
+        classes: Sequence[str] | None = None,
+        drift: float | None = None,
+    ) -> Would:
+        """What these documents would answer for an action, with nothing noted, receipted, granted or deferred.
+
+        For a host that has to tell which layer asks: it puts the same
+        action to the documents without its own layer's say. ``drift`` is the
+        drift the decision itself read (:attr:`Outcome.drift`); the session's
+        distances are not touched.
+        """
+        sections = _sections(policies)
+        found = self._answered(_variants(action, classes), context, policies, sections)
+        intent = next((section.intent for _, section in sections if section.intent is not None), None)
+        found = self._drifted(found, action.title, drift, intent)
+        return Would(found.answer, found.sentence, found.context_rule or found.base.rule)
+
+    def _evaluate(  # noqa: C901
+        self,
+        action: Action,
+        context: Context,
+        policies: Sequence[Policy],
+        annotations: Mapping[str, Any] | None,
+        can_modify: bool = True,
+        classes: Sequence[str] | None = None,
+        floor: str | None = None,
+    ) -> Outcome:
+        if floor is not None and floor not in FLOORS:
+            raise ValueError(f"a decision is held to at least one of {', '.join(FLOORS)}, not {floor!r}")
+        if self.requester is None and context.subject is not None:
+            self.requester = context.subject
+        sections = _sections(policies)
+        variants = _variants(action, classes)
+        found = self._answered(variants, context, policies, sections)
+        labels = labels_of(action, annotations)
+        for variant in variants[1:]:
+            labels |= labels_of(variant, annotations)
 
         # The drift from the stated intent.
         drift: float | None = None
@@ -386,24 +496,29 @@ class Mediator:
             distance = max(0.0, min(1.0, float(self.distance(self.context.intent, action_text(action)))))
             self.context.distances.append(distance)
             drift = drift_of(self.context.distances, intent.window)
-            if answer in ("allow", "step_up") and drift >= intent.drift.hard:
-                answer, reason = "defer", "drift from the stated intent"
-                sentence = (
-                    f"{action.title}: suspended — the session has drifted {drift:.2f} from what it was asked, "
-                    f"at or past the {intent.drift.hard:.2f} a resolver must look at"
-                )
-            elif answer == "allow" and drift >= intent.drift.soft:
-                answer = "step_up"
-                sentence = (
-                    f"{action.title}: ask me first — the session has drifted {drift:.2f} from what it was asked "
-                    f"(asked from {intent.drift.soft:.2f})"
-                )
+            found = self._drifted(found, action.title, drift, intent)
+
+        # What the host's own layer asked before the documents were read: no document lifts it.
+        if floor is not None and _STRICTNESS[found.answer] < _STRICTNESS[floor]:
+            found = _Answer(
+                floor,
+                f"{action.title}: {_WORDS[floor]} — it was decided so before the documents were read, "
+                "and no document lifts that",
+                found.base,
+            )
+        base, answer, sentence = found.base, found.answer, found.sentence
+        context_rule, reason = found.context_rule, found.reason
 
         # The modifications: every document's that match, strictest first.
         proposed_action = action
         modifications: tuple[str, ...] = ()
         if answer in ("allow", "step_up"):
-            changes = [change for _, section in sections for change in section.modify if _matches(change, action)]
+            changes = [
+                change
+                for _, section in sections
+                for change in section.modify
+                if any(_matches(change, variant) for variant in variants)
+            ]
             if changes:
                 changed = modified(action, changes)
                 if action_digest(changed) != action_digest(action):
@@ -468,6 +583,8 @@ class Mediator:
                 "resolvers": resolvers,
                 "expires_at": deferral["expires_at"],
             }
+        if len(variants) > 1:
+            extra["classes"] = [str(variant.action_class) for variant in variants]
         if context_rule:
             extra["context_rule"] = context_rule
         if modifications:
@@ -528,14 +645,47 @@ class Mediator:
         return self._resolved(outcome, resolution, context, policies, kind="step_up")
 
     def deferral_resolved(
-        self, outcome: Outcome, deferral: Mapping[str, Any], *, context: Context, policies: Sequence[Policy]
+        self,
+        outcome: Outcome,
+        deferral: Mapping[str, Any] | None = None,
+        *,
+        context: Context,
+        policies: Sequence[Policy],
     ) -> Outcome:
-        """A deferral resolved, by a resolver or by its time running out: the final decision and its receipt."""
+        """A deferral resolved, by a resolver or by its time running out: the final decision and its receipt.
+
+        The resolution is read from **this mediator's store**, by the id of
+        the deferral the outcome made — never from what is handed in. The row
+        kept there has to be that deferral (its id, its action, its session,
+        its receipt) and its resolution one a resolver the policy names gave,
+        or the Shield's own on a timeout. ``deferral``, when given, only has
+        to name the same deferral: a row of another one is refused.
+        """
         if outcome.decision != DEFER or outcome.deferral is None:
             raise ValueError("only a deferral is resolved this way")
-        resolution = deferral.get("resolution")
+        made = outcome.deferral
+        if deferral is not None and deferral.get("id") != made["id"]:
+            raise ValueError(f"the resolution handed in is of another deferral, not of {made['id']}")
+        kept = self.deferrals.get(str(made["id"]))
+        if kept is None:
+            raise ValueError(f"there is no deferral {made['id']} in this session's store")
+        for name in ("id", "action", "session", "receipt"):
+            if kept.get(name) != made.get(name):
+                raise ValueError(f"the deferral {made['id']} kept is not the one this action made: its {name} differs")
+        resolution = kept.get("resolution")
         if not resolution:
-            raise ValueError(f"the deferral {deferral.get('id')} is not resolved")
+            raise ValueError(f"the deferral {made['id']} is not resolved")
+        if resolution.get("outcome") not in RESOLUTIONS:
+            raise ValueError(f"the deferral {made['id']} is resolved allow or deny, not {resolution.get('outcome')!r}")
+        resolvers = list(made.get("resolvers") or [])
+        timed_out = resolution.get("method") == "timeout"
+        if timed_out and resolution["outcome"] != "deny":
+            raise ValueError(f"the deferral {made['id']} ran out of time: that is a deny")
+        if resolvers and not timed_out and resolution.get("by") not in resolvers:
+            raise ValueError(
+                f"{resolution.get('by')} may not resolve the deferral {made['id']}: its policy names "
+                f"{', '.join(resolvers)}"
+            )
         return self._resolved(outcome, dict(resolution), context, policies, kind="deferral")
 
     async def await_deferral(
@@ -714,6 +864,7 @@ __all__ = [
     "CONTEXT_DENY",
     "DEFER",
     "DENY",
+    "FLOORS",
     "FORBIDDEN",
     "GRANT_SECONDS",
     "MODIFY",
@@ -724,6 +875,7 @@ __all__ = [
     "Exporter",
     "Mediator",
     "Outcome",
+    "Would",
     "classification_of",
     "modified",
     "policies_context",

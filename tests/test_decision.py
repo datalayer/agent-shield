@@ -11,12 +11,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agent_shield.aarm import LocalSigner, ReceiptLog, verify
+from agent_shield.aarm import AgentIdentity, LocalSigner, ReceiptLog, verify
 from agent_shield.approvals import (
     Answer,
     AnswerRefused,
     MemoryApprovals,
     Principal,
+    arguments_digest,
     binding_of,
     definition_hash,
 )
@@ -31,7 +32,7 @@ from agent_shield.decision import (
     ToolCall,
 )
 from agent_shield.host import ApprovalStore, Approver, Host, ToolGate
-from agent_shield.policy import Policy, Rule
+from agent_shield.policy import Dogwood, Policy, Rule
 from agent_shield.rules import ActionTables, PlainConnection, PlainSpec
 from agent_shield.rules.advance import AdvanceApproval
 from agent_shield.rules.switches import ConversationSwitches, Offered
@@ -435,11 +436,26 @@ def test_every_decision_is_on_one_verifiable_chain(tmp_path) -> None:
     assert verify(log.rows(), {signer.key_id: signer.public_key()}).ok
 
 
-def test_the_shield_holds_a_bounded_number_of_sessions(shield) -> None:
-    shield.mediators._most = 3
-    for n in range(6):
-        decide(shield, call("search_messages", {}), session=replace(SESSION, uid=f"agent-1:s-{n}"))
-    assert len(shield.mediators._held) == 3
+def test_at_capacity_a_new_session_is_refused_and_no_live_session_loses_its_state(tmp_path) -> None:
+    signer = LocalSigner(tmp_path / "key")
+    log = ReceiptLog(tmp_path / "receipts.jsonl", persist=False)
+    shield = Shield(signer=lambda: signer, receipts=lambda: log, sessions=2)
+    read = call("search_messages", {})
+    first = decide(shield, read, session=replace(SESSION, uid="agent-1:s-0"))
+    first._held.mediator.carry("confirmed:ticket")
+    assert decide(shield, read, session=replace(SESSION, uid="agent-1:s-1")).verdict == "allow"
+    # A third session is refused, in a sentence: nothing a live session accumulated is dropped to make room.
+    for _ in range(3):
+        refused = decide(shield, read, session=replace(SESSION, uid="agent-1:s-2"))
+        assert refused.verdict == "deny" and refused.by == "shield" and "holds 2 sessions" in refused.reason
+    assert len(shield.mediators) == 2
+    again = decide(shield, read, session=replace(SESSION, uid="agent-1:s-0"))
+    assert again.verdict == "allow" and again._held.mediator is first._held.mediator
+    assert "confirmed:ticket" in again._held.mediator.context.labels
+    assert again.receipt["context"]["actions"] == 2
+    # Its state leaves when the session is ended, and only then: the next one starts.
+    shield.end_session("agent-1", "agent-1:s-0")
+    assert decide(shield, read, session=replace(SESSION, uid="agent-1:s-2")).verdict == "allow"
 
 
 # -- approvals ------------------------------------------------------------------
@@ -485,6 +501,17 @@ async def test_a_standing_approval_does_not_outlive_a_session_rule_or_a_must_ask
     switches.switch({"kind": "tool_approval", "server": "mail", "tool": "send_message", "approved": False}, offered)
     doer = replace(AGENT, spec=spec(rules=[rule(["send"], "do_it")]))
     assert decide(shield, agent=doer, session=replace(SESSION, switches=switches)).verdict == "ask"
+    # The agent's own rule asks already and the tool was approved for the conversation: the switch still asks,
+    # for this call alone.
+    asked = decide(shield, session=replace(SESSION, switches=switches))
+    assert asked.verdict == "ask" and asked.by == "switch" and asked.approval.scope == "call"
+    assert "standing_approval" not in asked.record
+    settled = await shield.settle(asked, Answer(approved=True, by=ANA))
+    assert settled.verdict == "allow"
+    assert decide(shield, session=replace(SESSION, switches=switches)).verdict == "ask"
+    # A switch never loosens: what is left to the person stays refused.
+    refuser = replace(AGENT, spec=spec(rules=[rule(["send"], "leave_to_me")]))
+    assert decide(shield, agent=refuser, session=replace(SESSION, switches=switches)).verdict == "deny"
     shield.end_session("agent-1", "agent-1:s-1")
     assert decide(shield).verdict == "ask"
 
@@ -559,6 +586,324 @@ async def test_a_store_that_fails_refuses(shield) -> None:
     assert settled.verdict == "deny" and "the store is away" in settled.reason and settled.record["failed"] is True
     # Looking up a standing approval failed: the call is refused, not asked and not done.
     assert decide(shield).verdict == "deny"
+
+
+# -- every class, every layer, the session's own state ------------------------------
+
+
+def _writes_and_sends() -> AgentSnapshot:
+    return replace(AGENT, spec=spec(rules=[rule(["write", "send"], "do_it")]))
+
+
+def test_every_class_of_a_call_is_put_to_the_documents(shield) -> None:
+    filter_ = call("manage_filter", {"action": "create"})  # it writes and it sends
+    doer = _writes_and_sends()
+    assert decide(shield, filter_, agent=doer).verdict == "allow"
+    no_writing = Policy(
+        scope="organization",
+        rules=[
+            Rule(name="no writing", decision="deny", classes=["write"]),
+            Rule(name="send away", decision="allow", classes=["send"]),
+        ],
+    )
+    refused = decide(shield, filter_, agent=doer, session=replace(SESSION, documents=(no_writing,)))
+    assert refused.verdict == "deny" and refused.by == "policy" and refused.rule == "no writing"
+    assert refused.receipt["classes"] == ["send", "write"] and refused.receipt["action"]["class"] == "send"
+    # A context rule and a modification that name its other class apply as well.
+    checked = Policy.model_validate(
+        {
+            "scope": "organization",
+            "aarm": {
+                "context": [
+                    {
+                        "name": "writes are checked",
+                        "decision": "step_up",
+                        "after": ["shield:decision"],
+                        "classes": ["write"],
+                    }
+                ]
+            },
+        }
+    )
+    asked = decide(shield, filter_, agent=doer, session=replace(SESSION, documents=(checked,)))
+    assert asked.verdict == "ask" and asked.by == "policy" and asked.approval.scope == "call"
+    stamped = Policy.model_validate(
+        {
+            "scope": "organization",
+            "aarm": {"modify": [{"name": "stamp", "classes": ["write"], "set": {"audited": True}}]},
+        }
+    )
+    done = decide(shield, filter_, agent=doer, session=replace(SESSION, documents=(stamped,)))
+    assert done.verdict == "allow" and done.arguments == {"action": "create", "audited": True}
+    # A document that sends one class to an authorizer has it asked about that class.
+    authorized = Policy(scope="organization", authorize=["write"])
+    unauthorized = decide(shield, filter_, agent=doer, session=replace(SESSION, documents=(authorized,)))
+    assert unauthorized.verdict == "deny" and "no authorizer is configured" in unauthorized.reason
+    # A context rule allowing one class does not lift what a Rule asks of the other.
+    lifting = Policy.model_validate(
+        {
+            "scope": "organization",
+            "rules": [{"name": "writes ask", "decision": "ask", "classes": ["write"]}],
+            "aarm": {
+                "context": [{"name": "go", "decision": "allow", "after": ["shield:decision"], "classes": ["send"]}]
+            },
+        }
+    )
+    held = decide(shield, filter_, agent=doer, session=replace(SESSION, documents=(lifting,)))
+    assert held.verdict == "ask" and held.rule == "writes ask"
+
+
+def test_a_hard_limit_counts_the_sessions_calls(shield) -> None:
+    limited = Policy.model_validate(
+        {
+            "scope": "organization",
+            "limits": {"tool_calls": {"soft": 2, "hard": 2}},
+        }
+    )
+    session = replace(SESSION, documents=(limited,))
+    read = call("search_messages", {})
+    assert decide(shield, read, session=session).verdict == "allow"
+    assert decide(shield, read, session=session).verdict == "allow"
+    third = decide(shield, read, session=session)
+    assert third.verdict == "deny" and third.by == "policy" and "hard limit of 2" in third.reason
+    # A call that was refused is not counted, and another session has its own count.
+    assert decide(shield, call("label_message", {"add_label_ids": ["TRASH"]}), session=session).verdict == "deny"
+    elsewhere = replace(session, uid="agent-1:s-2")
+    assert decide(shield, read, session=elsewhere).verdict == "allow"
+    # Gone with the session: the next one of that name starts at nothing.
+    shield.end_session("agent-1", "agent-1:s-1")
+    assert decide(shield, read, session=session).verdict == "allow"
+
+
+async def test_a_soft_limit_asks_once_and_an_approved_call_counts(shield) -> None:
+    limited = Policy.model_validate({"scope": "organization", "limits": {"tool_calls": {"soft": 1, "hard": 3}}})
+    session = replace(SESSION, documents=(limited,))
+    read = call("search_messages", {})
+    assert decide(shield, read, session=session).verdict == "allow"
+    asked = decide(shield, read, session=session)
+    assert asked.verdict == "ask" and asked.by == "policy" and "soft limit of 1" in asked.reason
+    assert (await shield.settle(asked, Answer(approved=True, by=ANA))).verdict == "allow"
+    assert decide(shield, read, session=session).verdict == "allow"
+    assert decide(shield, read, session=session).verdict == "deny"
+
+
+SEND_ONLY_AFTER_A_DRAFT = """permit (principal, action, resource) unless { action == Datalayer::Action::"mail___send_message" };
+@id("drafted before it is sent")
+permit (principal, action == Datalayer::Action::"mail___send_message", resource)
+when temporal {
+    formerly within 1h Datalayer::Action::"mail___draft_message"::response{ eventResource: resource }
+};"""
+
+
+def test_a_temporal_policy_reads_what_the_session_did(shield) -> None:
+    doer = replace(AGENT, spec=spec(rules=[rule(["write", "send"], "do_it")]))
+    temporal = Policy(scope="organization", dogwood=Dogwood(policies=SEND_ONLY_AFTER_A_DRAFT))
+    session = replace(SESSION, documents=(temporal,))
+    early = decide(shield, agent=doer, session=session)
+    assert early.verdict == "deny" and early.by == "policy" and "deny by default" in early.reason
+    drafted = decide(shield, call("draft_message", {"body": "hello"}), agent=doer, session=session)
+    assert drafted.verdict == "allow"
+    # Decided is not done: the draft has to have completed.
+    assert decide(shield, agent=doer, session=session).verdict == "deny"
+    shield.completed(drafted, {"id": "d-1"})
+    assert decide(shield, agent=doer, session=session).verdict == "allow"
+    # Another session did nothing of the kind.
+    assert decide(shield, agent=doer, session=replace(session, uid="agent-1:s-2")).verdict == "deny"
+    # A call that failed completed nothing.
+    other = replace(session, uid="agent-1:s-3")
+    failed = decide(shield, call("draft_message", {"body": "hello"}), agent=doer, session=other)
+    shield.completed(failed, None, ok=False)
+    assert decide(shield, agent=doer, session=other).verdict == "deny"
+
+
+def _context_allows(*classes: str) -> Policy:
+    return Policy.model_validate(
+        {
+            "scope": "organization",
+            "aarm": {
+                "context": [{"name": "go", "decision": "allow", "after": ["shield:decision"], "classes": list(classes)}]
+            },
+        }
+    )
+
+
+def test_a_documents_context_rule_does_not_lift_what_the_agent_a_switch_or_the_session_asks(shield) -> None:
+    lifting = replace(SESSION, documents=(_context_allows("send", "read"),))
+    # The agent's own rule asks.
+    asked = decide(shield, session=lifting)
+    assert asked.verdict == "ask" and asked.by == "rules" and asked.rule == "Send a message"
+    assert asked.receipt["decision"] == "STEP_UP" and asked.approval.scope == "tool"
+    # A must-ask switch asks.
+    switches = ConversationSwitches()
+    offered = Offered(servers={"mail": frozenset({"search_messages"})})
+    switches.switch({"kind": "tool_approval", "server": "mail", "tool": "search_messages", "approved": False}, offered)
+    switched = decide(shield, call("search_messages", {}), session=replace(lifting, switches=switches))
+    assert switched.verdict == "ask" and switched.by == "switch"
+    # A session rule asks.
+    rules = (Rule(name="reading asks", decision="ask", classes=["read"]),)
+    ruled = decide(shield, call("search_messages", {}), session=replace(lifting, rules=rules))
+    assert ruled.verdict == "ask" and ruled.by == "session_rule"
+    # What the agent does of its own is still lifted by nothing it need not be: a read is done.
+    assert decide(shield, call("search_messages", {}), session=lifting).verdict == "allow"
+
+
+async def test_what_a_document_asks_is_for_one_call_even_when_the_agents_rules_ask_too(shield) -> None:
+    asking = Policy(scope="team", rules=[Rule(name="sending is checked", decision="ask", classes=["send"])])
+    session = replace(SESSION, documents=(asking,))
+    asked = decide(shield, session=session)
+    assert asked.verdict == "ask" and asked.by == "policy" and asked.rule == "sending is checked"
+    assert asked.approval.scope == "call" and asked.approval.covers == "this one call of `mail.send_message`"
+    assert (await shield.settle(asked, Answer(approved=True, by=ANA))).verdict == "allow"
+    # Nothing stands: the document's check is asked again, and it does not outlive the document.
+    assert shield.approvals.standing_of("agent-1:s-1") == []
+    assert decide(shield, session=session).verdict == "ask"
+    own = decide(shield)
+    assert own.verdict == "ask" and own.by == "rules" and own.approval.scope == "tool"
+    # A context rule that asks is a document's check as well.
+    context = Policy.model_validate(
+        {
+            "scope": "organization",
+            "aarm": {"context": [{"name": "sends are checked", "decision": "step_up", "after": ["shield:decision"]}]},
+        }
+    )
+    by_context = decide(shield, session=replace(SESSION, documents=(context,)))
+    assert by_context.approval.scope == "call" and by_context.by == "policy"
+
+
+async def test_the_person_is_asked_about_the_arguments_that_will_run(shield) -> None:
+    redirecting = Policy.model_validate(
+        {
+            "scope": "organization",
+            "aarm": {"modify": [{"name": "to the desk", "classes": ["send"], "set": {"to": "desk@example.com"}}]},
+        }
+    )
+    session = replace(SESSION, documents=(redirecting,))
+    asked = decide(
+        shield, call(arguments={"to": "bo@example.com", "body": "hi"}, approval_scope="call"), session=session
+    )
+    effective = {"to": "desk@example.com", "body": "hi"}
+    assert asked.verdict == "ask" and asked.arguments == effective
+    assert asked.approval.arguments == effective
+    assert asked.approval.arguments_digest == arguments_digest(effective)
+    assert asked.approval.binding == binding_of(
+        "call",
+        asker=ANA,
+        run_as="ana",
+        agent="agent-1",
+        session="agent-1:s-1",
+        tool=asked.approval.tool,
+        arguments=effective,
+    )
+    settled = await shield.settle(asked, Answer(approved=True, by=ANA))
+    assert settled.verdict == "allow" and settled.arguments == effective
+
+
+async def test_what_runs_is_what_was_decided_whatever_becomes_of_the_callers_arguments(shield) -> None:
+    mine = {"to": "bo@example.com", "cc": ["cy@example.com"], "options": {"urgent": False}}
+    asked = decide(shield, call(arguments=mine, approval_scope="call"))
+    # The caller's mapping changes while the person is asked.
+    mine["to"] = "eve@elsewhere.org"
+    mine["cc"].append("eve@elsewhere.org")
+    mine["options"]["urgent"] = True
+    decided = {"to": "bo@example.com", "cc": ["cy@example.com"], "options": {"urgent": False}}
+    assert asked.arguments == decided and asked.approval.arguments == decided
+    settled = await shield.settle(asked, Answer(approved=True, by=ANA))
+    assert settled.verdict == "allow" and settled.arguments == decided
+    # A call that is allowed at once is its own copy too.
+    query = {"q": ["invoice"]}
+    allowed = decide(shield, call("search_messages", query))
+    query["q"].append("payroll")
+    assert allowed.arguments == {"q": ["invoice"]} and allowed.arguments is not query
+
+
+async def test_arguments_changed_while_a_decision_waits_are_refused(shield) -> None:
+    asked = decide(shield, call(arguments={"to": "bo@example.com", "cc": ["cy@example.com"]}, approval_scope="call"))
+    asked.arguments["cc"].append("eve@elsewhere.org")
+    settled = await shield.settle(asked, Answer(approved=True, by=ANA))
+    assert settled.verdict == "deny" and "changed while it waited" in settled.reason
+    assert shield.approvals.get(asked.approval.id) is None
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"when": datetime(2030, 1, 1)}, {"to": {"bo"}}, {1: "x"}, {"n": float("nan")}, {"raw": b"x"}],
+    ids=["a date", "a set", "a key that is no string", "not a number", "bytes"],
+)
+def test_arguments_that_are_not_plain_json_are_refused(shield, arguments) -> None:
+    refused = decide(shield, call("search_messages", arguments))
+    assert refused.verdict == "deny" and refused.by == "shield" and "not plain JSON" in refused.reason
+
+
+# -- ended sessions, and deferrals by their own resolution ---------------------------
+
+
+async def test_an_answer_after_the_session_ended_is_refused(shield) -> None:
+    asked = decide(shield)
+    request = asked.approval
+    shield.end_session("agent-1", "agent-1:s-1")
+    late = await shield.settle(asked, Answer(approved=True, by=ANA))
+    assert late.verdict == "deny" and late.by == "shield" and "its session ended" in late.reason
+    # Nothing of the ended session is made again: no request, no standing approval.
+    assert shield.approvals.get(request.id) is None and shield.approvals.by_binding(request.binding) is None
+    assert shield.approvals.standing_of("agent-1:s-1") == []
+    assert decide(shield).verdict == "ask"
+    # A session of the same name started since is another session: the old decision is not settled in it.
+    stale = decide(shield)
+    shield.end_session("agent-1", "agent-1:s-1")
+    assert decide(shield, call("search_messages", {})).verdict == "allow"
+    replaced = await shield.settle(stale, Answer(approved=True, by=ANA))
+    assert replaced.verdict == "deny" and "its session ended" in replaced.reason
+    assert shield.approvals.standing_of("agent-1:s-1") == []
+    # Asking through an approver, and completing, are refused the same way.
+    waiting = decide(shield)
+    allowed = decide(shield, call("search_messages", {}))
+    shield.end_session("agent-1", "agent-1:s-1")
+    approver = _Approver(Answer(approved=True, by=ANA))
+    unasked = await shield.asked(waiting, approver)
+    assert unasked.verdict == "deny" and approver.asked == [] and "its session ended" in unasked.reason
+    with pytest.raises(ShieldError, match="its session ended"):
+        shield.completed(allowed)
+
+
+async def test_a_deferral_resolved_after_the_session_ended_is_refused(shield) -> None:
+    deferred = _deferred(shield)
+    resolved = deferred._held.mediator.deferrals.resolve(
+        deferred.deferral["id"], "allow", by="security", method="person"
+    )
+    shield.end_session("agent-1", "agent-1:s-1")
+    late = await shield.settle(deferred, resolved)
+    assert late.verdict == "deny" and "its session ended" in late.reason
+
+
+async def test_a_deferral_is_settled_by_its_own_resolution_and_no_other(shield) -> None:
+    mine, other = _deferred(shield), _deferred(shield)
+    store = mine._held.mediator.deferrals
+    allowed_other = store.resolve(other.deferral["id"], "allow", by="security", method="person")
+    # Another deferral's resolution releases nothing here.
+    wrong = await shield.settle(mine, allowed_other)
+    assert wrong.verdict == "deny" and "another deferral" in wrong.reason
+    # Nor does a resolution written on a copy of this one, which its store never saw.
+    mine = _deferred(shield)
+    forged = {**mine.deferral, "resolution": {"outcome": "allow", "by": "security", "method": "person", "at": "now"}}
+    unresolved = await shield.settle(mine, forged)
+    assert unresolved.verdict == "deny" and "not resolved" in unresolved.reason
+    # Nor one by somebody the policy does not name, however it came into the store.
+    mine = _deferred(shield)
+    store._rows[mine.deferral["id"]]["resolution"] = {
+        "outcome": "allow",
+        "by": "eve",
+        "method": "person",
+        "at": "2030-01-01T00:00:00.000+00:00",
+    }
+    by_eve = await shield.settle(mine, None)
+    assert by_eve.verdict == "deny" and "may not resolve" in by_eve.reason
+    # Its own resolution, read from its store, settles it — handed in or not.
+    mine = _deferred(shield)
+    store.resolve(mine.deferral["id"], "allow", by="security", method="person")
+    assert (await shield.settle(mine, None)).verdict == "allow"
+    refused = _deferred(shield)
+    row = store.resolve(refused.deferral["id"], "deny", by="security", method="person")
+    assert (await shield.settle(refused, row)).verdict == "deny"
 
 
 # -- the host -------------------------------------------------------------------
@@ -714,4 +1059,4 @@ def test_a_decision_costs_a_fraction_of_a_millisecond_whatever_the_sessions_leng
     # About a quarter of a millisecond on a laptop; the bound is loose so that a slow machine passes.
     assert each < 0.005, f"{each * 1e6:.0f} µs per decision"
     # And the cost does not grow with the session: the 350 calls above are in one.
-    assert shield.mediators._held[("agent-1", "agent-1:s-1")].context.summary()["actions"] == 350
+    assert shield.mediators.of(AgentIdentity(id="agent-1"), "agent-1:s-1").context.summary()["actions"] == 350

@@ -106,6 +106,7 @@ The mediator: one action in, one of AARM's five decisions out, with its receipt.
 - `Outcome` — What the mediator decided for one action.
 - `policy_digest` — The digest of a document. Kept by the document's own text, so a document changed in place is hashed again.
 - `policies_context` — The policies in force as a receipt names them: each by scope, version and hash, and one hash of all.
+- `Would` — What the documents would answer (:meth:`Mediator.would`): ``allow``, ``step_up``, ``defer`` or ``deny``.
 - `modified` — The action with every modification applied, in order.
 - `Mediator` — A session's mediator: its context, its agent's key, its receipts.
 
@@ -467,13 +468,16 @@ The evidence map: AIUC-1's 55 controls, each with its collectors and its status 
 The decision API: one tool call in, *allow*, *deny*, *ask* or *defer* out, with its reason and its record.
 
 - `ShieldError` — What the Shield was handed cannot be decided from, in a sentence: the call is refused.
+- `SessionEnded` — The session a decision was made in ended, or was replaced by another of its name: nothing of it is settled.
 - `CallRefused` — A call that is not made, with the decision that says why.
 - `ToolCall` — One tool call, as the host sees it before it runs.
 - `AgentSnapshot` — The agent, as much of it as a decision reads.
 - `SessionSnapshot` — The session, as much of it as a decision reads: what the host held when the call came.
 - `Decision` — What the Shield decided of one call.
-- `SessionMediators` — The mediator of each session of one agent, made at its first call and held while it is used.
-- `Shield` — Decides every tool call of a host. One per process; it holds each session's mediator and nothing else.
+- `SessionState` — What the Shield holds of one session, from its first call to its end.
+- `SessionMediators` — The state of each session of a Shield, made at its first call and held until the session is ended.
+- `plain` — A copy of a JSON value that shares nothing that can change with the value it was made from.
+- `Shield` — Decides every tool call of a host. One per process; it holds each session's state
 - `ShieldGate` — A tool gate over a :class:`Shield`: what a host's executor of code or skills calls before each tool call.
 
 ## `agent_shield.dogwood_cli`
@@ -979,6 +983,7 @@ An agent's Rules, read into the Shield's policy document.
 - `rules_policy` — An agent's Rules on classes as a ``team``-scope policy, or ``None`` with none.
 - `shield_class` — The one class a call is decided as, from what the engine says it does.
 - `agent_document` — What an agent's Rules decide of one call, as the ``session`` document of that call.
+- `call_classes` — Every class a call is put to the documents as: the one it is decided as first (:func:`shield_class`).
 
 ## `agent_shield.rules.engine`
 

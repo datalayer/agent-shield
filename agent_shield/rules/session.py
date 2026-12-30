@@ -161,7 +161,7 @@ def tightened(rules: Sequence[Rule], classes: Sequence[str], behaviour: str) -> 
     tightened it, or the behaviour given and ``None`` when no rule did. A
     session rule naming no class names every class; a rule that would loosen
     never does here: a person adds or tightens, and *do it* for a class is
-    the agent's to say. A rule on a coding agent's kinds, paths or commands
+    the agent's to say. A rule on an agent's kinds, paths or commands
     names nothing a tool call carries, and decides nothing here.
     """
     strictest, by = behaviour, None

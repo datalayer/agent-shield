@@ -16,8 +16,9 @@ Two readings, both pure:
   the call is and what the Rules decide of it, and that decision is the
   document:
 
-  * *do it* and *ask me first* are a Rule on the call's class, which the
-    stricter documents decide before (strictest scope first);
+  * *do it* and *ask me first* are a Rule on the call's classes — every one
+    of them, since each is put to the documents — which the stricter
+    documents decide before (strictest scope first);
   * *ask me first* is also a context rule of the ``aarm`` section, so that a
     document allowing the class does not lift it: the stricter stands;
   * what is left to the person is **final**: the document names the class
@@ -175,7 +176,7 @@ def shield_class(classes: Sequence[str], *, runs_code: bool = False) -> str:
     return strictest(list(classes)) or "write"
 
 
-def agent_document(verdict: str, action_class: str, rule: str, *, final: bool = False) -> Policy:
+def agent_document(verdict: str, action_class: str | Sequence[str], rule: str, *, final: bool = False) -> Policy:
     """What an agent's Rules decide of one call, as the ``session`` document of that call.
 
     Parameters
@@ -183,16 +184,21 @@ def agent_document(verdict: str, action_class: str, rule: str, *, final: bool = 
     verdict : str
         ``allow``, ``ask`` or ``deny``: what the Rules — tightened by the
         session's rules — decide of the call.
-    action_class : str
-        The call's class (:func:`shield_class`).
+    action_class : str or Sequence[str]
+        The call's class (:func:`shield_class`), or every class the call
+        does: the Rules decided the call whole, so the document says the
+        same of each of its classes.
     rule : str
         The rule that decided, or a name for the default.
     final : bool
-        A refusal no document lifts: the class is named under ``authorize``,
-        which the Shield's authorizer of that call refuses.
+        A refusal no document lifts: the classes are named under
+        ``authorize``, which the Shield's authorizer of that call refuses.
     """
     if verdict not in VERDICT_BEHAVIOUR:
         raise RuleError(f"A call is decided allow, ask or deny, not {verdict!r}.")
+    classes = [action_class] if isinstance(action_class, str) else list(dict.fromkeys(action_class))
+    if not classes:
+        raise RuleError("A call's document names the class the call is decided as.")
     name = rule or "the agent's rules"
     context = (
         [
@@ -200,7 +206,7 @@ def agent_document(verdict: str, action_class: str, rule: str, *, final: bool = 
                 name=name,
                 decision=_VERDICT_CONTEXT[verdict],
                 after=[SHIELD_LABEL],
-                classes=[action_class],
+                classes=classes,
                 reason="the agent's rules",
             )
         ]
@@ -209,10 +215,20 @@ def agent_document(verdict: str, action_class: str, rule: str, *, final: bool = 
     )
     return Policy(
         scope="session",
-        rules=[Rule(name=name, decision=verdict, classes=[action_class], reason="the agent's rules")],
-        authorize=[action_class] if final else [],
+        rules=[Rule(name=name, decision=verdict, classes=classes, reason="the agent's rules")],
+        authorize=classes if final else [],
         aarm=Aarm(context=context) if context else None,
     )
+
+
+def call_classes(classes: Sequence[str], *, runs_code: bool = False) -> tuple[str, ...]:
+    """Every class a call is put to the documents as: the one it is decided as first (:func:`shield_class`).
+
+    A call that runs code is ``execute`` besides whatever it says it does; a
+    call of no class is a ``write``.
+    """
+    first = shield_class(classes, runs_code=runs_code)
+    return (first, *(item for item in dict.fromkeys(classes) if item != first))
 
 
 __all__ = [
@@ -222,6 +238,7 @@ __all__ = [
     "SHIELD_LABEL",
     "VERDICT_BEHAVIOUR",
     "agent_document",
+    "call_classes",
     "rules_policy",
     "shield_class",
 ]

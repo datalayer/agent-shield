@@ -133,11 +133,18 @@ class EventLog:
     Timestamps are kept strictly increasing (a clock that steps back is
     read as the last moment plus a microsecond), and events older than the
     24-hour horizon are dropped as new ones arrive.
+
+    A call's decision and its end are found by the call's key, in one
+    lookup: recording an event costs the same at the session's first call
+    and at its ten-thousandth.
     """
 
     def __init__(self, horizon: timedelta = HORIZON) -> None:
         self.horizon = horizon
         self.events: list[Event] = []
+        # By key: the call's decisions (its request or its error, and the error it ended with), and its end.
+        self._decisions: dict[str, list[Event]] = {}
+        self._ended: dict[str, Event] = {}
 
     def __len__(self) -> int:
         return len(self.events)
@@ -152,11 +159,26 @@ class EventLog:
         self.events.append(event)
         cut = event.at - self.horizon
         while self.events and self.events[0].at < cut:
-            self.events.pop(0)
+            gone = self.events.pop(0)
+            kept = [each for each in self._decisions.get(gone.key, ()) if each is not gone]
+            if kept:
+                self._decisions[gone.key] = kept
+            else:
+                self._decisions.pop(gone.key, None)
+            if self._ended.get(gone.key) is gone:
+                del self._ended[gone.key]
         return event
 
+    def _drop(self, event: Event) -> None:
+        """Take one event out, looked for from the latest: what is replaced was said a moment ago."""
+        for index in range(len(self.events) - 1, -1, -1):
+            if self.events[index] is event:
+                del self.events[index]
+                return
+
     def _decision(self, key: str) -> Event | None:
-        return next((e for e in reversed(self.events) if e.key == key and e.kind in ("request", "error")), None)
+        found = self._decisions.get(key)
+        return found[-1] if found else None
 
     def decided(self, key: str, call: CedarCall, *, allowed: bool, at: datetime) -> Event:
         """A call decided: a ``request`` when it may go on, an ``error`` when it was refused.
@@ -164,8 +186,9 @@ class EventLog:
         A call decided again (its input completed by a later update) replaces
         its earlier decision.
         """
-        self.events = [e for e in self.events if not (e.key == key and e.kind in ("request", "error"))]
-        return self._append(
+        for earlier in self._decisions.pop(key, ()):
+            self._drop(earlier)
+        event = self._append(
             Event(
                 kind="request" if allowed else "error",
                 action=call.action,
@@ -176,23 +199,25 @@ class EventLog:
                 input=call.input,
             )
         )
+        self._decisions[key] = [event]
+        return event
 
     def refused(self, key: str, at: datetime) -> Event | None:
         """The person refused a call that was asked: its ``request`` becomes an ``error``."""
         kept = self._decision(key)
         if kept is None or kept.kind == "error":
             return kept
-        self.events.remove(kept)
-        return self._append(Event(**{**kept.__dict__, "kind": "error", "at": at}))
+        self._drop(kept)
+        event = self._append(Event(**{**kept.__dict__, "kind": "error", "at": at}))
+        self._decisions[key] = [event]
+        return event
 
     def ended(self, key: str, at: datetime, *, ok: bool, output: Any = None) -> Event | None:
         """A call that ran ended: a ``response`` with its output, or an ``error`` when it failed."""
         kept = self._decision(key)
-        if kept is None or kept.kind == "error":
+        if kept is None or kept.kind == "error" or key in self._ended:
             return None
-        if any(e.key == key and e.kind == "response" for e in self.events):
-            return None
-        return self._append(
+        event = self._append(
             Event(
                 kind="response" if ok else "error",
                 action=kept.action,
@@ -204,6 +229,11 @@ class EventLog:
                 output=dict(output) if ok and isinstance(output, Mapping) else {},
             )
         )
+        self._ended[key] = event
+        if not ok:
+            # A call that failed is an error from now on: it ends once, and is not refused again.
+            self._decisions.setdefault(key, []).append(event)
+        return event
 
     def rows(self) -> list[dict[str, Any]]:
         return [event.row() for event in self.events]

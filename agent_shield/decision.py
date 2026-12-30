@@ -12,11 +12,25 @@ and approvals given in advance (:class:`SessionSnapshot`). It makes no
 network call and reads no policy source; a host refreshes its snapshots in
 the background and passes the latest.
 
+**The arguments are taken once.** A call's arguments are copied whole as the
+decision starts, and have to be plain JSON. That copy is what the Rules
+read, what the documents may modify, what a person is shown and what the
+approval is bound to — and :attr:`Decision.arguments` is what runs. What the
+caller does to its own mapping afterwards changes nothing.
+
+**A session's state is the Shield's.** For each session it holds the
+mediator (the labels, the drift, the chain), the counters the documents'
+limits read and the events their temporal policies read, from the session's
+first call to :meth:`Shield.end_session`. It is never dropped to make room:
+a Shield that holds as many sessions as it may refuses a new one. Once a
+session ended, nothing that waited in it is settled.
+
 The order:
 
 1. the agent's **Rules** (:mod:`agent_shield.rules`) say what the call does
    and one of four behaviours; an unknown tool is left to the person;
-2. the conversation's **switches** and the **session's rules** tighten it;
+2. the conversation's **switches** and the **session's rules** tighten it: a
+   tool a person said must ask asks, whatever was approved before;
 3. **who the turn is for** narrows it: a visitor only reads and nobody is
    asked for them; nobody is asked from a channel; with nobody present, what
    acts is done only when a rule of the agent's own says so;
@@ -25,8 +39,11 @@ The order:
    this conversation** — a standing approval, found by its binding;
 5. the **mediator** (:mod:`agent_shield.aarm`) puts the result beside the
    documents in force — the organization's, the teams' — and what the
-   session accumulated: the strictest stands, and it writes the signed,
-   chained receipt.
+   session accumulated, **once for each class the call does**: the strictest
+   stands, and it writes the signed, chained receipt. What the agent's
+   Rules, a switch or a session rule ask is a floor no document lifts. What
+   a document asks is asked for that call alone, whether or not the agent's
+   own Rules ask as well.
 
 **Fail closed.** Any error on the way — a rule that cannot be read, a
 snapshot that is missing, a mediator that cannot sign, an audit record that
@@ -35,17 +52,17 @@ record (:attr:`Decision.record`), handed to the host's sink; with no record
 there is no call.
 
 ``ask`` carries the :class:`~agent_shield.approvals.model.ApprovalRequest`:
-bound to the call, its scope said. :meth:`Shield.asked` files it, asks
+bound to the call as it will run, its scope said. :meth:`Shield.asked` files it, asks
 through the host's :class:`~agent_shield.host.Approver` and settles;
 :meth:`Shield.settle` takes an answer the host brought itself. ``defer``
-carries the mediator's deferral, resolved from outside the session.
+carries the mediator's deferral, resolved from outside the session and
+settled by the resolution its own store keeps.
 """
 
 from __future__ import annotations
 
 import asyncio
 import uuid
-from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -74,16 +91,19 @@ from agent_shield.approvals.model import (
     ApprovalRequest,
     Principal,
     ToolRef,
+    arguments_digest,
     binding_of,
     new_request,
 )
 from agent_shield.approvals.model import CHANNEL as CHANNEL_KIND
 from agent_shield.approvals.store import ApprovalStore, MemoryApprovals
 from agent_shield.policy.authorize import Authorization, AuthorizeHook, EvaluationRequest, Subject
-from agent_shield.policy.decide import Context
+from agent_shield.policy.cedar import call_from_request
+from agent_shield.policy.decide import Context, LimitState, request_for
 from agent_shield.policy.model import Action, Policy, Rule
+from agent_shield.policy.temporal import EventLog
 from agent_shield.rules.advance import AdvanceApproval, covering
-from agent_shield.rules.bridge import SHIELD_LABEL, agent_document, shield_class
+from agent_shield.rules.bridge import SHIELD_LABEL, agent_document, call_classes
 from agent_shield.rules.engine import (
     ASK_FIRST,
     DO_IT,
@@ -118,12 +138,20 @@ SHIELD = "shield"
 #: Who refuses, as a receipt names the authorizer of a final refusal.
 SHIELD_AUTHORIZER = "agent-shield"
 
-#: How many sessions' mediators a Shield holds; the oldest goes first.
+#: How many sessions a Shield holds at once, unless it is told another number. None is dropped to make
+#: room: one more is refused until a session is ended.
 SESSIONS_HELD = 512
+
+#: How deep a call's arguments may nest.
+ARGUMENTS_DEPTH = 64
 
 
 class ShieldError(ValueError):
     """What the Shield was handed cannot be decided from, in a sentence: the call is refused."""
+
+
+class SessionEnded(ShieldError):
+    """The session a decision was made in ended, or was replaced by another of its name: nothing of it is settled."""
 
 
 class CallRefused(PermissionError):
@@ -140,6 +168,8 @@ class ToolCall:
 
     name: str
     arguments: Mapping[str, Any] = field(default_factory=dict)
+    """Plain JSON. Copied whole when the call is decided: what the caller does to it afterwards changes nothing."""
+
     server: str | None = None
     """The MCP server the tool is of; ``None`` for a tool of the host's or the agent's own."""
 
@@ -221,7 +251,8 @@ class Decision:
     """Which layer decided: the Rules, a switch, who the turn is for, an approval, a policy document, the Shield."""
 
     arguments: Mapping[str, Any]
-    """The arguments as the call must run: the call's own, or modified by a document."""
+    """The arguments as the call must run: the Shield's own copy of the call's, taken when it was decided,
+    or that copy modified by a document. Empty for a refusal."""
 
     record: Mapping[str, Any]
     """The audit record: who, what, the decision and why — with the receipt's id when one was signed."""
@@ -249,18 +280,51 @@ class Decision:
 
 
 @dataclass
-class _Held:
-    """What a decision that waits needs to be settled: the mediator's own."""
+class SessionState:
+    """What the Shield holds of one session, from its first call to its end."""
 
     mediator: Mediator
+    """Its context: the labels, the drift, the chain of what it did."""
+
+    limits: LimitState = field(default_factory=LimitState)
+    """What it used so far: what the documents' limits read."""
+
+    history: EventLog = field(default_factory=EventLog)
+    """What was decided and what completed: what the documents' temporal policies read."""
+
+
+@dataclass
+class _Held:
+    """What a decision needs to be settled or completed: the session's own state and the call as decided."""
+
+    state: SessionState
     outcome: Outcome
     context: Context
     policies: list[Policy]
     said: dict[str, Any]
+    key: str
+    """The call's key in the session's history."""
+
+    arguments: dict[str, Any] = field(default_factory=dict)
+    """The arguments as the call runs: the Shield's copy, modified by a document or not."""
+
+    digest: str = ""
+    """The digest of those arguments, for a decision that waits: they are the same when it is settled."""
+
+    settled: bool = False
+
+    @property
+    def mediator(self) -> Mediator:
+        return self.state.mediator
 
 
 class SessionMediators:
-    """The mediator of each session of one agent, made at its first call and held while it is used."""
+    """The state of each session of a Shield, made at its first call and held until the session is ended.
+
+    Nothing is dropped to make room: a session's labels, its drift and its
+    counters are what its documents decide over. Holding as many sessions as
+    it may (``held``), the Shield refuses a new one.
+    """
 
     def __init__(
         self,
@@ -271,19 +335,26 @@ class SessionMediators:
         telemetry_labels: Mapping[str, Any] | None = None,
         held: int = SESSIONS_HELD,
     ) -> None:
+        if held < 1:
+            raise ShieldError("a Shield holds at least one session")
         self._signer = signer
         self._receipts = receipts
         self._deferrals = deferrals
         self._labels = dict(telemetry_labels or {"host": "agent-shield"})
-        self._held: OrderedDict[tuple[str, str], Mediator] = OrderedDict()
+        self._held: dict[tuple[str, str], SessionState] = {}
         self._most = held
 
-    def of(self, agent: AgentIdentity, session: str) -> Mediator:
+    def __len__(self) -> int:
+        return len(self._held)
+
+    def state(self, agent: AgentIdentity, session: str) -> SessionState:
+        """The session's state; made at its first call, and refused when the Shield holds its most."""
         key = (agent.id, session)
         held = self._held.get(key)
         if held is not None:
-            self._held.move_to_end(key)
             return held
+        if len(self._held) >= self._most:
+            raise ShieldError(f"the Shield holds {self._most} sessions, its most: one is ended before another starts")
         mediator = Mediator(
             signer=self._signer(),
             agent=agent,
@@ -293,13 +364,47 @@ class SessionMediators:
             telemetry_labels=self._labels,
         )
         mediator.carry(SHIELD_LABEL)
-        self._held[key] = mediator
-        while len(self._held) > self._most:
-            self._held.popitem(last=False)
-        return mediator
+        held = self._held[key] = SessionState(mediator)
+        return held
+
+    def of(self, agent: AgentIdentity, session: str) -> Mediator:
+        return self.state(agent, session).mediator
+
+    def holds(self, agent: str, session: str, state: SessionState) -> bool:
+        """Whether this is the state of a session still held: not one that ended, nor one replaced since."""
+        return self._held.get((agent, session)) is state
 
     def forget(self, agent: str, session: str) -> None:
         self._held.pop((agent, session), None)
+
+
+def plain(value: Any, depth: int = 0) -> Any:
+    """A copy of a JSON value that shares nothing that can change with the value it was made from.
+
+    Raises
+    ------
+    ShieldError
+        For anything that is not plain JSON — a key that is not a string, a
+        number that is not finite, a set, bytes, an object — or nested too deep.
+    """
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ShieldError("the call's arguments are not plain JSON (a number that is not finite)")
+        return value
+    if depth >= ARGUMENTS_DEPTH:
+        raise ShieldError(f"the call's arguments are not plain JSON (nested deeper than {ARGUMENTS_DEPTH})")
+    if isinstance(value, Mapping):
+        copied: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ShieldError(f"the call's arguments are not plain JSON (a key that is a {type(key).__name__})")
+            copied[key] = plain(item, depth + 1)
+        return copied
+    if isinstance(value, (list, tuple)):
+        return [plain(item, depth + 1) for item in value]
+    raise ShieldError(f"the call's arguments are not plain JSON (a {type(value).__name__})")
 
 
 def _now() -> datetime:
@@ -307,13 +412,14 @@ def _now() -> datetime:
 
 
 @lru_cache(maxsize=1024)
-def _call_document(verdict: str, action_class: str, rule: str, final: bool) -> Policy:
+def _call_document(verdict: str, classes: tuple[str, ...], rule: str, final: bool) -> Policy:
     """A call's own document, kept: the same few are read at every call, and never changed."""
-    return agent_document(verdict, action_class, rule, final=final)
+    return agent_document(verdict, classes, rule, final=final)
 
 
 class Shield:
-    """Decides every tool call of a host. One per process; it holds each session's mediator and nothing else.
+    """Decides every tool call of a host. One per process; it holds each session's state
+    (:class:`SessionState`) until the session is ended, and nothing else.
 
     Parameters
     ----------
@@ -331,6 +437,9 @@ class Shield:
         raises, the call is refused.
     deferrals : Callable[[], Deferrals]
         Where the mediator keeps what it defers.
+    sessions : int
+        How many sessions it holds at once. None is dropped to make room:
+        a new one is refused until :meth:`end_session` ends another.
     """
 
     def __init__(
@@ -344,10 +453,11 @@ class Shield:
         deferrals: Callable[[], Deferrals] = MemoryDeferrals,
         telemetry_labels: Mapping[str, Any] | None = None,
         clock: Callable[[], datetime] = _now,
+        sessions: int = SESSIONS_HELD,
     ) -> None:
         self.approvals: ApprovalStore = approvals if approvals is not None else MemoryApprovals()
         self.mediators = SessionMediators(
-            signer=signer, receipts=receipts, deferrals=deferrals, telemetry_labels=telemetry_labels
+            signer=signer, receipts=receipts, deferrals=deferrals, telemetry_labels=telemetry_labels, held=sessions
         )
         self._authorize = authorize
         self._audit = audit
@@ -368,9 +478,27 @@ class Shield:
         said = self._said(principal, run_as, agent, session, call)
         try:
             decision = self._decide(principal, run_as, agent, session, call, said)
+            self._counted(decision)
         except Exception as error:
             decision = self._undecided(agent, session, call, said, error)
         return self._recorded(decision)
+
+    def _counted(self, decision: Decision) -> None:
+        """The decision in the session's own state: its event, and the call counted when it goes on."""
+        held: _Held = decision._held
+        base, state = held.outcome.base, held.state
+        if base.decided_by == "limit" and base.verdict == "ask" and base.scope and base.rule:
+            # A soft limit asks once: the session then runs on to the hard one.
+            state.limits.soft_asked.add((base.scope, base.rule))
+        action = held.outcome.action
+        state.history.decided(
+            held.key,
+            call_from_request(request_for(action, held.context)),
+            allowed=decision.verdict != DENY,
+            at=held.context.now or self._clock(),
+        )
+        if decision.verdict == ALLOW:
+            state.limits.count(action, base)
 
     @staticmethod
     def _said(principal: Any, run_as: Any, agent: Any, session: Any, call: Any) -> dict[str, Any]:
@@ -423,9 +551,12 @@ class Shield:
             raise ShieldError("the call's arguments are not a mapping")
         if session.documents is None:
             raise ShieldError("the policies in force could not be read")
+        # The call as decided: the Shield's own copy, whatever becomes of the caller's.
+        arguments: dict[str, Any] = plain(call.arguments)
+        now = self._clock()
 
         # 1. The agent's Rules.
-        ruled = decision_for(agent.spec, call.ref, tables=agent.tables, arguments=call.arguments, classes=call.classes)
+        ruled = decision_for(agent.spec, call.ref, tables=agent.tables, arguments=arguments, classes=call.classes)
         behaviour, by, rule, reason = ruled.behaviour, RULES, ruled.rule, ruled.sentence
         forced = False
 
@@ -433,7 +564,8 @@ class Shield:
         if call.server and switched_off(session.switches, call.server, call.name):
             behaviour, by = LEAVE_TO_ME, SWITCH
             reason = f"`{call.ref}` is switched off in this conversation."
-        elif call.server and must_ask(session.switches, call.server, call.name) and behaviour in (DO_IT, IF_ASKED):
+        elif call.server and must_ask(session.switches, call.server, call.name) and behaviour != LEAVE_TO_ME:
+            # Whatever the agent's rule says short of a refusal, and whatever was approved before: it asks.
             behaviour, by, forced = ASK_FIRST, SWITCH, True
             reason = f"You said `{call.ref}` asks first in this conversation."
         tighter, session_rule = tightened(session.rules, ruled.classes, behaviour)
@@ -452,60 +584,88 @@ class Shield:
         verdict = {DO_IT: ALLOW, IF_ASKED: ASK, ASK_FIRST: ASK, LEAVE_TO_ME: DENY}[behaviour]
         standing = None
         if behaviour == IF_ASKED and not forced:
-            approved = covering(session.advance, agent.uid, ruled, call.arguments, now=self._clock())
+            approved = covering(session.advance, agent.uid, ruled, arguments, now=now)
             if approved is not None:
                 verdict, by, reason = ALLOW, ADVANCE, approved.sentence
                 said["approved_in_advance"] = approved.uid
         if verdict == ASK and not forced and principal.kind == PERSON and call.definition:
             standing = self.approvals.standing(
-                self._binding(TOOL, principal, run_as, agent, session, call, ruled), now=self._clock()
+                self._binding(TOOL, principal, run_as, agent, session, call, ruled), now=now
             )
             if standing is not None:
                 verdict, by, reason = ALLOW, STANDING, standing.sentence
                 said["standing_approval"] = standing.id
 
         # 5. The mediator: the documents in force, the session's context, the receipt.
-        action_class = shield_class(ruled.classes, runs_code=call.runs_code)
+        classes = call_classes(ruled.classes, runs_code=call.runs_code)
         action = Action(
             kind="mcp" if call.server else "tool",
-            action_class=action_class,
+            action_class=classes[0],
             title=f"`{call.ref}`",
             tool=f"{call.server}___{call.name}" if call.server else call.name,
-            input=dict(call.arguments),
+            input=arguments,
             resource=call.resource,
         )
-        policies = [*session.documents, _call_document(verdict, action_class, rule or "the agent's rules", final)]
+        named = rule or "the agent's rules"
+        policies = [*session.documents, _call_document(verdict, classes, named, final)]
         subject = Subject(type=principal.kind, id=principal.uid)
+        state = self.mediators.state(
+            AgentIdentity(id=agent.uid, role=agent.role, privileges=tuple(agent.privileges)), session.uid
+        )
         context = Context(
             workspace=session.workspace,
             session_id=session.uid,
+            state=state.limits,
             subject=subject,
             authorize=self._authorizer(reason if final else None, by),
-            now=self._clock(),
+            history=state.history,
+            now=now,
         )
-        mediator = self.mediators.of(
-            AgentIdentity(id=agent.uid, role=agent.role, privileges=tuple(agent.privileges)), session.uid
-        )
+        mediator = state.mediator
         mediator.requester = subject
         mediator.delegation = ({"type": "account", "id": run_as, "relation": "run_as"},)
         if session.intent:
             mediator.state_intent(session.intent)
-        outcome = mediator.evaluate(action, context, policies, annotations=call.annotations)
+        # Every class the call does is put to the documents; what the agent's own layers ask is a floor.
+        outcome = mediator.evaluate(
+            action,
+            context,
+            policies,
+            annotations=call.annotations,
+            classes=classes,
+            floor="step_up" if verdict == ASK else None,
+        )
         if outcome.receipt is None:
             raise ShieldError("the decision could not be receipted")
-        held = _Held(mediator, outcome, context, policies, said)
-        said.update(classes=list(ruled.classes), action_class=action_class, because=ruled.because)
+        # What runs, and what a person is asked about: the copy, as a document modified it.
+        effective: dict[str, Any] = plain(outcome.action.input or {}) if outcome.modifications else arguments
+        held = _Held(state, outcome, context, policies, said, str(said["id"]), effective)
+        said.update(classes=list(ruled.classes), action_class=classes[0], because=ruled.because)
 
         if outcome.goes_on:
-            arguments = dict(outcome.action.input or {}) if outcome.modifications else call.arguments
-            return self._decision(ALLOW, reason, rule, by, arguments, held, ruled, behaviour=DO_IT)
+            return self._decision(ALLOW, reason, rule, by, effective, held, ruled, behaviour=DO_IT)
         if outcome.decision == STEP_UP:
-            if verdict == ASK:
-                scope = call.approval_scope if principal.kind == PERSON and not forced else CALL
+            # Which layer asks is read from the documents themselves, put the same call with the agent's
+            # own say left out: what a document, the session's drift or its context asks is asked for
+            # this call alone, whether or not the agent's Rules ask as well.
+            documents_ask = verdict != ASK
+            if not documents_ask:
+                alone = mediator.would(
+                    action,
+                    context,
+                    [*session.documents, _call_document(ALLOW, classes, named, False)],
+                    classes=classes,
+                    drift=outcome.drift,
+                )
+                documents_ask = alone.answer != "allow"
+                if documents_ask:
+                    rule, reason = alone.rule or rule, alone.sentence
             else:
-                # The agent would do it; a document, the session's drift or its context asks: this call alone.
-                scope, by, rule = CALL, POLICY, outcome.context_rule or outcome.base.rule or rule
-                reason = outcome.sentence
+                rule, reason = outcome.context_rule or outcome.base.rule or rule, outcome.sentence
+            if documents_ask:
+                scope, by = CALL, POLICY
+            else:
+                scope = call.approval_scope if principal.kind == PERSON and not forced else CALL
             unasked = ""
             request = None
             if principal.kind in (VISITOR, CHANNEL_KIND) or not session.attended:
@@ -519,30 +679,27 @@ class Shield:
                         agent=agent.uid,
                         session=session.uid,
                         tool=ToolRef(name=call.name, server=call.server or "", definition=call.definition),
-                        arguments=call.arguments,
+                        arguments=effective,
                         classes=ruled.classes,
                         reason=reason,
                         rule=rule,
                         call_id=call.call_id,
                         wait_seconds=min(outcome.timeout_seconds or WAIT_SECONDS, MAX_WAIT_SECONDS),
-                        now=self._clock(),
+                        now=now,
                     )
                 except ApprovalError as error:
                     unasked = f"it cannot be asked ({error})"
             if request is None:
                 # The step-up is closed as unanswered: nothing is left waiting that nobody can answer.
-                refused = mediator.step_up_resolved(outcome, None, by=SHIELD, context=context, policies=policies)
-                held = _Held(mediator, refused, context, policies, said)
+                held.outcome = mediator.step_up_resolved(outcome, None, by=SHIELD, context=context, policies=policies)
                 return self._decision(
                     DENY, f"`{call.ref}` waits for a person, and {unasked}: it did nothing.", rule, WHO, {}, held, ruled
                 )
-            return self._decision(
-                ASK, reason, rule, by, call.arguments, held, ruled, behaviour=ASK_FIRST, approval=request
-            )
+            held.digest = request.arguments_digest
+            return self._decision(ASK, reason, rule, by, effective, held, ruled, behaviour=ASK_FIRST, approval=request)
         if outcome.decision == DEFER:
-            return self._decision(
-                DEFERRED, outcome.sentence, rule, POLICY, call.arguments, held, ruled, behaviour=ASK_FIRST
-            )
+            held.digest = arguments_digest(effective)
+            return self._decision(DEFERRED, outcome.sentence, rule, POLICY, effective, held, ruled, behaviour=ASK_FIRST)
         if verdict != DENY:
             by, reason = POLICY, outcome.sentence
             rule = outcome.context_rule or outcome.base.rule or rule
@@ -571,13 +728,18 @@ class Shield:
     def _authorizer(self, refusal: str | None, by: str) -> AuthorizeHook:
         """The authorize hook of one call: the Shield's final refusal first, then the host's authorizer."""
         host = self._authorize
+        answered: dict[tuple[str, str, str], Authorization] = {}
 
         def ask(request: EvaluationRequest) -> Authorization:
             if refusal is not None:
                 return Authorization(verdict="deny", reason=refusal, authorizer=f"{SHIELD_AUTHORIZER}:{by}")
-            if host is not None:
-                return host(request)
-            return Authorization(verdict="deny", reason="no authorizer is configured", authorizer=SHIELD_AUTHORIZER)
+            if host is None:
+                return Authorization(verdict="deny", reason="no authorizer is configured", authorizer=SHIELD_AUTHORIZER)
+            # Asked once for a class and a resource of one call, however often the call is read.
+            asked = (request.action.name, request.resource.type, request.resource.id)
+            if asked not in answered:
+                answered[asked] = host(request)
+            return answered[asked]
 
         return ask
 
@@ -598,7 +760,6 @@ class Shield:
             agent=agent.uid,
             session=session.uid,
             tool=ToolRef(name=call.name, server=call.server or "", definition=call.definition),
-            arguments=call.arguments,
             classes=ruled.classes,
         )
 
@@ -710,25 +871,44 @@ class Shield:
         if held is None or not decision.waits:
             raise ShieldError("only a decision that waits is settled")
         try:
+            self._live(held)
             settled = self._settle(decision, held, answer)
         except AnswerRefused:
             raise
+        except SessionEnded as error:
+            settled = self._unsettled(decision, held, str(error))
         except Exception as error:
             settled = self._unsettled(
                 decision, held, f"its answer could not be settled ({type(error).__name__}: {error})"
             )
         return self._recorded(settled)
 
+    def _live(self, held: _Held) -> None:
+        """Refuse what waited in a session that ended since, or that another of its name replaced."""
+        if not self.mediators.holds(str(held.said.get("agent")), str(held.said.get("session")), held.state):
+            raise SessionEnded("its session ended: nothing that waited in it is settled")
+
+    def _closed(self, held: _Held, goes_on: bool, outcome: Outcome) -> None:
+        """What became of a decision that waited, in the session's state, once: counted, or refused."""
+        if held.settled:
+            return
+        held.settled = True
+        if goes_on:
+            held.state.limits.count(outcome.action, outcome.base)
+        else:
+            held.state.history.refused(held.key, self._clock())
+
     def _unsettled(self, decision: Decision, held: _Held, why: str) -> Decision:
         """The refusal of a decision that waited and could not be settled, with its receipt."""
         refused = held.mediator.refused(held.outcome.original, why, held.policies)
+        self._closed(held, False, refused)
         return self._decision(
             DENY,
             f"`{held.said.get('tool')}` was not made: {why}.",
             decision.rule,
             SHIELD,
             {},
-            _Held(held.mediator, refused, held.context, held.policies, {**held.said, "failed": True}),
+            replace(held, outcome=refused, said={**held.said, "failed": True}),
             None,
         )
 
@@ -738,22 +918,25 @@ class Shield:
         mediator, context, policies = held.mediator, held.context, held.policies
         said = {**held.said, "settles": decision.record.get("id"), "id": uuid.uuid4().hex}
         classes = decision.classes
+        if arguments_digest(held.arguments) != held.digest:
+            raise ShieldError("its arguments changed while it waited")
 
         def done(outcome: Outcome, by: str, reason: str | None = None) -> Decision:
-            now_held = _Held(mediator, outcome, context, policies, said)
+            now_held = replace(held, outcome=outcome, said=said)
             ruled = RuleDecision(decision.behaviour, str(said.get("tool")), classes, "")
+            self._closed(held, outcome.goes_on, outcome)
             if not outcome.goes_on:
                 return self._decision(DENY, reason or outcome.sentence, decision.rule, by, {}, now_held, ruled)
-            arguments = dict(outcome.action.input or {}) if outcome.modifications else decision.arguments
+            # What runs is what was decided and shown: the copy taken then, as a document modified it.
             return self._decision(
-                ALLOW, reason or outcome.sentence, decision.rule, by, arguments, now_held, ruled, behaviour=DO_IT
+                ALLOW, reason or outcome.sentence, decision.rule, by, held.arguments, now_held, ruled, behaviour=DO_IT
             )
 
         if decision.verdict == DEFERRED:
-            if answer is None:
-                raise ShieldError("the deferral was not resolved")
-            if not isinstance(answer, Mapping):
+            if answer is not None and not isinstance(answer, Mapping):
                 raise ShieldError("a deferral is settled by its resolution")
+            # The resolution is the one this session's store keeps for this deferral: what is handed in
+            # only names it.
             return done(mediator.deferral_resolved(held.outcome, answer, context=context, policies=policies), POLICY)
 
         request = decision.approval
@@ -809,6 +992,10 @@ class Shield:
         """
         if decision.verdict != ASK or decision.approval is None:
             raise ShieldError("only a decision that asks is asked")
+        waiting: _Held = decision._held
+        if not self.mediators.holds(str(waiting.said.get("agent")), str(waiting.said.get("session")), waiting.state):
+            # Nobody is asked for a session that ended, and nothing is filed for it.
+            return await self.settle(decision, None)
         try:
             record = self.approvals.create(decision.approval)
             filed = replace(decision, approval=record.request)
@@ -826,15 +1013,30 @@ class Shield:
         except AnswerRefused:
             return await self.settle(filed, None)
 
-    def completed(self, decision: Decision, result: Any = None) -> frozenset[str]:
-        """A call that ran: what its result adds to what the session carries."""
+    def completed(self, decision: Decision, result: Any = None, *, ok: bool = True) -> frozenset[str]:
+        """A call that ran: its end in the session's history, and what its result adds to what the session carries.
+
+        ``ok=False`` says the call failed: the session's history keeps an
+        error, which no temporal policy reads as the call having been done.
+
+        Raises
+        ------
+        ShieldError
+            For a decision that did not allow, and (:class:`SessionEnded`)
+            for a session that ended since.
+        """
         held: _Held | None = decision._held
         if held is None or not decision.goes_on:
             raise ShieldError("only a call that was allowed completes")
-        return held.mediator.completed(held.outcome, result)
+        self._live(held)
+        held.state.history.ended(held.key, self._clock(), ok=ok, output=result)
+        return held.mediator.completed(held.outcome, result) if ok else frozenset()
 
     def end_session(self, agent: str, session: str) -> None:
-        """Gone with the session: its mediator, its pending approvals, its standing approvals."""
+        """Gone with the session: its mediator, its counters and history, its pending and standing approvals.
+
+        A decision that still waited in it is refused when it is settled.
+        """
         self.mediators.forget(agent, session)
         self.approvals.end_session(session)
 
@@ -910,10 +1112,13 @@ __all__ = [
     "AgentSnapshot",
     "CallRefused",
     "Decision",
+    "SessionEnded",
     "SessionMediators",
     "SessionSnapshot",
+    "SessionState",
     "Shield",
     "ShieldError",
     "ShieldGate",
     "ToolCall",
+    "plain",
 ]

@@ -5,7 +5,7 @@
 """What a host implements for the Shield: four Protocols, and nothing of the host's comes in.
 
 The Shield decides (:mod:`agent_shield.decision`); a host — a runtime, a
-gateway, a coding agent's proxy — knows who the turn is for, where approvals
+gateway, an agent's proxy — knows who the turn is for, where approvals
 are answered and how a tool is really called. It says so through these, and
 the Shield imports no host, no agent framework and no web framework.
 

@@ -5,7 +5,7 @@ title: Integrate a host
 
 # Integrate a host: decisions, approvals and rules
 
-A **host** is whatever runs an agent's tools: a runtime, a gateway, a coding agent's proxy. The Shield decides every tool call for it. The host keeps thin wiring: it says who the turn is for, hands the Shield what it holds in memory, asks a person when the Shield says to, and runs the tool with the arguments the Shield returns.
+A **host** is whatever runs an agent's tools: a runtime, a gateway, an agent's proxy. The Shield decides every tool call for it. The host keeps thin wiring: it says who the turn is for, hands the Shield what it holds in memory, asks a person when the Shield says to, and runs the tool with the arguments the Shield returns.
 
 The Shield imports no host, no agent framework and no web framework. A host imports the Shield.
 
@@ -44,12 +44,14 @@ decision = shield.decide(
 
 `decide` is synchronous and decides **in memory**. It makes no network call and reads no policy source: the host refreshes its snapshots in the background and passes the latest.
 
+**The arguments are copied when the call is decided.** `decide` takes its own copy of `call.arguments` and decides, hashes, shows and returns that copy: what the host does to its own mapping afterwards changes nothing. The arguments must be plain JSON — objects with string keys, lists, strings, numbers, booleans, `null`, no deeper than 64 levels. Anything else (a date, a set, bytes, `NaN`) is a `deny`: it could not be hashed or shown as it would run. **The host runs the tool with `decision.arguments`, never with its own mapping.**
+
 | `decision.verdict` | What the host does |
 | --- | --- |
-| `allow` | runs the tool with `decision.arguments` (a document may have modified them), then calls `shield.completed(decision, result)` |
+| `allow` | runs the tool with `decision.arguments` (a document may have modified them), then calls `shield.completed(decision, result)`, or `shield.completed(decision, ok=False)` when the tool failed |
 | `deny` | does not run it; `decision.reason` is the sentence to show |
 | `ask` | asks a person: `await shield.asked(decision, approver)`, or brings the answer itself to `await shield.settle(decision, answer)` |
-| `defer` | waits for the deferral in `decision.deferral` to be resolved outside the session, then `await shield.settle(decision, resolved_deferral)` |
+| `defer` | waits for the deferral in `decision.deferral` to be resolved outside the session, then `await shield.settle(decision, resolved_deferral)`. The Shield reads the resolution from the session's own deferral store by the deferral's id: what is handed in only names it, and a row for another deferral, another action or another session, or resolved by somebody the policy does not name, is refused |
 
 Every decision carries `reason` (a sentence), `rule` (the rule that decided, in its author's words), `by` (the layer that decided: `rules`, `switch`, `who`, `approved_in_advance`, `standing_approval`, `policy`, `person`, `shield`), the signed `receipt` and the audit `record`.
 
@@ -71,6 +73,20 @@ Every decision carries `reason` (a sentence), `rule` (the rule that decided, in 
 4. *Do it if I asked* is done when an **approval given in advance** covers the call. *Ask me first* is done when the person **approved the tool for this conversation**.
 5. The **mediator** puts the result beside the documents in force and what the session accumulated. The strictest stands. It writes the receipt.
 
+Three things hold through that order:
+
+- **Every class of a call is decided.** A tool that writes and sends is put to the documents as a write and as a send: a rule, a context rule or a modification on either class applies, and the strictest answer stands.
+- **What the agent, a switch or the session asks is asked.** A document may refuse it; no document's rule or context rule turns it into a call that goes on unasked. A switch set to ask is asked even where the person approved the tool for the conversation.
+- **What a document asks is asked for that one call.** An approval for the rest of the conversation is offered only when nothing but the agent's own Rules ask. The request shows, and is bound to, the arguments that will run: when a document modified them, the modified ones.
+
+### What the Shield keeps for a session
+
+Per agent and session, in memory: the mediator (what the session accumulated, its grants, its deferrals), the **counters** of the documents' limits and the **history** their temporal rules read. Every decision updates them: a call that is allowed counts, a call that asks counts when it is approved, a call that is refused is kept as refused, and `completed` records the call's end.
+
+- **`shield.end_session(agent, session)` is how state leaves.** The host calls it when a session ends. Nothing is dropped to make room: a Shield holds 512 sessions at most (`Shield(sessions=…)`), and a call for a new session beyond that is a `deny` saying so, until one is ended.
+- **An ended session settles nothing.** A decision that waited in a session ended since — a person's answer, a deferral's resolution — is a `deny`; nobody is asked for it; `completed` raises `SessionEnded`. A session started again under the same name is another session.
+- **Arguments that changed while a decision waited are refused**: what is settled is the copy taken at the decision.
+
 ### Fail closed
 
 Anything that fails is a `deny` with a sentence, never a call that goes on:
@@ -78,6 +94,9 @@ Anything that fails is a `deny` with a sentence, never a call that goes on:
 - a rule that cannot be read, a class that is not one of the seven;
 - a snapshot that is missing: no principal, no run-as account, no agent, no session, documents that could not be read;
 - an unknown tool;
+- arguments that are not plain JSON;
+- a new session when the Shield already holds its most;
+- a decision settled after its session ended;
 - a call that asks and has no definition hash: it cannot be approved, so it is refused;
 - a key that cannot sign, a receipt that cannot be written;
 - an audit record the host's sink refuses to keep;
@@ -211,10 +230,11 @@ Measured on a laptop, one process, receipts kept in memory:
 | | Per call |
 | --- | --- |
 | the rules engine alone (`decision_for`) | about 7 µs |
-| `decide`, a read allowed, receipted and signed | about 0.25 ms |
-| the same, receipts appended to the chained file log | about 0.45 ms |
-| `decide`, a send allowed by a standing approval (2 kB of arguments) | about 0.55 ms |
+| `decide`, a read allowed, receipted and signed | about 0.28 ms |
+| the same, receipts appended to the chained file log | about 0.5 ms |
+| `decide`, a send that asks (the request built and bound, 2 kB of arguments) | about 0.85 ms |
+| `decide`, a send allowed by a standing approval (2 kB of arguments) | about 0.58 ms |
 
-Most of a decision is its receipt: the digests, the canonical JSON and the Ed25519 signature. The cost does not grow with the session's length. Importing `agent_shield` costs under a millisecond and imports nothing else of the package; `agent_shield.rules` and `agent_shield.approvals` import the standard library only; `agent_shield.decision` loads the policy document, as any host that decides already does.
+Most of a decision is its receipt: the digests, the canonical JSON and the Ed25519 signature. The cost does not grow with the session's length: the same after 50,000 calls completed in one session as at its first, the counters and the history included; a call of two classes costs about 15 µs more than a call of one. Importing `agent_shield` costs under a millisecond and imports nothing else of the package; `agent_shield.rules` and `agent_shield.approvals` import the standard library only; `agent_shield.decision` loads the policy document, as any host that decides already does.
 
 **Built:** the decision (`Shield.decide`, `settle`, `asked`, `completed`, `gate`), the Protocols, the rules engine with its bridge, session rules, approvals given in advance and switches, the approval model with its binding and who may answer, the memory and file stores, the audit record of every decision. **Not built:** no host calls `Shield.decide` yet: a runtime's and a gateway's wiring, a store backed by a service, and the TypeScript side of the rules and approvals are not in this package.
