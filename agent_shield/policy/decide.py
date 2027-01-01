@@ -385,6 +385,8 @@ def _is_fetch(action: Action) -> bool:
 #: What programs read each their own way in an address: a browser takes a backslash for a slash,
 #: and drops a tab or a line end.
 _READ_TWO_WAYS = re.compile(r"[\\\x00-\x1f\x7f]")
+#: The schemes that open a host of the web; ``""`` takes the page's own (``//host/page``).
+_WEB = frozenset({"", "http", "https", "ws", "wss", "ftp"})
 _HOST = re.compile(r"[a-z0-9._-]+|[0-9a-f:.]+")
 #: An address of the web, however it is written: it opens a host even where none can be read.
 _OF_THE_WEB = re.compile(r"\s*(?:(?:https?|wss?|ftp):|[\\/]{2})", re.IGNORECASE)
@@ -396,14 +398,18 @@ def host_of(address: str) -> str | None:
     ``https://blocked.example\\@allowed.example/`` is ``allowed.example`` to Python and
     ``blocked.example`` to a browser. Such an address names no host, nor does one whose host is
     percent-encoded or outside ASCII (its ``xn--`` form is read): a list of hosts refuses it.
+    Nor does one of another scheme than the web's: what follows ``javascript://`` is run, not opened.
     """
     address = address.strip()
     before_the_query = re.split(r"[?#]", address, maxsplit=1)[0]
     if _READ_TWO_WAYS.search(before_the_query):
         return None
     try:
-        host = (urlsplit(address).hostname or "").lower()
+        parts = urlsplit(address)
+        host = (parts.hostname or "").lower()
     except ValueError:
+        return None
+    if parts.scheme not in _WEB:
         return None
     # A last dot is the same host.
     host = host.removesuffix(".")

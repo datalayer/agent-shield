@@ -28,6 +28,7 @@ from agent_shield.policy import (
 
 READS = Action(kind="tool", title="Search", tool="mail___search", **{"class": "read"})
 NOW = datetime(2027, 1, 1, 9, 0, tzinfo=timezone.utc)
+LATER = NOW + timedelta(hours=2)
 _ACTION = 'Datalayer::Action::"mail___search"'
 ONCE_AN_HOUR = Policy(
     scope="team",
@@ -159,15 +160,19 @@ def test_no_import_brings_a_yes() -> None:
         "other": {"asked": [["team:5:9", "tool_calls"]], "until": "2027-01-01T09:00:00"},
         "broken": "nothing",
     }
-    found = counted_by(written)
+    found = counted_by(written, at=LATER)
     # No yes to a limit, and no label that could stand for one.
     did = ["did:send", "external", "sensitive", "tool:mail___send"]
-    assert found == {"": {"tool_calls": 7, "spend": 3, "claimed": did, "usd_pending": 0.4, "until": NOW.isoformat()}}
-    assert counted_by(None) == counted_by([1]) == {}
+    unknown = {"until": LATER.isoformat()}
+    assert found == {
+        "": {"tool_calls": 7, "spend": 3, "claimed": did, "usd_pending": 0.4, **unknown},
+        "other": unknown,
+        "broken": unknown,
+    }
     uses = SessionUses()
     uses.restore("s", "a", found)
     use = uses.of("s", "a")
-    assert use.limits.tool_calls == 7 and use.history.lost == NOW
+    assert use.limits.tool_calls == 7 and use.history.lost == LATER
     assert use.limits.soft_asked == set() and use.labels == set()
     # What it says it did is carried on as said, through a pause and another import.
     assert use.claimed == set(did)
@@ -181,7 +186,26 @@ def test_no_import_brings_a_yes() -> None:
 
 @pytest.mark.parametrize("pending", [float("nan"), float("inf"), -1, True, "0.4", None])
 def test_an_amount_that_is_none_is_not_taken(pending: object) -> None:
-    assert counted_by({"": {"usd_pending": pending}}) == {}
+    assert set(counted_by({"": {"usd_pending": pending}})[""]) == {"until"}
+
+
+@pytest.mark.parametrize(
+    "said", [None, [1], {}, {"": {"tool_calls": 7}}, {"": {"until": "no moment"}}, {"": {"until": NOW.isoformat()}}]
+)
+def test_the_history_of_an_import_is_incomplete_up_to_it_whatever_the_file_says(said: object) -> None:
+    uses = SessionUses()
+    # An event held here at the very moment the file names proves nothing of the others.
+    assert made(uses.of("held"), ONCE_AN_HOUR) == "allow"
+    for session in ("held", "fresh"):
+        uses.restore(session, "", counted_by(said, at=LATER))
+        use = uses.of(session)
+        assert use.history.lost == LATER and not use.history.holds_since(NOW)
+        # The rule reads back an hour: to before the import, then no more.
+        assert made(use, ONCE_AN_HOUR, 121) != "allow"
+        assert made(use, ONCE_AN_HOUR, 181) == "allow"
+    # Unsaid, the moment is now.
+    before = datetime.now(timezone.utc)
+    assert before <= datetime.fromisoformat(counted_by(said)[""]["until"]) <= datetime.now(timezone.utc)
 
 
 def test_finding_a_session_costs_the_same_however_many_are_kept() -> None:

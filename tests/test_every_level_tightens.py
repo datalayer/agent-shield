@@ -972,6 +972,11 @@ def test_an_address_added_beside_the_one_opened_is_held_to_the_lists_however_it_
         ("https://b.ex\u00adample/", None),
         ("https:/a.example/", None),
         ("nowhere:", None),
+        ("javascript://a.example/%0Aalert(1)", None),
+        ("data://a.example/,x", None),
+        ("file://a.example/etc/passwd", None),
+        ("wss://a.example/", "a.example"),
+        ("//a.example/", "a.example"),
     ),
 )
 def test_a_host_is_read_only_where_every_program_reads_the_same(address, host):

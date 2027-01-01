@@ -31,7 +31,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from agent_shield.aarm.context import BUILT_IN_LABELS, SessionContext
@@ -265,29 +265,26 @@ def _counted(value: Any) -> dict[str, Any]:
     }
     if did:
         found["claimed"] = sorted(did)
-    try:
-        until = datetime.fromisoformat(str(value.get("until") or ""))
-    except ValueError:
-        return found
-    if until.tzinfo is not None:
-        found["until"] = until.isoformat()
     return found
 
 
-def counted_by(carried: Any) -> dict[str, Any]:
-    """What a session carried, of an export: its counts and what it says it did, never a yes.
+def counted_by(carried: Any, *, at: datetime | None = None) -> dict[str, Any]:
+    """What a session carried, of an export: its counts and what it says it did, never a yes nor a whole history.
 
     The one rule for every import. An export is a file its person can write,
     and the credential a whole host's sessions are imported with may be one
-    the agent's own code can read. The counters and the moment of the latest
-    event are taken: they only hold it to more. The labels of what the session
+    the agent's own code can read. The counters are taken: they only hold it to
+    more. What it did is not known for all that, whatever the file says or
+    leaves out, the moment of its latest event included: its history is
+    incomplete up to the import (``at``, now unsaid), and the rules in time
+    that read back to then refuse until their window has passed. The labels of what the session
     did are taken as said, not as done (:attr:`SessionUse.claimed`). A yes to a soft
     limit, and a host's own label, which can stand for one (``confirmed:<what>``), are not: the person is asked again.
     """
-    if not isinstance(carried, Mapping):
-        return {}
-    found = {str(agent): _counted(value) for agent, value in carried.items()}
-    return {agent: value for agent, value in found.items() if value}
+    until = (at or datetime.now(timezone.utc)).isoformat()
+    said = carried if isinstance(carried, Mapping) else {}
+    # The session's own agent is there whatever the file says of it.
+    return {str(agent): {**_counted(value), "until": until} for agent, value in {"": {}, **said}.items()}
 
 
 __all__ = ["SESSIONS_HELD", "SessionUse", "SessionUses", "counted_by"]

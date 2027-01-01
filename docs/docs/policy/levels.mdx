@@ -193,7 +193,7 @@ use.share(mediator.context)                   # a host's own mediator reads and 
 uses.forget(session_uid)                       # when it ended
 ```
 
-A file is no proof of what it says. The labels of an imported session (`did:test`, `sensitive`) are kept apart, as `claimed`: a context rule that asks or refuses after one does so, and a context rule that allows something after one does not, until the session does it here. The receipt lists them under `claimed`.
+A file is no proof of what it says. What the imported session did is not known, whatever the file says or leaves out, so its history is incomplete up to the import: a rule in time that reads back to then refuses until its window has passed. The labels of an imported session (`did:test`, `sensitive`) are kept apart, as `claimed`: a context rule that asks or refuses after one does so, and a context rule that allows something after one does not, until the session does it here. The receipt lists them under `claimed`.
 
 The counters stay until `forget`, since letting them go would start the limits again. The events are those of the latest 1,024 sessions; a rule in time that reads back to events let go refuses, and says so.
 
