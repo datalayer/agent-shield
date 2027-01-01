@@ -434,7 +434,7 @@ def _canonical(host: str) -> str | None:
 
 def _as_listed(entry: str) -> str:
     """A host of a list or of the companies, to compare with :func:`host_of`'s."""
-    entry = entry.lower().strip()
+    entry = entry.lower().strip().removesuffix(".")
     return _canonical(entry.removeprefix("[").removesuffix("]")) or entry
 
 
@@ -655,6 +655,12 @@ SWITCH_MODE = "switch_mode"
 WORKSPACE_CLASSES: frozenset[str] = frozenset({"read", "write", "execute", "delete"})
 
 
+def host_asked_about(address: str) -> str:
+    """The id of the host an authorizer is asked about: the address itself where no host is read for sure,
+    so that an answer about one is never another's."""
+    return host_of(address) or address
+
+
 def request_for(action: Action, context: Context) -> EvaluationRequest:
     """The AuthZen request an action is: the context's subject, the class, the action's resource."""
     if action.resource:
@@ -671,9 +677,8 @@ def request_for(action: Action, context: Context) -> EvaluationRequest:
             type="workspace",
             id=context.workspace.strip("/") if action.inside else action.path.strip("/"),
         )
-    elif action.url:
-        host = host_of(action.url) or "-"
-        resource = Resource(type="host", id=host)
+    elif address := action.url or action.opens:
+        resource = Resource(type="host", id=host_asked_about(address))
     elif action.command is not None or action.action_class in WORKSPACE_CLASSES:
         # A command, or a file action whose path the request does not carry
         # yet (Claude Code's own Write and Edit ask permission as *Preparing

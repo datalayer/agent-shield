@@ -143,7 +143,7 @@ from agent_shield.policy.authorize import (
     Subject,
 )
 from agent_shield.policy.cedar import call_from_request
-from agent_shield.policy.decide import WORKSPACE_CLASSES, Context, LimitState, request_for
+from agent_shield.policy.decide import WORKSPACE_CLASSES, Context, LimitState, host_asked_about, request_for
 from agent_shield.policy.model import Action, Policy, Rule
 from agent_shield.policy.temporal import EVENTS_HELD, EventLog
 from agent_shield.rules.advance import AdvanceApproval, covering
@@ -557,6 +557,8 @@ def _held_key(
     differed would find nothing held, and the class would be asked again or refused: never let through."""
     if call.resource:
         kind, _, ident = call.resource.partition(":")
+    elif call.opens:
+        kind, ident = "host", host_asked_about(call.opens)
     elif action_class in WORKSPACE_CLASSES:
         kind, ident = "workspace", session.workspace.strip("/") or "-"
     else:

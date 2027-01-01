@@ -251,7 +251,10 @@ async def test_ready_never_raises_and_the_gate_asks_before_it_decides(tmp_path) 
 @pytest.mark.parametrize("workspace", ["", "/home/ana/project/"])
 @pytest.mark.parametrize("resource", [None, "connection:acme.example", "tool:mail/send"])
 @pytest.mark.parametrize("tool", ["search_messages", "draft_message", "send_message", "manage_filter", "run_script"])
-async def test_what_is_looked_up_is_what_was_asked(tmp_path, tool: str, resource: str | None, workspace: str) -> None:
+@pytest.mark.parametrize("opens", [None, "https://A.example./x", "https://b.example\\@a.example/"])
+async def test_what_is_looked_up_is_what_was_asked(
+    tmp_path, tool: str, resource: str | None, workspace: str, opens: str | None
+) -> None:
     """The key a held answer is found under is the key of the request the authorizer was asked."""
     from agent_shield.decision import _held_key, _key
     from agent_shield.vocabulary import ACTION_CLASSES
@@ -260,7 +263,7 @@ async def test_what_is_looked_up_is_what_was_asked(tmp_path, tool: str, resource
     everything = Policy(scope="organization", authorize=list(ACTION_CLASSES), rules=[Rule(name="go", decision="allow")])
     session = replace(SESSION, documents=(everything,), workspace=workspace)
     doer = replace(DOER, spec=spec(rules=[rule(list(ACTION_CLASSES), "do_it")]))
-    a_call = ToolCall(name=tool, server="mail", arguments={}, definition=DEFINITION, resource=resource)
+    a_call = ToolCall(name=tool, server="mail", arguments={}, definition=DEFINITION, resource=resource, opens=opens)
     said = {"principal": ANA, "run_as": "ana", "agent": doer, "session": session, "call": a_call}
     await world.shield.ready(**said)
     assert world.asked.requests, "every class goes to the authorizer"

@@ -1043,12 +1043,19 @@ class ShieldProxy:
         option = next((o for o in options if o.option_id == option_id), None)
         chosen_kind = "timeout" if timed_out else option.kind if option else "cancelled"
         granted = chosen_kind in ("allow_once", "allow_always")
-        refused = session.refused.get(key)
+        refused, current = session.refused.get(key), session.outcomes.get(key)
+        asked_anew = False
         if refused is not None:
             # The same call was asked twice at once, and refused meanwhile: the refusal holds.
             if granted:
                 granted, decision, answer = False, refused, _refusing(options)
-        elif waiting is not None and session.mediator is not None and session.outcomes.get(key) is waiting:
+        elif current is not outcome:
+            # Decided again while the question waited, as what it does was said: a yes was to what was asked then.
+            if granted and (current is None or not current.goes_on):
+                granted, answer = False, _refusing(options)
+                decision = _decision_of(current) if current is not None else decision
+                asked_anew = decision.verdict == "ask"
+        elif waiting is not None and session.mediator is not None:
             session.outcomes[key] = session.mediator.step_up_resolved(
                 waiting,
                 None if timed_out else granted,
@@ -1064,7 +1071,7 @@ class ShieldProxy:
                 # A hard limit was reached, or a document refuses it, since it was asked (or its receipt failed).
                 granted, answer = False, _refusing(options)
                 decision = _decision_of(session.outcomes[key])
-        if not granted:
+        if not granted and not asked_anew:
             if refused is None:
                 session.refused[key] = _refused_as(session.outcomes.get(key), decision)
             session.taken().history.refused(key, datetime.now(timezone.utc))

@@ -53,6 +53,7 @@ from agent_shield.policy import (
     unseen_refusal,
 )
 from agent_shield.policy.aarm import Aarm, ContextRule, Drift, Intent, Modify, Timeouts
+from agent_shield.policy.decide import request_for
 from agent_shield.rules import ActionTables, PlainConnection, PlainRule, PlainSpec
 
 from .fixtures.approvals_fixture import ANA
@@ -480,6 +481,29 @@ async def test_a_call_a_person_refused_is_refused_when_it_is_asked_again(tmp_pat
     assert len(person.asked) == 1 and proxy.sessions["s1"].state.tool_calls == 0
     # Another call is another question.
     assert await permitted(proxy, "2") == "allow"
+
+
+@pytest.mark.parametrize("anew", ("deny", "ask", "allow"))
+async def test_a_yes_to_what_a_call_no_longer_is_lets_nothing_through(tmp_path, anew):
+    """What a call does is said while its question waits: it is decided again, and the yes was to the other."""
+    person = Person("allow")
+    proxy = proxied(tmp_path, person, anything("organization", "ask"))
+    session = proxy.sessions["s1"]
+    ask = person.request_permission
+
+    async def meanwhile(options: Any, session_id: str, tool_call: Any, **meta: Any) -> Any:
+        if len(person.asked) == 0:
+            [key] = session.outcomes
+            documents = [anything("organization", anew)]
+            changed = session.outcomes[key].original.model_copy(update={"bytes": 10})
+            session.outcomes[key] = session.mediator.evaluate(changed, session.context, documents, can_modify=False)
+        return await ask(options, session_id, tool_call, **meta)
+
+    person.request_permission = meanwhile
+    assert await permitted(proxy, "1") == ("allow" if anew == "allow" else "reject")
+    assert session.state.tool_calls == (1 if anew == "allow" else 0)
+    # Asked anew it is another question; refused, it stays refused.
+    assert await permitted(proxy, "1") == ("reject" if anew == "deny" else "allow")
 
 
 @pytest.mark.parametrize("second", ("allow", "always"))
@@ -1057,12 +1081,37 @@ def test_an_address_read_two_ways_is_refused_by_a_list_and_beside_a_pap_company(
         ("http://[::ffff:7f00:1]/", "127.0.0.1"),
         ("http://[0:0::1]/", "::1"),
         ("http://[::1]/", "[0:0:0:0:0:0:0:1]"),
+        ("https://b.example/", "b.example."),
+        ("https://x.b.example./", "B.example."),
     ),
 )
 def test_no_way_of_writing_an_ip_address_hides_a_pap_company(address, company):
     action = Action(kind="fetch", title="Fetch", url=address, **{"class": "read"})
     decided = decide(action, Context(workspace="/w", companies=(company,)), [level("organization", "allow")])
     assert (decided.verdict, decided.rule) == ("deny", "pap")
+
+
+def test_a_host_listed_with_its_last_dot_is_the_host():
+    listed = [level("organization", "allow", network=Network(fetch=["a.example.", "*.c.example."]))]
+    for address, verdict in (
+        ("https://a.example/", "allow"),
+        ("https://x.c.example./", "allow"),
+        ("https://b.example/", "deny"),
+    ):
+        action = Action(kind="fetch", title="Fetch", url=address, **{"class": "read"})
+        assert decide(action, Context(workspace="/w"), listed).verdict == verdict
+
+
+@pytest.mark.parametrize("held", ("url", "opens"))
+def test_an_authorizer_is_asked_about_the_host_a_call_opens(held):
+    def asked(address: str) -> tuple[str, str]:
+        action = Action(kind="tool", title="Open", tool="browser_open", **{"class": "read", held: address})
+        resource = request_for(action, Context(workspace="/w")).resource
+        return resource.type, resource.id
+
+    assert asked("https://A.example./x") == ("host", "a.example")
+    # Two whose host is not read for sure are two: an answer about one is not the other's.
+    assert len({asked(each) for each in TWO_WAYS}) == len(TWO_WAYS)
 
 
 def test_a_last_dot_hides_no_pap_company():
