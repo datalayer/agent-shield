@@ -54,6 +54,7 @@ from collections.abc import Container, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
+from ipaddress import IPv6Address, ip_address
 from urllib.parse import urlsplit
 
 from .authorize import ActionName, AuthorizeHook, EvaluationRequest, Resource, Subject
@@ -354,8 +355,7 @@ def _rule_decision(action: Action, policy: Policy, rule: Rule) -> Decision:
 
 def _host_allowed(host: str, allowed: Sequence[str]) -> bool:
     host = host.lower()
-    for entry in allowed:
-        entry = entry.lower()
+    for entry in map(_as_listed, allowed):
         if entry.startswith("*.") and (host == entry[2:] or host.endswith(entry[1:])):
             return True
         if host == entry:
@@ -365,8 +365,7 @@ def _host_allowed(host: str, allowed: Sequence[str]) -> bool:
 
 def _company_of(host: str, companies: Sequence[str]) -> str | None:
     host = host.lower()
-    for company in companies:
-        company = company.lower().strip()
+    for company in map(_as_listed, companies):
         if company and (host == company or host.endswith("." + company)):
             return company
     return None
@@ -388,6 +387,8 @@ _READ_TWO_WAYS = re.compile(r"[\\\x00-\x1f\x7f]")
 #: The schemes that open a host of the web; ``""`` takes the page's own (``//host/page``).
 _WEB = frozenset({"", "http", "https", "ws", "wss", "ftp"})
 _HOST = re.compile(r"[a-z0-9._-]+|[0-9a-f:.]+")
+#: A last label a browser reads as the end of an IPv4 address, whatever comes before.
+_A_NUMBER = re.compile(r"[0-9]+|0x[0-9a-f]*")
 #: An address of the web, however it is written: it opens a host even where none can be read.
 _OF_THE_WEB = re.compile(r"\s*(?:(?:https?|wss?|ftp):|[\\/]{2})", re.IGNORECASE)
 
@@ -413,7 +414,28 @@ def host_of(address: str) -> str | None:
         return None
     # A last dot is the same host.
     host = host.removesuffix(".")
-    return host if _HOST.fullmatch(host) else None
+    return _canonical(host) if _HOST.fullmatch(host) else None
+
+
+def _canonical(host: str) -> str | None:
+    """The host as it is compared: an IP address in its one short form, ``None`` for a number that is no such form.
+
+    A browser opens ``127.0.0.1`` for ``127.1``, ``0x7f.1`` and ``2130706433``: none of them is read here.
+    """
+    if ":" not in host and not _A_NUMBER.fullmatch(host.rpartition(".")[2]):
+        return host
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return None
+    mapped = address.ipv4_mapped if isinstance(address, IPv6Address) else None
+    return str(mapped or address)
+
+
+def _as_listed(entry: str) -> str:
+    """A host of a list or of the companies, to compare with :func:`host_of`'s."""
+    entry = entry.lower().strip()
+    return _canonical(entry.removeprefix("[").removesuffix("]")) or entry
 
 
 def _address(action: Action) -> tuple[bool, str | None]:

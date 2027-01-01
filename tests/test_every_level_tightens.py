@@ -463,6 +463,44 @@ async def permitted(proxy: ShieldProxy, call_id: str, command: str = "ls") -> st
     return getattr(answer.outcome, "option_id", None) or answer.outcome.outcome
 
 
+async def asked_again(proxy: ShieldProxy, call_id: str) -> str:
+    """The same call's permission, asked with nothing of what it does: a harness that repeats its request."""
+    call = ToolCallUpdate(tool_call_id=call_id, title="ls", kind="execute")
+    answer = await proxy.inner.request_permission(OPTIONS, "s1", call)
+    return getattr(answer.outcome, "option_id", None) or answer.outcome.outcome
+
+
+@pytest.mark.parametrize("again", (permitted, asked_again))
+async def test_a_call_a_person_refused_is_refused_when_it_is_asked_again(tmp_path, again):
+    person = Person("reject")
+    proxy = proxied(tmp_path, person, anything("organization", "ask"))
+    assert await permitted(proxy, "1") == "reject"
+    person.answer = "allow"
+    assert await again(proxy, "1") == "reject"
+    assert len(person.asked) == 1 and proxy.sessions["s1"].state.tool_calls == 0
+    # Another call is another question.
+    assert await permitted(proxy, "2") == "allow"
+
+
+@pytest.mark.parametrize("second", ("allow", "always"))
+async def test_a_call_asked_twice_at_once_and_refused_once_does_not_go_on(tmp_path, second):
+    person = Person("reject", together=2)
+    answers = iter(("reject", second))
+    ask = person.request_permission
+
+    async def each(options: Any, session_id: str, tool_call: Any, **meta: Any) -> Any:
+        mine = next(answers)
+        await ask(options, session_id, tool_call, **meta)
+        if mine != "reject":
+            await asyncio.sleep(0.01)
+        return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=mine))
+
+    person.request_permission = each
+    proxy = proxied(tmp_path, person, anything("organization", "ask"))
+    assert await asyncio.gather(permitted(proxy, "1"), permitted(proxy, "1")) == ["reject", "reject"]
+    assert proxy.sessions["s1"].state.tool_calls == 0 and not proxy.sessions["s1"].session_rules
+
+
 def anything(scope: str, verdict: str, **fields: Any) -> Policy:
     return Policy(scope=scope, rules=[Rule(name=f"the {scope}'s", decision=verdict)], **fields)
 
@@ -977,6 +1015,15 @@ def test_an_address_added_beside_the_one_opened_is_held_to_the_lists_however_it_
         ("file://a.example/etc/passwd", None),
         ("wss://a.example/", "a.example"),
         ("//a.example/", "a.example"),
+        ("http://127.0.0.1/", "127.0.0.1"),
+        ("http://127.1/", None),
+        ("http://2130706433/", None),
+        ("http://0x7f.0.0.1/", None),
+        ("http://0177.0.0.1/", None),
+        ("http://a.example.0x1/", None),
+        ("http://[0:0:0:0:0:0:0:1]/", "::1"),
+        ("http://[::ffff:127.0.0.1]/", "127.0.0.1"),
+        ("http://1.a.example/", "1.a.example"),
     ),
 )
 def test_a_host_is_read_only_where_every_program_reads_the_same(address, host):
@@ -1000,6 +1047,22 @@ def test_an_address_read_two_ways_is_refused_by_a_list_and_beside_a_pap_company(
     assert host_refusal("A page", address, listed)
     beside = decide(action, Context(workspace="/w", companies=("b.example",)), [level("organization", "allow")])
     assert (beside.verdict, beside.rule) == ("deny", "pap")
+
+
+@pytest.mark.parametrize(
+    ("address", "company"),
+    (
+        ("http://127.1/", "127.0.0.1"),
+        ("http://0x7f000001/", "127.0.0.1"),
+        ("http://[::ffff:7f00:1]/", "127.0.0.1"),
+        ("http://[0:0::1]/", "::1"),
+        ("http://[::1]/", "[0:0:0:0:0:0:0:1]"),
+    ),
+)
+def test_no_way_of_writing_an_ip_address_hides_a_pap_company(address, company):
+    action = Action(kind="fetch", title="Fetch", url=address, **{"class": "read"})
+    decided = decide(action, Context(workspace="/w", companies=(company,)), [level("organization", "allow")])
+    assert (decided.verdict, decided.rule) == ("deny", "pap")
 
 
 def test_a_last_dot_hides_no_pap_company():

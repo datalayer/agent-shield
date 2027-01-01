@@ -217,6 +217,8 @@ class SessionState:
     mediator: Mediator | None = None
     #: What the mediator decided for each call, by its key (``Call.key``).
     outcomes: dict[str, Outcome] = field(default_factory=dict)
+    #: The calls refused once they waited, by a person, a resolver or the Shield: the same call asked again is refused.
+    refused: dict[str, Decision] = field(default_factory=dict)
     #: The prompt the session is in, counted from 1: a call is one turn's.
     turn: int = 0
     #: The call each harness id names now; ``decisions``, ``actions`` and
@@ -979,6 +981,7 @@ class ShieldProxy:
             cedar=_cedar_of(final.original, session.context),
         )
         if decision.verdict == "deny":
+            session.refused.setdefault(key, decision)
             session.taken().history.refused(key, datetime.now(timezone.utc))
         return decision
 
@@ -1040,7 +1043,12 @@ class ShieldProxy:
         option = next((o for o in options if o.option_id == option_id), None)
         chosen_kind = "timeout" if timed_out else option.kind if option else "cancelled"
         granted = chosen_kind in ("allow_once", "allow_always")
-        if waiting is not None and session.mediator is not None:
+        refused = session.refused.get(key)
+        if refused is not None:
+            # The same call was asked twice at once, and refused meanwhile: the refusal holds.
+            if granted:
+                granted, decision, answer = False, refused, _refusing(options)
+        elif waiting is not None and session.mediator is not None and session.outcomes.get(key) is waiting:
             session.outcomes[key] = session.mediator.step_up_resolved(
                 waiting,
                 None if timed_out else granted,
@@ -1054,15 +1062,11 @@ class ShieldProxy:
                 session.state.said_yes(waiting.soft_limits)
             elif granted:
                 # A hard limit was reached, or a document refuses it, since it was asked (or its receipt failed).
-                granted = False
+                granted, answer = False, _refusing(options)
                 decision = _decision_of(session.outcomes[key])
-                refusing = _select(options, "reject_once", "reject_always")
-                answer = RequestPermissionResponse(
-                    outcome=AllowedOutcome(outcome="selected", option_id=refusing.option_id)
-                    if refusing is not None
-                    else DeniedOutcome(outcome="cancelled")
-                )
         if not granted:
+            if refused is None:
+                session.refused[key] = _refused_as(session.outcomes.get(key), decision)
             session.taken().history.refused(key, datetime.now(timezone.utc))
         if granted and chosen_kind == "allow_always":
             always = _always_rule(action)
@@ -1097,6 +1101,21 @@ class ShieldProxy:
             return None
         said = (outcome.receipt or {}).get("resolution", {})
         return _decision_of(outcome) if said.get("method") in ("limit", "policy") else None
+
+
+def _refusing(options: Sequence[PermissionOption]) -> RequestPermissionResponse:
+    """The answer that refuses: the option that does, or none chosen."""
+    option = _select(options, "reject_once", "reject_always")
+    if option is None:
+        return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+    return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
+
+
+def _refused_as(outcome: Outcome | None, asked: Decision) -> Decision:
+    """The refusal a call keeps: its outcome's own, or the question's, answered no."""
+    if outcome is not None and outcome.decision == DENY:
+        return _decision_of(outcome)
+    return asked.model_copy(update={"verdict": "deny", "sentence": f"{asked.sentence}; it was refused"})
 
 
 #: How a resolution the Shield gave itself was come to: no answer in time, or a hard limit or a document over a yes.
@@ -1442,7 +1461,9 @@ class _InnerClient:
         call = session.call_for(call_id, tool_call, action)
         key = call.key
         prior = session.actions.get(call_id)
-        cached = session.decisions.get(call_id)
+        refused = session.refused.get(key)
+        # A call refused once it waited is refused when it is asked again.
+        cached = refused or session.decisions.get(call_id)
         if cached is not None and (prior is None or not _adds_nothing(prior, tool_call, action)):
             cached = None
         if problem or action is None:
@@ -1461,7 +1482,7 @@ class _InnerClient:
                     carried = session.write_bytes.get(tool_call.tool_call_id)
                 if carried is not None:
                     action = action.model_copy(update={"bytes": carried})
-            decision = proxy.decide(session, action, key=key)
+            decision = refused or proxy.decide(session, action, key=key)
             session.actions[call_id] = action
         session.decisions[call_id] = decision
         if decision.verdict == "allow":
