@@ -138,7 +138,7 @@ class SessionUse:
             "usd_pending": self.model.usd_pending,
             "unpriced": self.model.unpriced,
             "intent": (self.intent or "")[:_INTENT_HELD],
-            "distances": [round(each, 4) for each in self.distances],
+            "distances": list(self.distances),
             "until": until.isoformat() if until is not None else "",
         }
         return {name: value for name, value in found.items() if value}

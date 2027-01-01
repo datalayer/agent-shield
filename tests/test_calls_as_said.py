@@ -360,15 +360,15 @@ def test_a_session_paused_carries_what_it_was_asked_and_how_far_it_went():
     use, context = SessionUse(), SessionContext()
     use.share(context)
     context.intent = "tidy the notes"
-    context.distances.extend([0.25, 1.0])
+    context.distances.extend([0.250004, 1.0])
     use.limits.tool_calls = 2
     value = use.as_value()
     again, after = SessionUse(), SessionContext()
     again.take(value)
     again.share(after)
-    assert after.intent == "tidy the notes" and list(after.distances) == [0.25, 1.0]
+    assert after.intent == "tidy the notes" and list(after.distances) == [0.250004, 1.0]
     after.distances.append(0.5)
-    assert again.as_value()["distances"] == [0.25, 1.0, 0.5]
+    assert again.as_value()["distances"] == [0.250004, 1.0, 0.5]
     # An import counts, and says nothing of what the session here is asked.
     [counted] = counted_by({"": value}).values()
     assert counted["tool_calls"] == 2 and "intent" not in counted and "distances" not in counted

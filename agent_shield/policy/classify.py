@@ -163,6 +163,12 @@ _RUNS_ANOTHER = frozenset(
     "sudo doas su env command exec builtin xargs parallel nohup setsid time timeout nice ionice stdbuf busybox "
     "watch eval if then else elif while until do ! -exec -execdir -ok -okdir".split()
 )
+#: The programs that run a text they are given, or that is piped to them, wherever they are named.
+_SHELLS = frozenset("sh bash dash zsh ksh ash fish csh tcsh ssh xargs parallel eval".split())
+#: The programs to which every word is a text: they print it, or look for it.
+_TAKES_TEXT = frozenset("echo printf grep egrep fgrep rg jq test [".split())
+#: And what ``git`` is asked where a message is a text.
+_GIT_TAKES_TEXT = frozenset({"commit", "log", "tag"})
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 #: The options of ``git`` itself that stand before its command: alone, and with a value after them.
@@ -180,14 +186,36 @@ _A_COMMAND_INSIDE = re.compile(r"[\s;&|()<>`]")
 _READ_ALONE = re.compile(r"[\s;&|()`<>'\"\\]")
 
 
-def _commands(line: str) -> tuple[list[list[str]], list[str], bool]:  # noqa: C901
+#: The escapes of ``$'…'``.
+_ESCAPE = re.compile(
+    r"\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|(c.|.))", re.DOTALL
+)
+_ESCAPED = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+
+
+def _unescaped(text: str) -> str:
+    """What ``$'…'`` says, as a shell reads it: ``$'\\x72m'`` is ``rm``."""
+
+    def read(found: re.Match[str]) -> str:
+        hexadecimal, octal, short, long, plain = found.groups()
+        if plain is not None:
+            return _ESCAPED.get(plain, plain if plain in "\\'\"?" else found.group())
+        code = int(octal, 8) & 0xFF if octal else int(hexadecimal or short or long, 16)
+        return chr(code) if 0 < code <= 0x10FFFF else ""
+
+    return _ESCAPE.sub(read, text)
+
+
+def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], bool]:  # noqa: C901
     """What a command line runs, as a shell reads it, in one pass.
 
     The words of each simple command; the quoted texts that may hold a command
-    of their own; and whether a redirection truncates a file.
+    of their own, each with the command it is a word of and whether the shell
+    itself runs a part of it (``"$(…)"``); and whether a redirection truncates
+    a file.
     """
     commands: list[list[str]] = [[]]
-    quoted: list[str] = []
+    quoted: list[tuple[int, str, bool]] = []
     word: list[str] = []
     started = truncates = target = False
     index, end = 0, len(line)
@@ -207,19 +235,26 @@ def _commands(line: str) -> tuple[list[list[str]], list[str], bool]:  # noqa: C9
     while index < end:
         character = line[index]
         if character in "'\"":
-            if word and word[-1].endswith("$"):
+            dollar = bool(word) and word[-1].endswith("$")
+            if dollar:
                 # $'…' and $"…" are quotes too.
                 word[-1] = word[-1][:-1]
+            escapes = character == "'" and dollar
             index += 1
             inside: list[str] = []
+            runs = False
             while index < end and line[index] != character:
-                if character == '"' and line[index] == "\\" and index + 1 < end:
+                if line[index] == "\\" and index + 1 < end and (escapes or character == '"'):
                     index += 1
+                    if escapes:
+                        inside.append("\\")
+                elif character == '"' and (line[index] == "`" or line.startswith("$(", index)):
+                    runs = True
                 inside.append(line[index])
                 index += 1
-            text = "".join(inside)
+            text = _unescaped("".join(inside)) if escapes else "".join(inside)
             if _A_COMMAND_INSIDE.search(text):
-                quoted.append(text)
+                quoted.append((len(commands) - 1, text, runs))
             word.append(text)
             started = True
         elif character == "\\":
@@ -297,7 +332,8 @@ def _command_deletes(words: list[str]) -> str | None:  # noqa: C901
         braced = written.startswith("{")
         # `{rm,-rf,x}` is three words, and `rm$IFS` is `rm` and a blank.
         for word in written.strip("{}").split(",") if braced else (written,):
-            name = word.partition("$")[0]
+            # A `!` before it is how an alias of git names a program.
+            name = word.partition("$")[0].removeprefix("!")
             family = _ANYWHERE.get(name) or (_AS_A_COMMAND.get(name.rpartition("/")[2]) if runs else None)
             if family is not None and (family != _MV or braced or name != word or index + 1 < len(words)):
                 return family
@@ -321,11 +357,36 @@ def _command_deletes(words: list[str]) -> str | None:  # noqa: C901
     return None
 
 
+def _runs_a_text(words: list[str]) -> bool:
+    """Whether a command may run a text it is given: a shell is named in it, or it starts as one that runs another."""
+    program = next((word for word in words if not _ASSIGNMENT.match(word)), "")
+    return (
+        program in (".", "source")
+        or program.rpartition("/")[2] in _RUNS_ANOTHER
+        or any(word.rpartition("/")[2] in _SHELLS for word in words)
+    )
+
+
+def _takes_text(words: list[str]) -> bool:
+    """Whether every word of a command is a text to its program: none is run."""
+    if not words:
+        return True
+    name = words[0].removeprefix("/usr").removeprefix("/bin/")
+    if name == "git":
+        at, unsure = _git_commands(words)[1]
+        configured = any(word == "-c" or word.startswith("--config-env") for word in words[1:at])
+        return not unsure and not configured and at < len(words) and words[at] in _GIT_TAKES_TEXT
+    # `rg --pre` names a program it runs on every file.
+    return name in _TAKES_TEXT and not (name == "rg" and any(word.startswith("--pre") for word in words))
+
+
 def deleting(command: str) -> str | None:
     """The name of the first deleting family a command line runs, or ``None``.
 
     Read as a shell reads it, in time that grows with its length alone: its
-    words, what its quotes hold read again as a command line. What a command
+    words, what its quotes hold read again as a command line. A text that is
+    only printed or looked for (``echo 'rm x'``) deletes nothing, unless the
+    line runs what it is given (``echo 'rm x' | sh``). What a command
     only names at run time (a variable, an alias, a script's own text) is not
     seen here.
     """
@@ -334,13 +395,15 @@ def deleting(command: str) -> str | None:
         inside: list[str] = []
         for line in lines:
             commands, quoted, truncates = _commands(line)
-            for words in commands:
-                family = _command_deletes(words)
+            run = any(_runs_a_text(words) for words in commands)
+            texts = [not run and _takes_text(words) for words in commands]
+            for words, text in zip(commands, texts, strict=True):
+                family = None if text else _command_deletes(words)
                 if family is not None:
                     return family
             if truncates:
                 return _REDIRECTION
-            inside.extend(quoted)
+            inside.extend(text for at, text, runs in quoted if runs or not texts[at])
         if not inside:
             return None
         lines = inside
