@@ -266,7 +266,8 @@ class SessionState:
         rules = self.all_session_rules()
         if not rules:
             return self.policies
-        added = Policy(scope="session", rules=rules)
+        # Each rule was checked when it was made; two may share a name, a host's and the person's, or two *always*.
+        added = Policy.model_construct(scope="session", rules=rules)
         if self.own is None:
             return [*self.policies, added]
         merged = self.own.model_copy(update={"rules": [*rules, *self.own.rules]})
@@ -1062,7 +1063,9 @@ class ShieldProxy:
         if not granted:
             session.taken().history.refused(key, datetime.now(timezone.utc))
         if granted and chosen_kind == "allow_always":
-            session.session_rules.append(_always_rule(action))
+            always = _always_rule(action)
+            if always not in session.session_rules:
+                session.session_rules.append(always)
         self.audit.write(
             "permission",
             session=session.session_id,

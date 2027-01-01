@@ -629,6 +629,19 @@ async def test_allow_always_holds_only_over_what_is_the_persons_own(tmp_path, do
     assert len(person.asked) == asked
 
 
+async def test_always_answered_twice_about_one_call_keeps_the_session_going(tmp_path):
+    person = Person("always")
+    proxy = proxied(tmp_path, person, anything("team", "ask"), default_policy())
+    for name in "123":
+        # The level still asks: an *always* of the person's does not answer for it.
+        assert await asyncio.wait_for(permitted(proxy, name, "make"), 5) == "always"
+    session = proxy.sessions["s1"]
+    assert len(person.asked) == 3 and len(session.session_rules) == 1
+    # A host's rule may share its name.
+    session.session_rules.append(session.session_rules[0].model_copy(update={"commands": ["^pwd$"]}))
+    assert await asyncio.wait_for(permitted(proxy, "4", "pwd"), 5) == "always"
+
+
 def test_a_rule_added_to_a_session_loosens_no_level(tmp_path):
     proxy = proxied(tmp_path, Person(), anything("team", "ask"), default_policy())
     with pytest.raises(PolicyWidens):

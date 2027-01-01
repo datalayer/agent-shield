@@ -148,9 +148,19 @@ def _carried_by(key: str, agent: str) -> str:
 
 
 class SessionUses:
-    """What every session did, by session then by agent."""
+    """What every session did, by session then by agent.
 
-    def __init__(self) -> None:
+    Parameters
+    ----------
+    held : int, optional
+        How many sessions are known at most: past it, the one used the
+        longest ago is forgotten. For what nothing tells the end of, as a run
+        outside a session. Without it each is known until it is forgotten by
+        name.
+    """
+
+    def __init__(self, held: int | None = None) -> None:
+        self._held = held
         self._uses: dict[str, dict[str, SessionUse]] = {}
         #: Those with their events, the latest used last.
         self._whole: OrderedDict[tuple[str, str], SessionUse] = OrderedDict()
@@ -166,6 +176,11 @@ class SessionUses:
     def of(self, session: str, agent: str = "") -> SessionUse:
         """What an agent did in a session so far."""
         agents = self._uses.setdefault(session, {})
+        if self._held is not None:
+            # The latest used last.
+            self._uses[session] = self._uses.pop(session)
+            while len(self._uses) > self._held:
+                self.forget(next(iter(self._uses)))
         use = agents.get(agent)
         if use is None:
             use = agents[agent] = SessionUse()

@@ -203,3 +203,12 @@ def test_finding_a_session_costs_the_same_however_many_are_kept() -> None:
 def test_dollars_a_file_says_that_are_no_amount_are_not_counted(said):
     assert "usd_pending" not in counted_by({"a": {"tool_calls": 1, "usd_pending": said}})["a"]
     assert counted_by({"a": {"usd_pending": 0.004}})["a"]["usd_pending"] == 0.004
+
+
+def test_sessions_nothing_tells_the_end_of_are_forgotten_the_longest_unused_first():
+    uses = SessionUses(held=2)
+    first = uses.of("a")
+    uses.of("b")
+    assert uses.of("a") is first
+    uses.of("c")
+    assert "b" not in uses and "a" in uses and "c" in uses and len(uses) == 2
