@@ -58,8 +58,9 @@ _API_KEY = (
     r"|proj-[A-Za-z0-9_\-]{40,}"
     r")"
 )
-#: How a JSON object starts in base64: ``{`` then a name, a space or the end of a line.
-_JSON = r"e(?:y[AI-L]|w[0ko])"
+#: How a JSON object starts in base64: ``{`` then a name or a blank, any number of blanks before it.
+#: A blank is JSON's: a space, a tab, the end of a line.
+_JSON = r"(?:e(?:y[AI-L]|w[0ko])|(?:IH|Cn|[CD]X)[s-v]|(?:I[AC]|C[gi]|[CD][QS])[ABklop01])"
 #: A signed token: its header starts as JSON does (``eyJ``), and so does what it
 #: says where it is written inside a word, or where its header starts otherwise.
 #: Of a word only the first such start is tried, with what comes before it kept
@@ -108,7 +109,7 @@ SHAPES: tuple[Shape, ...] = (
     Shape("a Slack token", re.compile(r"xox[abposr]-[A-Za-z0-9\-]{10,}"), ("xox",)),
     # Not inside a word: four letters that a picture in base64 holds now and then.
     Shape("a Google API key", re.compile(r"AIza(?<![A-Za-z0-9_]AIza)[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_])"), ("AIza",)),
-    Shape("a signed token", re.compile(_SIGNED), ("eyJ", ".ey", ".ew")),
+    Shape("a signed token", re.compile(_SIGNED), ("eyJ", ".ey", ".ew", ".I", ".C", ".D")),
     Shape("a bearer token", re.compile(r"(?i)(bearer\s+)[A-Za-z0-9_\-\.=]{8,}"), (), ("bearer",), False),
     Shape(
         "a secret said by its name",

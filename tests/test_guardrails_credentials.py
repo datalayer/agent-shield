@@ -12,6 +12,7 @@ its shape when it looks like one.
 from __future__ import annotations
 
 import base64
+import itertools
 import os
 import time
 import uuid
@@ -240,6 +241,22 @@ def test_a_signed_token_is_one_however_its_json_is_spaced(space: str, name: str,
         signed = f"{header}.{says}.abcdefghijklmnop"
         assert redact(f"a {before}{signed} b", environment={}) == f"a {before}{REDACTED} b"
         assert credentials_in(before + signed, environment={}) == ["a signed token"]
+
+
+def test_a_signed_token_is_one_whatever_blanks_come_before_its_json() -> None:
+    def part(said: str) -> str:
+        return base64.urlsafe_b64encode(said.encode()).decode().rstrip("=")
+
+    blanks = ["".join(each) for many in range(4) for each in itertools.product(" \t\r\n", repeat=many)]
+    for before, after in itertools.product(blanks, ["", " ", "\t", "\r", "\n"]):
+        start = before + "{" + after
+        signed = ".".join((part('{"alg": "HS256"}'), part(start + '"sub": "1234567890"}'), "abcdefghijklmnop"))
+        spaced = ".".join((part(start + '"alg": "HS256"}'), part('{"sub": "1234567890"}'), "abcdefghijklmnop"))
+        for token, word in itertools.product((signed, spaced), ("", "backup-", "key")):
+            # The end of a word may start one with what follows it: it goes with the token, which is whole.
+            kept = ("", "k") if word == "key" else ()
+            said = redact(f"a {word}{token} b", environment={})
+            assert said in [f"a {left}{REDACTED} b" for left in (word, *kept)]
 
 
 def test_a_credential_that_holds_the_letters_of_another_is_redacted_whole() -> None:
