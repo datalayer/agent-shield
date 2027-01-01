@@ -28,7 +28,6 @@ Finding a session's costs the same however many are kept, and asks nothing.
 
 from __future__ import annotations
 
-import math
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -177,6 +176,10 @@ class SessionUses:
             self.of(session, name or agent).take(value)
 
 
+#: The most dollars counted toward a credit a session carries: a file that says more, or no number, says nothing.
+_USD_HELD = 1_000_000
+
+
 def _counted(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         return {}
@@ -186,7 +189,7 @@ def _counted(value: Any) -> dict[str, Any]:
         if type(value.get(name)) is int and value[name] > 0
     }
     pending = value.get("usd_pending")
-    if type(pending) in (int, float) and math.isfinite(pending) and pending > 0:
+    if type(pending) in (int, float) and 0 < pending < _USD_HELD:
         found["usd_pending"] = pending
     did = {
         label
@@ -213,8 +216,8 @@ def counted_by(carried: Any) -> dict[str, Any]:
     and the credential a whole host's sessions are imported with may be one
     the agent's own code can read. The counters and the moment of the latest
     event are taken: they only hold it to more. The labels of what the session
-    did are taken as said, not as done (:attr:`SessionUse.claimed`). A yes to a soft limit, and a host's own label, which can stand
-    for one (``confirmed:<what>``), are not: the person is asked again.
+    did are taken as said, not as done (:attr:`SessionUse.claimed`). A yes to a soft
+    limit, and a host's own label, which can stand for one (``confirmed:<what>``), are not: the person is asked again.
     """
     if not isinstance(carried, Mapping):
         return {}

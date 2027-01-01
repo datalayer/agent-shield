@@ -175,3 +175,9 @@ def test_finding_a_session_costs_the_same_however_many_are_kept() -> None:
 
     few, many = cost(300), cost(20_000)
     assert many < max(few * 5, 20e-6)
+
+
+@pytest.mark.parametrize("said", [10**400, 1e308, float("inf"), float("nan"), -1, True, "1", None])
+def test_dollars_a_file_says_that_are_no_amount_are_not_counted(said):
+    assert "usd_pending" not in counted_by({"a": {"tool_calls": 1, "usd_pending": said}})["a"]
+    assert counted_by({"a": {"usd_pending": 0.004}})["a"]["usd_pending"] == 0.004
