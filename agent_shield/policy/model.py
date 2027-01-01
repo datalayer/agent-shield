@@ -362,6 +362,13 @@ class Action(_Strict):
 
     kind: str = Field(description="The ACP tool kind, or fs_read, fs_write, terminal, mcp.")
     action_class: ActionClass | None = Field(default=None, alias="class")
+    also: tuple[ActionClass, ...] = Field(
+        default=(),
+        description=(
+            "The other classes the action does, when it does more than its own (an edit that runs a command): the "
+            "mediator puts each to the documents, and the strictest answer stands."
+        ),
+    )
     title: str
     path: str | None = None
     inside: bool | None = Field(default=None, description="The path's side of the workspace; None without a path.")
@@ -401,6 +408,10 @@ class Action(_Strict):
     )
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    def does(self, action_class: str) -> bool:
+        """Whether the action is of a class, its own or another it does too."""
+        return action_class == self.action_class or action_class in self.also
 
 
 class SoftLimit(_Strict):

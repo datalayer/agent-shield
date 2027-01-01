@@ -34,7 +34,7 @@ import logging
 import re
 import shlex
 import sys
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -488,6 +488,13 @@ def _strictest_class(classes: Sequence[str]) -> Any:
     return "delete" if found == "execute" and "delete" in classes else found
 
 
+def _classes(classes: Iterable[str | None]) -> dict[str, Any]:
+    """The fields of an action that does all of these: the strictest is the one it is called by."""
+    every = sorted({each for each in classes if each is not None})
+    own = _strictest_class(every)
+    return {"action_class": own, "also": tuple(each for each in every if each != own)}
+
+
 def _classes_of_kind(kind: str, command: str | None) -> list[str]:
     """What the harness's kind and the command say a call does: the kind alone for a command that only reads."""
     of_kind = class_of(kind)
@@ -507,7 +514,9 @@ def action_of_tool_call(
 ) -> tuple[Action | None, str | None]:
     """An ``Action`` from a tool call (a ``ToolCallSaid`` event or a ``ToolCallUpdate``), or none to decide.
 
-    Its class is the strictest of what its tool, its command and its kind say.
+    Its class is the strictest of what its tool, its command and its kind say,
+    and the others are kept beside it (``Action.also``): an edit that runs a
+    command is a write too.
     Every path it names is placed: a call that names one outside the workspace
     is of a path outside it, and ``among`` chooses which of several it is
     decided on. One that names two paths, or two commands, under two names of
@@ -545,7 +554,8 @@ def action_of_tool_call(
         classes.extend(_classes_of_kind(kind, command))
     else:
         class_of(kind)
-    action_class = _strictest_class(classes)
+    does = _classes(classes)
+    action_class = does["action_class"]
     if action_class is None:
         return None, None
     tool: str | None = None
@@ -560,7 +570,7 @@ def action_of_tool_call(
         resource=resource,
         tool=tool,
         input=dict(raw_input) if isinstance(raw_input, Mapping) else None,
-        **{"class": action_class},
+        **does,
     )
     if resource is not None and by_title:
         return action, None
@@ -1290,7 +1300,7 @@ class ShieldProxy:
         """Count a call that goes on, once; the bytes it is known to write only later are added then."""
         state = session.taken().state
         if key is not None:
-            size = (action.bytes or 0) if action.action_class == "write" else 0
+            size = (action.bytes or 0) if action.does("write") else 0
             counted = session.counted.get(key)
             session.counted[key] = max(size, counted or 0)
             if counted is not None:
@@ -1561,7 +1571,7 @@ def _always_rule(action: Action) -> Rule | None:
     return Rule(
         name=f"always: {action.title}",
         decision="allow",
-        classes=[action.action_class] if action.action_class is not None else [],
+        classes=[action.action_class, *action.also] if action.action_class is not None else [],
         reason="allowed always by the person, for this session",
         **named,
     )
@@ -1645,7 +1655,7 @@ def _differs(prior: Action, action: Action) -> bool:
         return True
     return _plain_command(prior.command) != _plain_command(action.command) or any(
         getattr(prior, name) != getattr(action, name)
-        for name in ("kind", "action_class", "tool", "resource", "path", "inside", "url")
+        for name in ("kind", "action_class", "also", "tool", "resource", "path", "inside", "url")
     )
 
 
@@ -1820,8 +1830,11 @@ class _InnerClient:
         if action.tool is None and prior.tool is not None:
             update.update(tool=prior.tool, resource=prior.resource)
         # What it was decided as is not taken back by a message that says less.
-        classes = [each for each in (prior.action_class, action.action_class) if each is not None]
-        update["action_class"] = _strictest_class(classes)
+        classes = [prior.action_class, *prior.also, action.action_class, *action.also]
+        if action.action_class == "delete" and not action.also and class_of(action.kind) in (None, "execute"):
+            # A command that deletes, said as any command before it was known.
+            classes = [each for each in classes if each != "execute"]
+        update.update(_classes(classes))
         action = action.model_copy(update=update)
         return action if _differs(prior, action) else prior
 
@@ -1855,7 +1868,7 @@ class _InnerClient:
             await self.proxy.fail_turn(session, str(exc))
             return False
         size = _written(session, event.tool_call_id, event)
-        if size is not None and action.action_class == "write":
+        if size is not None and action.does("write"):
             action = action.model_copy(update={"bytes": size})
         return await self._decide_said(session, action, event.tool_call_id, call.key, event.status) is not None
 
@@ -1900,7 +1913,7 @@ class _InnerClient:
         size = _written(session, call_id, event)
         if size is not None:
             of = action or session.actions.get(call_id)
-            if of is not None and of.action_class == "write" and of.bytes != size:
+            if of is not None and of.does("write") and of.bytes != size:
                 resized = of.model_copy(update={"bytes": size})
                 if action is None and call.permitted:
                     return await self._resized(session, call, resized, event.status)
@@ -2058,7 +2071,7 @@ class _InnerClient:
         except UnknownKind as exc:
             raise RequestError(REFUSED, str(exc)) from None
         key = call.key
-        if action.action_class == "write":
+        if action.does("write"):
             carried = _written(session, call_id, tool_call)
             if carried is not None and carried != action.bytes:
                 action = action.model_copy(update={"bytes": carried})

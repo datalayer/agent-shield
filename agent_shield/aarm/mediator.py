@@ -262,8 +262,8 @@ class Would:
 
 def _variants(action: Action, classes: Sequence[str] | None) -> list[Action]:
     """The action once per class it does, its own class first."""
-    others = [item for item in dict.fromkeys(classes or ()) if item != action.action_class]
-    return [action, *(action.model_copy(update={"action_class": item}) for item in others)]
+    others = [item for item in dict.fromkeys([*(classes or ()), *action.also]) if item != action.action_class]
+    return [action, *(action.model_copy(update={"action_class": item, "also": ()}) for item in others)]
 
 
 def _matches(row: ContextRule | Modify, action: Action) -> bool:
@@ -373,7 +373,7 @@ def paths_told_apart(
     asked, which are told the path itself, each path is its own: past the
     number read, :class:`TooManyPaths`.
     """
-    asked = any(action.action_class in policy.authorize for policy in policies)
+    asked = any(action.does(each) for policy in policies for each in policy.authorize)
     each = asked or any(policy.dogwood is not None for policy in policies)
     globs = list(dict.fromkeys(glob for policy in policies for rule in policy.rules for glob in rule.paths))
     found: dict[Any, Action] = {}

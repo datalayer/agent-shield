@@ -109,7 +109,7 @@ class LimitState:
         self.tool_calls += 1
         if action.kind == "terminal":
             self.terminals_open += 1
-        if action.bytes and (action.action_class == "write" or "write" in classes):
+        if action.bytes and (action.does("write") or "write" in classes):
             self.bytes_written += action.bytes
 
     def said_yes(self, soft_limits: Iterable[SoftLimit]) -> None:
@@ -192,7 +192,7 @@ def _would_use(action: Action, name: str, state: LimitState) -> int | None:
     if name == "terminals_open":
         return state.terminals_open + (1 if action.kind == "terminal" else 0)
     if name == "bytes_written":
-        return state.bytes_written + (action.bytes or 0 if action.action_class == "write" else 0)
+        return state.bytes_written + (action.bytes or 0 if action.does("write") else 0)
     raise ValueError(f"no limit named {name!r}")
 
 

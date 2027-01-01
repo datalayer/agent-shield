@@ -132,6 +132,7 @@ def action_digest(action: Action) -> str:
         {
             "kind": action.kind,
             "class": action.action_class,
+            **({"also": list(action.also)} if action.also else {}),
             "tool": action.tool,
             "path": action.path,
             "command": action.command,

@@ -23,6 +23,7 @@ from agent_shield.aarm.mediator import PATHS_AUTHORIZED
 from agent_shield.acp.proxy import PATHS_NAMED, UnreadableCall, action_of_tool_call
 from agent_shield.acp.workspace import Workspace
 from agent_shield.guardrails.session_use import SessionUse, counted_by
+from agent_shield.policy import Limits, Threshold
 from agent_shield.policy.authorize import Authorization
 from agent_shield.policy.reading import READS_THE_WORKSPACE
 
@@ -285,6 +286,55 @@ def test_a_call_has_the_strictest_class_it_names(tmp_path, call, expected):
 
 
 # --- terminals ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("call", "does"),
+    (
+        ({"kind": "edit", "command": "make"}, ("write", "execute")),
+        ({"kind": "edit", "command": "rm a"}, ("write", "delete")),
+        ({"kind": "read", "command": "make"}, ("read", "execute")),
+        ({"kind": "delete", "command": "make"}, ("delete", "execute")),
+        ({"kind": "read", "command": "ls"}, ("read",)),
+        ({"kind": "execute", "command": "rm a"}, ("delete",)),
+    ),
+)
+async def test_a_call_is_held_to_every_class_it_does(tmp_path, call, does):
+    action = read_as(tmp_path, **call)
+    assert {action.action_class, *action.also} == set(does)
+    kind, command = call["kind"], call["command"]
+    for streamed in (False, True):
+        for refused in ("read", "write", "delete", "execute"):
+            folder = tmp_path / f"{refused}-{streamed}"
+            folder.mkdir()
+            session = Session(folder, rule("no", "deny", classes=[refused]), rule("x", "allow"))
+            if streamed:
+                await session.said("1", kind, raw_input={"path": "a"})
+            # Its command known only once it was said, it is read the same.
+            answer = await session.permitted("1", kind, raw_input={"path": "a", "command": command})
+            assert answer == ("reject" if refused in does else "allow"), (refused, streamed)
+
+
+async def test_an_edit_that_runs_a_command_is_held_to_the_bytes_it_writes(tmp_path):
+    limits = Limits(bytes_written=Threshold(soft=50, hard=50))
+    session = Session(tmp_path, rule("x", "allow"), limits=limits)
+    edit = {"raw_input": {"path": "a", "command": "make"}, "content": [tool_diff_content("a", "x" * 30)]}
+    assert await session.permitted("1", "edit", **edit) == "allow" and session.state.state.bytes_written == 30
+    await session.updated("1", status="completed")
+    assert "did:write" in session.state.mediator.context.labels
+    assert await session.permitted("2", "edit", **edit) == "reject"
+    (tmp_path / "b").mkdir()
+    other = Session(tmp_path / "b", rule("x", "allow"), limits=limits)
+    assert await other.permitted("1", "edit", raw_input=edit["raw_input"]) == "allow"
+    await other.updated("1", status="in_progress", content=[tool_diff_content("a", "x" * 60)])
+    assert other.state.failed and other.state.state.bytes_written == 60
+
+
+async def test_allow_always_answers_for_every_class_a_call_does(tmp_path):
+    session = Session(tmp_path, rule("x", "ask"), answer="always")
+    edit = {"raw_input": {"command": "make"}}
+    assert await session.permitted("1", "edit", **edit) == "always"
+    assert set(session.state.session_rules[0].classes) == {"write", "execute"}
 
 
 async def terminal(session: Session, command: str, args: list[str] | None = None, **env: str) -> bool:
