@@ -33,7 +33,7 @@ test('the TypeScript constants are the schema’s enums', () => {
   assert.deepEqual(schema.$defs.Rule.properties.decision.enum, [...VERDICTS]);
   assert.deepEqual(schema.$defs.Rule.properties.where.enum, [...WHERE]);
   assert.deepEqual(schema.$defs.Rule.properties.kinds.items.enum, [...TOOL_KINDS]);
-  assert.deepEqual(schema.$defs.Harnesses.properties.credentials.enum, [...CREDENTIALS]);
+  assert.deepEqual(schema.$defs.Harnesses.properties.credentials.anyOf[0].enum, [...CREDENTIALS]);
 });
 
 test('the schema’s document and rule keys are the interfaces’ keys', () => {

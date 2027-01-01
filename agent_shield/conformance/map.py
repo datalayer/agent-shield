@@ -368,7 +368,7 @@ def b006(control: Any, inputs: Inputs) -> Answer:
             c.rules_for(inputs, ["send", "buy", "delete"], item="B006.1"),
         ),
         (
-            "the organization's scope in force, the strictest first",
+            "the organization's policy in force, which no other loosens",
             c.policy_in_force(inputs, item="B006.1") if c.organization_scope_present(inputs) else None,
         ),
         (_missing_fact(inputs, "own_routes_only"), c.fact(inputs, "own_routes_only", item="B006.1")),

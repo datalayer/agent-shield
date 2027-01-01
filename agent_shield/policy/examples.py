@@ -180,7 +180,7 @@ _EXAMPLES: tuple[PolicyExample, ...] = (
         "which skills, which guards.",
         {
             "allowedClients": ["claude.ai", "vscode"],
-            "allowedProviders": ["bedrock"],
+            "allowedProviders": ["datalayer"],
             "allowedEnvironments": ["ai-agents-env"],
             "maxCallsPerMinute": 120,
             "maxCreditsPerDay": 500,

@@ -23,7 +23,10 @@ The decision, in order:
 4. a tool nobody classed is left to the person;
 5. otherwise each of its classes is decided by the rule on that class — the
    first written, of several — or, with no rule, reading is done and anything
-   that acts waits for a person — and the most restricted wins.
+   that acts waits for a person — and the most restricted wins;
+6. a tool of the host's own that its catalogue marks to ask first
+   (:attr:`ActionTables.asks_first`) asks first where step 5 would do it:
+   only a rule that names it lets it go unasked.
 
 Before any call, the first two steps decide what the agent is *given*
 (:func:`gives`): a connection's level maps to its tools by their classes, so
@@ -41,7 +44,7 @@ on. A rule that cannot be read (an unknown behaviour) raises
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -274,6 +277,9 @@ class ActionTables:
     forwarding: Mapping[tuple[str, str], Forwarding] = field(default_factory=dict)
     """The tools that forward a message, by (server, tool)."""
 
+    asks_first: Container[str] = frozenset()
+    """The tools of the host's own catalogue marked to ask first, by id."""
+
 
 def addresses(value: Any) -> list[str]:
     """The mail addresses an argument holds — one, several separated by commas, or a list — in lower case."""
@@ -434,6 +440,8 @@ RULE_ON_TOOL = "rule_on_tool"
 UNCLASSED = "unclassed"
 RULE_ON_CLASS = "rule_on_class"
 BY_DEFAULT = "default"
+#: The host's catalogue marks the tool to ask first, and no rule names it.
+MARKED = "marked"
 #: A rule a person added to the running session tightened it.
 SESSION_RULE = "session_rule"
 
@@ -471,6 +479,8 @@ class RuleDecision:
             return f"`{self.tool}` can {does}, and the connection only reads."
         if self.because == UNCLASSED:
             return f"Nobody has said what `{self.tool}` does, so it is left to you."
+        if self.because == MARKED:
+            return f"`{self.tool}` is marked to ask first, and no rule names it: ask you first."
         said = _SAYS[self.behaviour]
         if self.because == SESSION_RULE and self.rule:
             return f"Your rule for this session “{self.rule}”: {said}."
@@ -528,6 +538,7 @@ def decision_for(  # noqa: C901
     tables: ActionTables,
     arguments: Mapping[str, Any] | None = None,
     classes: Sequence[str] | None = None,
+    besides: Sequence[str] = (),
 ) -> RuleDecision:
     """What an agent does when it calls a tool, and why.
 
@@ -540,6 +551,10 @@ def decision_for(  # noqa: C901
     Pass the `arguments` of the call: the decision is then for that call.
     Without them it is for the worst the tool can do.
 
+    With `classes` given, `besides` is what the arguments of this call make
+    the tool do more than its own (a post that notifies everyone publishes):
+    decided by its class even under a rule that names the tool.
+
     Raises
     ------
     RuleError
@@ -548,12 +563,13 @@ def decision_for(  # noqa: C901
     """
     server, name = split_ref(tool)
     wanted = f"{server}.{name}" if server is not None else name
-    own_tool = spec.tool(name) if server is None and classes is None else None
-    if own_tool is not None:
+    own_tool = spec.tool(name) if server is None else None
+    if own_tool is not None and classes is None:
         classes = list(own_tool.does)
-    besides: list[str]
     if classes is not None:
-        own, besides, possible = list(classes), [], list(classes)
+        own = list(classes)
+        besides = [item for item in besides if item not in own]
+        possible = [*own, *besides]
     else:
         possible = classes_of(tool, tables=tables)
         own = classes_of(tool, {}, tables=tables)
@@ -592,7 +608,22 @@ def decision_for(  # noqa: C901
     if not doing:
         return RuleDecision(LEAVE_TO_ME, wanted, (), UNCLASSED)
     behaviour, by = max(decided(doing), key=_weight)
+    if behaviour == DO_IT and server is None and own_tool is None and name in tables.asks_first:
+        return RuleDecision(ASK_FIRST, wanted, doing, MARKED)
     return RuleDecision(behaviour, wanted, doing, RULE_ON_CLASS if by else BY_DEFAULT, by)
+
+
+def rule_on_tool(spec: RulesSpec, tool: str) -> tuple[str, str] | None:
+    """The behaviour of the first rule that names a tool, with the rule's own words; ``None`` when none names it.
+
+    `tool` is `server.tool` or a tool id, whatever the version said with the server.
+    """
+    wanted = _normal(tool)
+    for rule in spec.rules:
+        for target in rule.applies_to:
+            if target not in DEFAULT_BEHAVIOURS and _normal(target) == wanted:
+                return rule.behaviour, rule.action
+    return None
 
 
 def behaviour_for(
@@ -666,6 +697,7 @@ __all__ = [
     "IF_ASKED",
     "LEAVE_TO_ME",
     "LEFT_OUT",
+    "MARKED",
     "NOT_CONNECTED",
     "READ",
     "READ_ONLY",
@@ -699,6 +731,7 @@ __all__ = [
     "is_pattern",
     "is_read_only",
     "matches",
+    "rule_on_tool",
     "signs_of",
     "split_ref",
     "strictest",

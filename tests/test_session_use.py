@@ -1,0 +1,164 @@
+# Copyright (c) 2025-2026 Datalayer, Inc.
+#
+# BSD 3-Clause License
+
+"""What a session did is counted for as long as it lasts, whoever holds it."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from time import perf_counter
+
+import pytest
+
+from agent_shield.guardrails import session_use
+from agent_shield.guardrails.session_use import SessionUse, SessionUses, counted_by
+from agent_shield.policy import (
+    Action,
+    Context,
+    Dogwood,
+    Limits,
+    Policy,
+    Rule,
+    Threshold,
+    call_from_request,
+    decide,
+    request_for,
+)
+
+READS = Action(kind="tool", title="Search", tool="mail___search", **{"class": "read"})
+NOW = datetime(2027, 1, 1, 9, 0, tzinfo=timezone.utc)
+_ACTION = 'Datalayer::Action::"mail___search"'
+ONCE_AN_HOUR = Policy(
+    scope="team",
+    rules=[Rule(name="all", decision="allow")],
+    dogwood=Dogwood(
+        policies=f"""
+@id("all") permit (principal, action, resource);
+@id("searched once an hour") forbid (principal, action == {_ACTION}, resource)
+when temporal {{ formerly within 1h {_ACTION}::response{{ eventResource: resource }} }};
+"""
+    ),
+)
+
+
+def calls(soft: int, hard: int) -> Policy:
+    return Policy(
+        scope="organization",
+        rules=[Rule(name="all", decision="allow")],
+        limits=Limits(tool_calls=Threshold(soft=soft, hard=hard)),
+    )
+
+
+def made(use: SessionUse, policy: Policy, minute: int = 0) -> str:
+    """A call of the session, decided on what it did so far, and ended when it went on."""
+    at = NOW + timedelta(minutes=minute)
+    context = Context(workspace="/w", session_id="s", state=use.limits, history=use.history, now=at)
+    decision = decide(READS, context, [policy])
+    key = f"c{len(use.history.events)}"
+    use.history.decided(key, call_from_request(request_for(READS, context)), allowed=decision.verdict == "allow", at=at)
+    if decision.verdict == "allow":
+        use.limits.went_on(READS)
+        use.history.ended(key, at, ok=True)
+    return decision.sentence if decision.verdict == "deny" else decision.verdict
+
+
+def test_a_session_come_back_to_after_many_others_is_still_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_use, "SESSIONS_HELD", 2)
+    uses = SessionUses()
+    assert made(uses.of("first"), ONCE_AN_HOUR) == "allow"
+    assert "searched once an hour" in made(uses.of("first"), ONCE_AN_HOUR, 1)
+    for number in range(5):
+        assert made(uses.of(f"other-{number}"), calls(9, 9)) == "allow"
+    assert len(uses) == 6 and "first" in uses
+    # Its events were let go: the rule in time that reads back to them refuses, and says why.
+    assert "history" in made(uses.of("first"), ONCE_AN_HOUR, 2)
+    # Its counters were not.
+    assert "hard limit of 1" in made(uses.of("first"), calls(1, 1), 2)
+
+
+def test_an_agent_made_again_goes_on_from_what_the_session_did() -> None:
+    uses = SessionUses()
+    assert made(uses.of("s", "a"), calls(1, 1)) == "allow"
+    assert "hard limit" in made(uses.of("s", "a"), calls(1, 1))
+    # Another agent of the session, and another session of the agent, have their own.
+    assert made(uses.of("s", "b"), calls(1, 1)) == made(uses.of("t", "a"), calls(1, 1)) == "allow"
+
+
+def test_a_paused_session_carries_what_it_used_and_a_forgotten_one_leaves_nothing() -> None:
+    uses = SessionUses()
+    use = uses.of("s", "helper-of-ana")
+    use.limits.tool_calls, use.limits.spend, use.limits.terminals_open = 7, 3, 2
+    use.limits.soft_asked.add(("team:5:9", "tool_calls"))
+    use.labels.add("sensitive")
+    use.model.spent(40, usd=None, model="mystery-1")
+    use.history.lost = NOW
+    uses.of("s", "other").limits.tool_calls = 2
+    uses.of("s", "idle")
+    carried = uses.carried("s", "helper-of-ana")
+    assert set(carried) == {"", "other"} and "terminals_open" not in carried[""]
+    uses.forget("s")
+    assert "s" not in uses and len(uses) == 0 and uses.carried("s", "helper-of-ana") == {}
+    elsewhere = SessionUses()
+    elsewhere.restore("s", "named-otherwise", carried)
+    again = elsewhere.of("s", "named-otherwise")
+    assert (again.limits.tool_calls, again.limits.spend, again.limits.model_tokens) == (7, 3, 40)
+    assert again.limits.soft_asked == {("team:5:9", "tool_calls")} and again.labels == {"sensitive"}
+    assert again.model.unpriced == "mystery-1" and again.model.last_tokens == 40
+    assert again.model.limits is again.limits and again.history.lost == NOW
+    assert elsewhere.of("s", "other").limits.tool_calls == 2
+    elsewhere.clear()
+    assert len(elsewhere) == 0
+
+
+def test_what_is_carried_never_lowers_what_is_known_here() -> None:
+    uses = SessionUses()
+    uses.of("s", "a").limits.tool_calls = 9
+    uses.restore("s", "a", {"": {"tool_calls": 4, "bytes_written": 6}})
+    limits = uses.of("s", "a").limits
+    assert (limits.tool_calls, limits.bytes_written) == (9, 6)
+
+
+def test_no_import_brings_a_yes() -> None:
+    written = {
+        "": {
+            "tool_calls": 7,
+            "spend": 3,
+            "model_tokens": -5,
+            "bytes_written": True,
+            "last_tokens": "40",
+            "asked": [["team:5:9", "tool_calls"]],
+            "labels": ["confirmed:ticket", "sensitive", "did:send", "tool:mail___send", 7, "mine"],
+            "unpriced": "x",
+            "until": NOW.isoformat(),
+        },
+        "other": {"asked": [["team:5:9", "tool_calls"]], "until": "2027-01-01T09:00:00"},
+        "broken": "nothing",
+    }
+    found = counted_by(written)
+    # No yes to a limit, and no label that could stand for one.
+    did = ["did:send", "sensitive", "tool:mail___send"]
+    assert found == {"": {"tool_calls": 7, "spend": 3, "labels": did, "until": NOW.isoformat()}}
+    assert counted_by(None) == counted_by([1]) == {}
+    uses = SessionUses()
+    uses.restore("s", "a", found)
+    use = uses.of("s", "a")
+    assert use.limits.tool_calls == 7 and use.history.lost == NOW
+    assert use.limits.soft_asked == set() and use.labels == set(did)
+
+
+def test_finding_a_session_costs_the_same_however_many_are_kept() -> None:
+    def cost(count: int) -> float:
+        uses = SessionUses()
+        for number in range(count):
+            uses.of(f"s{number}", "a")
+        best = 1.0
+        for _ in range(20):
+            started = perf_counter()
+            for number in range(200):
+                uses.of(f"s{count - 1 - number}", "a")
+            best = min(best, perf_counter() - started)
+        return best / 200
+
+    few, many = cost(300), cost(20_000)
+    assert many < max(few * 5, 20e-6)

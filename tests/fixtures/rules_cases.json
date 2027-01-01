@@ -28,7 +28,8 @@
       "search": {"default": ["read"], "tools": {"web_search": ["read"]}, "conditions": {}, "signs": {}},
       "unchecked": {"default": [], "tools": {}, "conditions": {}, "signs": {}}
     },
-    "backend": {"current-time": ["read"], "send-mail": ["send"], "report": ["read", "write"]},
+    "backend": {"current-time": ["read"], "send-mail": ["send"], "report": ["read", "write"], "look-around": ["read"], "look-inside": []},
+    "asks_first": ["look-around", "look-inside", "a_tool_of_its_own", "send_message"],
     "forwarding": [
       {"server": "mail", "tool": "send_message", "message": "forward_message_id", "mailbox": "from", "recipients": ["to", "cc", "bcc"]}
     ]
@@ -66,6 +67,16 @@
       "mcp_servers": [{"server": "mail", "access": "read", "only": []}],
       "rules": [{"action": "Use the new tool", "applies_to": ["mail.a_tool_added_tomorrow"], "behaviour": "do_it"}],
       "tools": {}
+    },
+    "looks_around": {
+      "mcp_servers": [{"server": "mail", "access": "write", "only": []}],
+      "rules": [
+        {"action": "Read anything", "applies_to": ["read"], "behaviour": "do_it"},
+        {"action": "Look around", "applies_to": ["look-around"], "behaviour": "do_it"},
+        {"action": "Publish nothing", "applies_to": ["publish"], "behaviour": "leave_to_me"},
+        {"action": "Send anything", "applies_to": ["send"], "behaviour": "do_it"}
+      ],
+      "tools": {"a_tool_of_its_own": ["read"]}
     },
     "reads": {
       "mcp_servers": [],
@@ -131,7 +142,18 @@
     {"spec": "reader_named", "tool": "mail.a_tool_added_tomorrow", "behaviour": "leave_to_me", "because": "read_only", "rule": "", "classes": []},
     {"spec": "reader_named", "tool": "mail.a_tool_added_tomorrow", "arguments": {"q": "x"}, "behaviour": "leave_to_me", "because": "read_only", "rule": "", "classes": []},
     {"spec": "reader_named", "tool": "mail.a_tool_added_tomorrow", "given_classes": [], "behaviour": "leave_to_me", "because": "read_only", "rule": "", "classes": []},
-    {"spec": "reader_named", "tool": "mail.a_tool_added_tomorrow", "given_classes": ["read"], "behaviour": "do_it", "because": "rule_on_tool", "rule": "Use the new tool", "classes": ["read"]}
+    {"spec": "reader_named", "tool": "mail.a_tool_added_tomorrow", "given_classes": ["read"], "behaviour": "do_it", "because": "rule_on_tool", "rule": "Use the new tool", "classes": ["read"]},
+    {"spec": "plain", "tool": "look-around", "behaviour": "ask_first", "because": "marked", "rule": "", "classes": ["read"]},
+    {"spec": "reads", "tool": "look-around", "arguments": {}, "behaviour": "ask_first", "because": "marked", "rule": "", "classes": ["read"]},
+    {"spec": "reads", "tool": "look-around", "given_classes": ["read"], "behaviour": "ask_first", "because": "marked", "rule": "", "classes": ["read"]},
+    {"spec": "reads", "tool": "look-around", "given_classes": ["read", "write"], "behaviour": "leave_to_me", "because": "rule_on_class", "rule": "Change nothing", "classes": ["read", "write"]},
+    {"spec": "ordered", "tool": "look-around", "behaviour": "ask_first", "because": "rule_on_class", "rule": "Ask before reading", "classes": ["read"]},
+    {"spec": "looks_around", "tool": "look-around", "behaviour": "do_it", "because": "rule_on_tool", "rule": "Look around", "classes": ["read"]},
+    {"spec": "plain", "tool": "look-inside", "behaviour": "leave_to_me", "because": "unclassed", "rule": "", "classes": []},
+    {"spec": "looks_around", "tool": "a_tool_of_its_own", "behaviour": "do_it", "because": "rule_on_class", "rule": "Read anything", "classes": ["read"]},
+    {"spec": "looks_around", "tool": "mail.send_message", "arguments": {}, "behaviour": "do_it", "because": "rule_on_class", "rule": "Send anything", "classes": ["send"]},
+    {"spec": "looks_around", "tool": "look-around", "given_classes": ["read"], "besides": ["read", "publish"], "behaviour": "leave_to_me", "because": "rule_on_class", "rule": "Publish nothing", "classes": ["read", "publish"]},
+    {"spec": "looks_around", "tool": "look-around", "given_classes": ["send"], "besides": ["send"], "behaviour": "do_it", "because": "rule_on_tool", "rule": "Look around", "classes": ["send"]}
   ],
   "about_tool_behaviours": "What tool_behaviours reports for a tool classed by a pattern: the first rule on a class is the one read, as for a call.",
   "tool_behaviours": [

@@ -12,10 +12,11 @@ the MCP gateway. The mediator:
    authorizer and the dogwood set say: *do it*, *ask me first* or *leave it
    to me*;
 2. reads the documents' ``aarm`` sections over what the session accumulated
-   (:mod:`.context`): a context rule may deny what a Rule allowed, or let go
-   on what a Rule of the same document or a looser one refused; rules that
-   disagree, a dogwood set that would refuse in log-only mode, and a session
-   drifted past its hard threshold **defer** the action;
+   (:mod:`.context`): a context rule speaks for its own document in place of
+   its Rules, so it may deny what they allowed or let go on what they
+   refused — and lifts nothing another document says; rules that disagree, a
+   dogwood set that would refuse in log-only mode, and a session drifted past
+   its hard threshold **defer** the action;
 3. applies the modifications that match, so that what goes on is the
    modified action;
 4. writes a signed, chained receipt of the decision (:mod:`.receipts`) and
@@ -57,10 +58,19 @@ from fnmatch import fnmatchcase
 from typing import Any
 
 from agent_shield.guardrails.credentials import redact
-from agent_shield.policy.aarm import Aarm, ContextRule, Modify, Timeouts
+from agent_shield.policy.aarm import Aarm, ContextRule, Intent, Modify, Timeouts
 from agent_shield.policy.authorize import Subject
-from agent_shield.policy.decide import LOCAL_SUBJECT, Context, decide, request_for
-from agent_shield.policy.model import SCOPES_STRICTEST_FIRST, Action, Decision, Policy
+from agent_shield.policy.decide import (
+    LOCAL_SUBJECT,
+    Context,
+    decide,
+    hard_limit_reached,
+    levels_say,
+    request_for,
+    told_of_limits,
+)
+from agent_shield.policy.default import PlatformDefault
+from agent_shield.policy.model import SCOPES_STRICTEST_FIRST, Action, Decision, Policy, SoftLimit
 
 from .context import (
     Distance,
@@ -112,7 +122,7 @@ _STRICTNESS = {"allow": 0, "step_up": 1, "defer": 2, "deny": 3}
 _OF_VERDICT = {"allow": "allow", "ask": "step_up", "deny": "deny"}
 
 #: What decides beyond any context: a context rule never lifts these.
-_FINAL = ("authorizer", "dogwood", "limit", "network")
+_FINAL = ("authorizer", "dogwood", "limit", "network", "mcp")
 
 #: What a host may hold a decision to at least (``floor``).
 FLOORS = ("step_up", "defer", "deny")
@@ -159,6 +169,8 @@ class Outcome:
     parent: str | None = None
     #: How the policy engine classed the action: one of :data:`CLASSIFICATIONS`.
     classification: str | None = None
+    #: The soft limits a call that waits crosses: a yes to it is a yes to them (``LimitState.said_yes``).
+    soft_limits: tuple[SoftLimit, ...] = ()
 
     @property
     def goes_on(self) -> bool:
@@ -211,6 +223,18 @@ class _Answer:
     sentence: str
     base: Decision
     context_rule: str | None = None
+    reason: str | None = None
+    soft_limits: tuple[SoftLimit, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ContextSays:
+    """What the context rules of one document that match say of an action, in place of its Rules."""
+
+    policy: Policy
+    answer: str
+    names: str
+    why: str
     reason: str | None = None
 
 
@@ -369,43 +393,30 @@ class Mediator:
     ) -> _Answer:
         """What the documents answer for an action of one class: its Rules, then the context rules. Nothing is noted."""
         base = decide(action, context, policies)
-        answer = _OF_VERDICT[base.verdict]
-        sentence = base.sentence
+        answer, sentence, soft_limits = _OF_VERDICT[base.verdict], base.sentence, base.soft_limits
         context_rule: str | None = None
         reason: str | None = None
 
-        # The context rules: the strictest document that has a match answers.
+        # The context rules: each speaks for its own document, and the strictest of every document stands.
         if not (base.verdict == "deny" and base.decided_by in _FINAL):
-            for policy, section in sections:
-                matching = [
-                    rule
-                    for rule in section.context
-                    if set(rule.after) <= self.context.labels and _matches(rule, action)
-                ]
-                if not matching:
-                    continue
-                said = {rule.decision for rule in matching}
-                names = ", ".join(repr(rule.name) for rule in matching)
-                if len(said) > 1:
-                    proposed, why = "defer", f"the {policy.scope} context rules {names} disagree"
-                    reason = "conflicting context"
-                else:
-                    proposed = matching[0].decision
-                    because = f" ({matching[0].reason})" if matching[0].reason else ""
-                    why = (
-                        f"the {policy.scope} context rule {names} says so after {', '.join(matching[0].after)}{because}"
-                    )
-                stricter_document = base.scope is not None and SCOPES_STRICTEST_FIRST.index(
-                    base.scope
-                ) < SCOPES_STRICTEST_FIRST.index(policy.scope)
-                if stricter_document and _STRICTNESS[proposed] <= _STRICTNESS[answer]:
-                    # A stricter document decided: a looser one may tighten it, never lift it.
-                    break
-                answer, context_rule = proposed, names
-                sentence = f"{action.title}: {_WORDS[proposed]} — {why}"
-                if proposed == "defer" and reason is None:
-                    reason = "context rule"
-                break
+            speaking = self._contexts(action, sections)
+            if speaking:
+                levels = [said for said in speaking if not isinstance(said.policy, PlatformDefault)]
+                chosen = levels or speaking
+                rest = levels_say(action, context, policies, spoken={id(said.policy) for said in chosen})
+                if not levels and rest is not None and rest.decided_by != "limit":
+                    # A level says something of the action: the platform's default is not read.
+                    chosen = []
+                if chosen:
+                    strictest = max(chosen, key=lambda said: _STRICTNESS[said.answer])
+                    soft_limits = rest.soft_limits if rest is not None else ()
+                    if rest is not None and _STRICTNESS[_OF_VERDICT[rest.verdict]] >= _STRICTNESS[strictest.answer]:
+                        answer, sentence = _OF_VERDICT[rest.verdict], rest.sentence
+                    else:
+                        answer, context_rule, reason = strictest.answer, strictest.names, strictest.reason
+                        sentence = f"{action.title}: {_WORDS[answer]} — {strictest.why}"
+                        if answer != "deny":
+                            sentence = told_of_limits(sentence, soft_limits)
 
         # A dogwood set that would refuse in log-only mode, against a Rule that allows: conflicting signals.
         if answer == "allow" and (base.temporal or "").startswith("deny (log only)"):
@@ -413,29 +424,54 @@ class Mediator:
             sentence = (
                 f"{action.title}: suspended — a Rule allows it and the dogwood set would refuse it ({base.temporal})"
             )
-        return _Answer(answer, sentence, base, context_rule, reason)
+        return _Answer(answer, sentence, base, context_rule, reason, soft_limits)
+
+    def _contexts(self, action: Action, sections: Sequence[tuple[Policy, Aarm]]) -> list[_ContextSays]:
+        """What the context rules that match say, one answer a document; its rules that disagree defer."""
+        found: list[_ContextSays] = []
+        for policy, section in sections:
+            matching = [
+                rule for rule in section.context if set(rule.after) <= self.context.labels and _matches(rule, action)
+            ]
+            if not matching:
+                continue
+            names = ", ".join(repr(rule.name) for rule in matching)
+            if len({rule.decision for rule in matching}) > 1:
+                why = f"the {policy.scope} context rules {names} disagree"
+                found.append(_ContextSays(policy, "defer", names, why, "conflicting context"))
+                continue
+            rule = matching[0]
+            because = f" ({rule.reason})" if rule.reason else ""
+            why = f"the {policy.scope} context rule {names} says so after {', '.join(rule.after)}{because}"
+            reason = "context rule" if rule.decision == "defer" else None
+            found.append(_ContextSays(policy, rule.decision, names, why, reason))
+        return found
 
     def _answered(
         self, variants: Sequence[Action], context: Context, policies: Sequence[Policy], sections: Sequence[Any]
     ) -> _Answer:
         """The strictest of what the documents answer for each class the action does; of two as strict, its own."""
         found = self._static(variants[0], context, policies, sections)
+        crossed = {each.key: each for each in found.soft_limits}
         for variant in variants[1:]:
             other = self._static(variant, context, policies, sections)
+            crossed.update((each.key, each) for each in other.soft_limits)
             if _STRICTNESS[other.answer] > _STRICTNESS[found.answer]:
                 found = other
+        if len(crossed) > len(found.soft_limits) and found.answer != "deny":
+            soft_limits = tuple(crossed.values())
+            found = replace(found, sentence=told_of_limits(found.sentence, soft_limits), soft_limits=soft_limits)
         return found
 
     @staticmethod
-    def _drifted(found: _Answer, title: str, drift: float | None, intent: Any) -> _Answer:
-        """The answer once the session's drift from its stated intent is read."""
-        if intent is None or drift is None:
-            return found
+    def _drifted(found: _Answer, title: str, drift: float, intent: Intent) -> _Answer:
+        """The answer once the session's drift from its stated intent is read against one document's thresholds."""
         if found.answer in ("allow", "step_up") and drift >= intent.drift.hard:
             sentence = (
                 f"{title}: suspended — the session has drifted {drift:.2f} from what it was asked, "
                 f"at or past the {intent.drift.hard:.2f} a resolver must look at"
             )
+            sentence = told_of_limits(sentence, found.soft_limits)
             return replace(found, answer="defer", reason="drift from the stated intent", sentence=sentence)
         if found.answer == "allow" and drift >= intent.drift.soft:
             sentence = (
@@ -463,8 +499,10 @@ class Mediator:
         """
         sections = _sections(policies)
         found = self._answered(_variants(action, classes), context, policies, sections)
-        intent = next((section.intent for _, section in sections if section.intent is not None), None)
-        found = self._drifted(found, action.title, drift, intent)
+        if drift is not None:
+            for _, section in sections:
+                if section.intent is not None:
+                    found = self._drifted(found, action.title, drift, section.intent)
         return Would(found.answer, found.sentence, found.context_rule or found.base.rule)
 
     def _evaluate(  # noqa: C901
@@ -491,12 +529,15 @@ class Mediator:
         # The drift from the stated intent.
         drift: float | None = None
         distance: float | None = None
-        intent = next((section.intent for _, section in sections if section.intent is not None), None)
-        if intent is not None and self.context.intent:
+        intents = [section.intent for _, section in sections if section.intent is not None]
+        if intents and self.context.intent:
             distance = max(0.0, min(1.0, float(self.distance(self.context.intent, action_text(action)))))
             self.context.distances.append(distance)
-            drift = drift_of(self.context.distances, intent.window)
-            found = self._drifted(found, action.title, drift, intent)
+            # Each document's thresholds over its own window: the strictest answer stands.
+            for intent in intents:
+                read = drift_of(self.context.distances, intent.window)
+                drift = read if drift is None else max(drift, read)
+                found = self._drifted(found, action.title, read, intent)
 
         # What the host's own layer asked before the documents were read: no document lifts it.
         if floor is not None and _STRICTNESS[found.answer] < _STRICTNESS[floor]:
@@ -505,6 +546,7 @@ class Mediator:
                 f"{action.title}: {_WORDS[floor]} — it was decided so before the documents were read, "
                 "and no document lifts that",
                 found.base,
+                soft_limits=found.soft_limits,
             )
         base, answer, sentence = found.base, found.answer, found.sentence
         context_rule, reason = found.context_rule, found.reason
@@ -536,10 +578,13 @@ class Mediator:
                             "executes it here cannot be handed a modified action"
                         )
 
-        timeouts = (
-            next((section.timeouts for _, section in sections if section.timeouts is not None), None) or Timeouts()
-        )
-        resolvers = next((list(section.resolvers) for _, section in sections if section.resolvers), [])
+        # The shortest wait any document gives, and the resolvers every document that names some names.
+        waits = [section.timeouts for _, section in sections if section.timeouts is not None] or [Timeouts()]
+        naming = [section.resolvers for _, section in sections if section.resolvers]
+        resolvers = [name for name in naming[0] if all(name in others for others in naming[1:])] if naming else []
+        if answer == "defer" and naming and not resolvers:
+            answer = "deny"
+            sentence = f"{action.title}: leave it to me — no resolver is one that every policy in force names"
         decision = {
             "allow": MODIFY if modifications else ALLOW,
             "step_up": STEP_UP,
@@ -558,10 +603,10 @@ class Mediator:
             grant = self._grant(receipt_id, proposed_action, context, now)
             extra["grant"] = grant
         elif decision == STEP_UP:
-            timeout = timeouts.step_up_seconds
+            timeout = min(each.step_up_seconds for each in waits)
             extra["step_up"] = {"expires_at": (now + timedelta(seconds=timeout)).isoformat(timespec="milliseconds")}
         elif decision == DEFER:
-            timeout = timeouts.defer_seconds
+            timeout = min(each.defer_seconds for each in waits)
             deferral = new_deferral(
                 uuid.uuid4().hex,
                 session=self.session_id,
@@ -589,7 +634,7 @@ class Mediator:
             extra["context_rule"] = context_rule
         if modifications:
             extra["modifications"] = list(modifications)
-        if intent is not None and self.context.intent and drift is not None and distance is not None:
+        if drift is not None and distance is not None:
             extra["intent"] = {
                 "digest": digest(self.context.intent),
                 "distance_permille": round(distance * 1000),
@@ -619,6 +664,7 @@ class Mediator:
             deferral=deferral,
             timeout_seconds=timeout,
             classification=classification,
+            soft_limits=found.soft_limits if decision in (STEP_UP, DEFER) else (),
         )
 
     # -- resolving -----------------------------------------------------------
@@ -631,8 +677,15 @@ class Mediator:
         by: str | None = None,
         context: Context,
         policies: Sequence[Policy],
+        counted: bool = False,
     ) -> Outcome:
-        """A step-up answered: approved, declined, or — ``None`` — left without an answer in time (a DENY)."""
+        """A step-up answered: approved, declined, or — ``None`` — left without an answer in time (a DENY).
+
+        A yes never lifts a hard limit: the limits are read again over
+        ``context.state`` as it is now, since other calls may have run while
+        this one waited. The host counts what goes on at once, with nothing
+        awaited in between; ``counted`` says it already has.
+        """
         if outcome.decision != STEP_UP:
             raise ValueError("only a step-up is answered this way")
         method = "timeout" if approved is None else "person"
@@ -642,7 +695,7 @@ class Mediator:
             "method": method,
             "at": self.clock().isoformat(timespec="milliseconds"),
         }
-        return self._resolved(outcome, resolution, context, policies, kind="step_up")
+        return self._resolved(outcome, resolution, context, policies, kind="step_up", counted=counted)
 
     def deferral_resolved(
         self,
@@ -651,6 +704,7 @@ class Mediator:
         *,
         context: Context,
         policies: Sequence[Policy],
+        counted: bool = False,
     ) -> Outcome:
         """A deferral resolved, by a resolver or by its time running out: the final decision and its receipt.
 
@@ -660,6 +714,8 @@ class Mediator:
         its receipt) and its resolution one a resolver the policy names gave,
         or the Shield's own on a timeout. ``deferral``, when given, only has
         to name the same deferral: a row of another one is refused.
+
+        The hard limits are read again, as :meth:`step_up_resolved` reads them.
         """
         if outcome.decision != DEFER or outcome.deferral is None:
             raise ValueError("only a deferral is resolved this way")
@@ -686,24 +742,45 @@ class Mediator:
                 f"{resolution.get('by')} may not resolve the deferral {made['id']}: its policy names "
                 f"{', '.join(resolvers)}"
             )
-        return self._resolved(outcome, dict(resolution), context, policies, kind="deferral")
+        return self._resolved(outcome, dict(resolution), context, policies, kind="deferral", counted=counted)
 
     async def await_deferral(
-        self, outcome: Outcome, *, context: Context, policies: Sequence[Policy], poll_seconds: float = 0.5
+        self,
+        outcome: Outcome,
+        *,
+        context: Context,
+        policies: Sequence[Policy],
+        poll_seconds: float = 0.5,
+        counted: bool = False,
     ) -> Outcome:
         """Wait for a deferral's resolution; its time running out is a DENY."""
         if outcome.deferral is None:
             raise ValueError("the outcome is not a deferral")
         resolved = await wait_for(self.deferrals, str(outcome.deferral["id"]), poll_seconds=poll_seconds)
-        return self.deferral_resolved(outcome, resolved, context=context, policies=policies)
+        return self.deferral_resolved(outcome, resolved, context=context, policies=policies, counted=counted)
 
     def _resolved(
-        self, outcome: Outcome, resolution: dict[str, Any], context: Context, policies: Sequence[Policy], *, kind: str
+        self,
+        outcome: Outcome,
+        resolution: dict[str, Any],
+        context: Context,
+        policies: Sequence[Policy],
+        *,
+        kind: str,
+        counted: bool,
     ) -> Outcome:
+        over = None
+        if resolution["outcome"] == "allow":
+            over = hard_limit_reached(outcome.action, context.state, policies, counted=counted)
+            if over is not None:
+                said_yes = {"outcome": "deny", "by": "shield", "method": "limit", "allowed_by": resolution["by"]}
+                resolution = {**resolution, **said_yes}
         goes_on = resolution["outcome"] == "allow"
         decision = (MODIFY if outcome.modifications else ALLOW) if goes_on else DENY
         who = resolution["by"]
-        if resolution["method"] == "timeout":
+        if over is not None:
+            sentence = over.sentence
+        elif resolution["method"] == "timeout":
             sentence = f"{outcome.original.title}: leave it to me — nobody answered in time"
         elif goes_on:
             sentence = f"{outcome.original.title}: do it — {who} allowed it"
@@ -732,7 +809,7 @@ class Mediator:
                 sentence,
                 outcome.original,
                 outcome.action,
-                outcome.base,
+                over or outcome.base,
                 policies,
                 extra=extra,
                 receipt_id=receipt_id,
@@ -744,6 +821,7 @@ class Mediator:
             outcome,
             decision=decision,
             sentence=sentence,
+            base=over or outcome.base,
             receipt=receipt,
             grant=grant,
             timeout_seconds=None,

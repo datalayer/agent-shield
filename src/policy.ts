@@ -106,7 +106,8 @@ export const LIMIT_WORDS: Record<LimitName, string> = {
 /** Whose key may run a harness. */
 export const CREDENTIALS = ['account', 'platform', 'either'] as const satisfies readonly Credentials[];
 
-export type DecidedBy = 'rule' | 'limit' | 'network' | 'default' | 'authorizer' | 'dogwood';
+/** What decided: `network` a list of hosts, `mcp` a list of MCP servers. */
+export type DecidedBy = 'rule' | 'limit' | 'network' | 'mcp' | 'default' | 'authorizer' | 'dogwood';
 
 export interface Decision {
   verdict: Verdict;
@@ -117,6 +118,15 @@ export interface Decision {
   counted?: boolean;
   /** What the dogwood set answered: permit, deny, or deny (log only) with its sentence. */
   temporal?: string | null;
+  /** The soft limits the call crosses that nobody said yes to yet: a yes to it is a yes to them. */
+  soft_limits?: readonly SoftLimit[];
+}
+
+/** A soft limit a call crosses: the document that sets it (its scope and its two thresholds), its name, what is asked. */
+export interface SoftLimit {
+  document: string;
+  limit: string;
+  sentence: string;
 }
 
 /** The words of a decision, for a row or a card: the verdict's words and where it came from. */

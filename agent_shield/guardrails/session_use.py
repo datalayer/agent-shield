@@ -1,0 +1,204 @@
+# Copyright (c) 2025-2026 Datalayer, Inc.
+#
+# BSD 3-Clause License
+
+"""What each session did so far: what the limits and the rules in time of every level read.
+
+A host keeps one :class:`SessionUses`, and decides every call of a session
+with the :class:`SessionUse` it finds there — by session and by agent, so
+that an agent made again while a session runs goes on from what was done. It
+is counters, the soft limits a person said yes to, the labels of the
+session's context, and its events. None of it starts again from nothing:
+
+- **the counters, the yeses and the labels** (about two kilobytes) stay until
+  the host forgets the session (:meth:`SessionUses.forget`): nothing else lets
+  them go, since a counter dropped is a limit reset. A host that never
+  forgets a session keeps them all; ``len`` says how many. They go with a
+  session when it is paused, and are given back when it is resumed, here or
+  elsewhere (:meth:`SessionUses.carried`, :meth:`SessionUses.restore`);
+- **the events** are the ``SESSIONS_HELD`` latest sessions'. One session's are
+  bounded by :class:`~agent_shield.policy.temporal.EventLog`: 10,000 events,
+  each call's arguments and result at most 4,096 characters, or their digest.
+  A session whose events are let go, or that is resumed, is refused by the
+  rules in time that read back to then, in a sentence, until their window has
+  passed.
+
+Finding a session's costs the same however many are kept, and asks nothing.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from agent_shield.aarm.context import BUILT_IN_LABELS
+from agent_shield.guardrails.budget import BudgetState
+from agent_shield.policy.decide import LimitState
+from agent_shield.policy.temporal import EventLog
+
+#: How many sessions keep their events and their mediator: the latest used.
+SESSIONS_HELD = 1024
+
+#: The labels the Shield itself gives for what a session did, beside
+#: ``BUILT_IN_LABELS``. A host's own can open something (``confirmed:<what>``).
+_DID = ("did:", "tool:")
+
+#: The counters a session carries when it is paused; a terminal does not outlive it.
+_COUNTERS = ("tool_calls", "bytes_written", "model_tokens", "spend")
+
+
+@dataclass
+class SessionUse:
+    """What one agent did in one session."""
+
+    limits: LimitState = field(default_factory=LimitState)
+    """The counters, and in ``soft_asked`` the limits a person said yes to
+    (``LimitState.said_yes``)."""
+
+    history: EventLog = field(default_factory=EventLog)
+    labels: set[str] = field(default_factory=set)
+    model: BudgetState = field(init=False)
+    mediator: tuple[Any, Any] | None = None
+    """The session's mediator, and who made it: the host's to keep here, let go with the events."""
+
+    def __post_init__(self) -> None:
+        """Count the model's requests in the same counters."""
+        self.model = BudgetState(limits=self.limits)
+
+    def until(self) -> datetime | None:
+        """The moment of its latest event, held or let go; ``None`` while it did nothing."""
+        return self.history.events[-1].at if self.history.events else self.history.lost
+
+    def let_events_go(self, until: datetime | None = None) -> None:
+        """Hold no event up to ``until``, its latest unsaid: rules in time that read back to it refuse."""
+        lost = until or self.until()
+        self.history = EventLog()
+        self.history.lost = lost
+        self.mediator = None
+
+    def as_value(self) -> dict[str, Any]:
+        """Give what it carries when its session is paused; ``{}`` for nothing done."""
+        until = self.until()
+        found = {
+            **{name: getattr(self.limits, name) for name in _COUNTERS},
+            "asked": sorted(list(each) for each in self.limits.soft_asked),
+            "labels": sorted(self.labels),
+            "last_tokens": self.model.last_tokens,
+            "last_credits": self.model.last_credits,
+            "usd_pending": self.model.usd_pending,
+            "unpriced": self.model.unpriced,
+            "until": until.isoformat() if until is not None else "",
+        }
+        return {name: value for name, value in found.items() if value}
+
+    def take(self, value: Mapping[str, Any]) -> None:
+        """Take what a session carried: never less than what is known of it here."""
+        for name in _COUNTERS:
+            known = getattr(self.limits, name)
+            setattr(self.limits, name, max(known, int(value.get(name) or 0)))
+        self.limits.soft_asked.update((str(document), str(name)) for document, name in value.get("asked") or ())
+        self.labels.update(str(label) for label in value.get("labels") or ())
+        model = self.model
+        model.last_tokens = max(model.last_tokens, int(value.get("last_tokens") or 0))
+        model.last_credits = max(model.last_credits, int(value.get("last_credits") or 0))
+        model.usd_pending = max(model.usd_pending, float(value.get("usd_pending") or 0.0))
+        model.unpriced = model.unpriced or str(value.get("unpriced") or "")
+        if value.get("until"):
+            until, known = datetime.fromisoformat(str(value["until"])), self.until()
+            if known is None or known < until:
+                self.let_events_go(until)
+
+
+class SessionUses:
+    """What every session did, by session then by agent."""
+
+    def __init__(self) -> None:
+        self._uses: dict[str, dict[str, SessionUse]] = {}
+        #: Those with their events, the latest used last.
+        self._whole: OrderedDict[tuple[str, str], SessionUse] = OrderedDict()
+
+    def __len__(self) -> int:
+        """How many sessions something is kept of."""
+        return len(self._uses)
+
+    def __contains__(self, session: str) -> bool:
+        """Whether anything is known of a session."""
+        return session in self._uses
+
+    def of(self, session: str, agent: str = "") -> SessionUse:
+        """What an agent did in a session so far."""
+        agents = self._uses.setdefault(session, {})
+        use = agents.get(agent)
+        if use is None:
+            use = agents[agent] = SessionUse()
+        self._whole[(session, agent)] = use
+        self._whole.move_to_end((session, agent))
+        while len(self._whole) > SESSIONS_HELD:
+            self._whole.popitem(last=False)[1].let_events_go()
+        return use
+
+    def forget(self, session: str) -> None:
+        """Keep nothing of a session: it ended, or was deleted."""
+        for agent in self._uses.pop(session, {}):
+            self._whole.pop((session, agent), None)
+
+    def clear(self) -> None:
+        """Keep nothing of any session (a test)."""
+        self._uses.clear()
+        self._whole.clear()
+
+    def carried(self, session: str, agent: str) -> dict[str, Any]:
+        """Give what a session carries when it is paused, by agent; the session's own ``agent`` is ``""``."""
+        found = {"" if name == agent else name: use.as_value() for name, use in self._uses.get(session, {}).items()}
+        return {name: value for name, value in found.items() if value}
+
+    def restore(self, session: str, agent: str, carried: Mapping[str, Mapping[str, Any]]) -> None:
+        """Give a session resumed what it carried; ``agent`` is its own agent here."""
+        for name, value in carried.items():
+            self.of(session, name or agent).take(value)
+
+
+def _counted(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        return {}
+    found: dict[str, Any] = {
+        name: value[name]
+        for name in (*_COUNTERS, "last_tokens", "last_credits")
+        if type(value.get(name)) is int and value[name] > 0
+    }
+    labels = value.get("labels")
+    if isinstance(labels, (list, tuple)):
+        did = {
+            label for label in labels if isinstance(label, str) and (label in BUILT_IN_LABELS or label.startswith(_DID))
+        }
+        if did:
+            found["labels"] = sorted(did)
+    try:
+        until = datetime.fromisoformat(str(value.get("until") or ""))
+    except ValueError:
+        return found
+    if until.tzinfo is not None:
+        found["until"] = until.isoformat()
+    return found
+
+
+def counted_by(carried: Any) -> dict[str, Any]:
+    """What a session carried, of an export: its counts and what it did, never a yes.
+
+    The one rule for every import. An export is a file its person can write,
+    and the credential a whole host's sessions are imported with may be one
+    the agent's own code can read. The counters, the moment of the latest
+    event and the labels of what the session did are taken: they only hold it
+    to more. A yes to a soft limit, and a host's own label, which can stand
+    for one (``confirmed:<what>``), are not: the person is asked again.
+    """
+    if not isinstance(carried, Mapping):
+        return {}
+    found = {str(agent): _counted(value) for agent, value in carried.items()}
+    return {agent: value for agent, value in found.items() if value}
+
+
+__all__ = ["SESSIONS_HELD", "SessionUse", "SessionUses", "counted_by"]

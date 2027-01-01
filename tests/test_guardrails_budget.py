@@ -42,7 +42,9 @@ def test_the_last_request_is_what_the_next_is_expected_to_cost() -> None:
     asked = state.decide([TOKENS], session="s-1")
     assert asked.verdict == "ask" and asked.rule == "model_tokens" and asked.scope == "organization"
     assert "1000" in asked.sentence
-    state.asked(asked)
+    # Asked is not a yes: the next is asked about too, until somebody says it.
+    assert state.decide([TOKENS]).verdict == "ask"
+    state.said_yes(asked)
     assert state.decide([TOKENS]).verdict == "allow"
     state.spent(600, usd=0.0)
     # 1,200 spent and 600 expected: at 1,800, still under the hard limit.

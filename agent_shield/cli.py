@@ -33,6 +33,7 @@ import sys
 import time
 import urllib.request
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -254,14 +255,15 @@ def _with_dogwood(loaded: list[LoadedPolicy], path: Path, mode: str) -> list[Loa
     say(
         f"agent-shield: the dogwood set {path} is {'enforced' if mode == 'enforce' else 'recorded, log only'} in the {first.policy.scope} document for this run"
     )
-    return [LoadedPolicy(first.policy.model_copy(update={"dogwood": section}), f"{first.origin} + {path}"), *rest]
+    guarded = first.policy.model_copy(update={"dogwood": section})
+    return [replace(first, policy=guarded, origin=f"{first.origin} + {path}"), *rest]
 
 
 def _pap_lending(companies: list[str], policies: list) -> Callable[[], Sequence[Any]] | None:
     """What lends the gateway's PAP toolsets, or ``None``; refused before the agent starts.
 
     Local-only, PAP is refused in :func:`pap_sentence`'s words; registered, each
-    company's server must be named on the strictest policy's ``mcp.allow`` —
+    company's server must be named on every ``mcp.allow`` list in force —
     a flag never lends what the policy does not.
     """
     if not companies:

@@ -1,0 +1,598 @@
+# Copyright (c) 2025-2026 Datalayer, Inc.
+#
+# BSD 3-Clause License
+
+"""Every level of the policy is enforced on every call, and only ever tightens.
+
+The organization's, a team's and the agent's own document each decide alone
+what the agent's rules decided, in the engine, in the mediator, in the
+decision API and in front of a native agent: the strictest of them all
+stands, whichever level said it, and no yes lifts a hard limit.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from dataclasses import replace
+from itertools import product
+from pathlib import Path
+from typing import Any
+
+import pytest
+from acp.schema import AllowedOutcome, PermissionOption, RequestPermissionResponse, ToolCallUpdate
+
+from agent_shield.aarm import AgentIdentity, LocalSigner, Mediator, MemoryDeferrals, ReceiptLog
+from agent_shield.acp.proxy import RequestError, ShieldProxy, lend_mcp_servers
+from agent_shield.acp.workspace import Workspace
+from agent_shield.approvals import Answer, definition_hash
+from agent_shield.audit import AuditLog
+from agent_shield.decision import AgentSnapshot, Decision, SessionSnapshot, Shield, ToolCall
+from agent_shield.guardrails.session_use import SessionUses
+from agent_shield.policy import (
+    Action,
+    Authorization,
+    Context,
+    Dogwood,
+    Limits,
+    LimitState,
+    LoadedPolicy,
+    Mcp,
+    Network,
+    PlatformDefault,
+    Policy,
+    PolicyWidens,
+    Rule,
+    Threshold,
+    decide,
+    default_policy,
+    hard_limit_reached,
+    host_refusal,
+    servers_lent,
+    unseen_refusal,
+)
+from agent_shield.policy.aarm import Aarm, ContextRule, Drift, Intent, Timeouts
+from agent_shield.rules import ActionTables, PlainConnection, PlainRule, PlainSpec
+
+from .fixtures.approvals_fixture import ANA
+from .fixtures.rules_fixture import Server
+
+VERDICTS = ("allow", "ask", "deny")
+SCOPES = ("organization", "team", "session")
+BEHAVIOUR = {"allow": "do_it", "ask": "ask_first", "deny": "leave_to_me"}
+READS = Action(kind="tool", title="Read", tool="mail___read", **{"class": "read"})
+
+
+def strictest(*verdicts: str) -> str:
+    return max(verdicts, key=VERDICTS.index)
+
+
+def level(scope: str, verdict: str | None = None, **fields: Any) -> Policy:
+    rules = [Rule(name=f"the {scope}'s", decision=verdict, classes=["read"])] if verdict else []
+    return Policy(scope=scope, rules=rules, **fields)
+
+
+def calls(soft: int, hard: int) -> Limits:
+    return Limits(tool_calls=Threshold(soft=soft, hard=hard))
+
+
+def context_rule(decision: str, **fields: Any) -> Aarm:
+    return Aarm(context=[ContextRule(name=f"{decision} it", decision=decision, after=["ready"], **fields)])
+
+
+class Desk:
+    """An agent whose rule on reading is one verdict, decided by the Shield under the documents in force."""
+
+    def __init__(self, tmp_path: Path, verdict: str, *documents: Policy, authorize: Any = None, **session: Any) -> None:
+        signer, log = LocalSigner(tmp_path / "key"), ReceiptLog(tmp_path / "receipts.jsonl", persist=False)
+        self.shield = Shield(signer=lambda: signer, receipts=lambda: log, authorize=authorize)
+        rules = [PlainRule("Read", ["read", "write"], BEHAVIOUR[verdict])]
+        self.agent = AgentSnapshot(
+            uid="a",
+            spec=PlainSpec(mcp_servers=[PlainConnection("mail"), PlainConnection("search")], rules=rules),
+            tables=ActionTables(
+                servers={"mail": Server(tools={"read": ["read"], "draft": ["write"]}), "search": Server(["read"])},
+                backend={"open_page": ["read"]},
+            ),
+        )
+        self.session = SessionSnapshot(uid="s", documents=documents, **session)
+
+    async def call(self, name: str = "read", server: str | None = "mail", **fields: Any) -> Decision:
+        said = {"principal": ANA, "run_as": "ana", "agent": self.agent, "session": self.session}
+        call = ToolCall(name=name, server=server, definition=definition_hash({"name": name}), **fields)
+        await self.shield.ready(**said, call=call)
+        return self.shield.decide(**said, call=call)
+
+    async def answered(self, decision: Decision, approved: bool = True) -> Decision:
+        return await self.shield.settle(decision, Answer(approved=approved, by=ANA))
+
+    async def verdicts(self, times: int, approved: bool = True, **fields: Any) -> list[str]:
+        """What was decided of as many calls, each that asks answered."""
+        found = []
+        for _ in range(times):
+            decision = await self.call(**fields)
+            found.append(decision.verdict)
+            if decision.waits:
+                await self.answered(decision, approved)
+        return found
+
+
+# --- each level, and the agent's rules -------------------------------------------------
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+@pytest.mark.parametrize(("document", "rules"), list(product(VERDICTS, VERDICTS)))
+async def test_the_strictest_of_a_level_and_the_agents_rules_stands(tmp_path, scope, document, rules):
+    decision = await Desk(tmp_path, rules, level(scope, document)).call()
+    assert decision.verdict == strictest(document, rules)
+    assert decision.receipt is not None
+
+
+@pytest.mark.parametrize(("higher", "lower"), list(product(VERDICTS, VERDICTS)))
+@pytest.mark.parametrize(
+    "scopes", [("organization", "team"), ("organization", "session"), ("team", "session"), ("team", "team")]
+)
+async def test_the_strictest_of_two_levels_stands(tmp_path, scopes, higher, lower):
+    desk = Desk(tmp_path, "allow", level(scopes[0], higher), level(scopes[1], lower))
+    assert (await desk.call()).verdict == strictest(higher, lower)
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+@pytest.mark.parametrize("rules", ("ask", "deny"))
+async def test_no_context_rule_of_a_level_lifts_what_another_says(tmp_path, scope, rules):
+    lifts = Aarm(context=[ContextRule(name="let it", decision="allow", after=["shield:decision"])])
+    assert (await Desk(tmp_path, rules, level(scope, aarm=lifts)).call()).verdict == rules
+    other = level("team", rules)
+    assert (await Desk(tmp_path, "allow", level(scope, aarm=lifts), other).call()).verdict == rules
+
+
+def mediated(*policies: Policy, state: LimitState | None = None, **fields: Any) -> Any:
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    mediator.carry("ready")
+    return mediator.evaluate(
+        READS.model_copy(update=fields), Context(workspace="/w", state=state or LimitState()), policies
+    )
+
+
+@pytest.mark.parametrize("answer", ("allow", "step_up", "defer", "deny"))
+def test_a_context_rule_speaks_for_its_own_document_alone(answer):
+    decided = {"allow": "ALLOW", "step_up": "STEP_UP", "defer": "DEFER", "deny": "DENY"}
+    # In place of the rules of the document it is written in.
+    own = level("team", "ask", aarm=context_rule(answer))
+    assert mediated(own).decision == decided[answer]
+    # Beside every other document, whose answer stands when it is stricter.
+    refused = mediated(own, level("session", "deny"))
+    assert refused.decision == "DENY"
+    asked = mediated(level("organization", "ask"), own)
+    assert asked.decision == (decided[answer] if answer != "allow" else "STEP_UP")
+
+
+def test_a_context_rule_lifts_no_limit():
+    own = level("session", "ask", aarm=context_rule("allow"), limits=calls(1, 2))
+    assert mediated(own).decision == "ALLOW"
+    warned = mediated(own, state=LimitState(tool_calls=1))
+    assert warned.decision == "STEP_UP" and "soft limit of 1" in warned.sentence and len(warned.soft_limits) == 1
+    assert mediated(own, state=LimitState(tool_calls=2)).decision == "DENY"
+
+
+def test_each_documents_context_rules_are_read_on_their_own():
+    both = Aarm(
+        context=[
+            ContextRule(name="yes", decision="allow", after=["ready"]),
+            ContextRule(name="no", decision="deny", after=["ready"]),
+        ]
+    )
+    assert mediated(level("team", aarm=both)).decision == "DEFER"
+    # Two documents that disagree are two levels: the strictest stands.
+    apart = [level("team", aarm=context_rule("allow")), level("session", aarm=context_rule("deny"))]
+    assert mediated(*apart).decision == "DENY"
+
+
+def test_the_shortest_wait_and_the_resolvers_every_document_names():
+    def waits(scope: str, seconds: int, *resolvers: str) -> Policy:
+        return level(
+            scope,
+            aarm=Aarm(
+                context=context_rule("defer").context,
+                timeouts=Timeouts(step_up_seconds=seconds, defer_seconds=seconds),
+                resolvers=list(resolvers),
+            ),
+        )
+
+    held = mediated(waits("organization", 90, "security", "owner"), waits("team", 30, "owner", "lead"))
+    assert held.decision == "DEFER" and held.timeout_seconds == 30 and held.deferral["resolvers"] == ["owner"]
+    nobody = mediated(waits("organization", 90, "security"), waits("team", 30, "lead"))
+    assert nobody.decision == "DENY" and "no resolver is one that every policy in force names" in nobody.sentence
+
+
+def test_the_drift_of_every_document_is_read():
+    def drifts(scope: str, soft: float, hard: float) -> Policy:
+        return level(scope, "allow", aarm=Aarm(intent=Intent(drift=Drift(soft=soft, hard=hard), window=3)))
+
+    def drifted(*policies: Policy) -> str:
+        mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"), distance=lambda *_: 0.5)
+        mediator.state_intent("read my mail")
+        return mediator.evaluate(READS, Context(workspace="/w"), policies).decision
+
+    loose, asks, holds = drifts("organization", 0.9, 1.0), drifts("team", 0.4, 0.9), drifts("session", 0.2, 0.4)
+    assert drifted(loose) == "ALLOW"
+    assert drifted(loose, asks) == drifted(asks, loose) == "STEP_UP"
+    assert drifted(loose, asks, holds) == "DEFER"
+
+
+# --- the platform's default, beneath ------------------------------------------------------
+
+
+def test_the_platforms_default_is_read_only_where_no_level_speaks():
+    context = Context(workspace="/w")
+    runs = Action(kind="execute", title="ls", command="ls", **{"class": "execute"})
+    assert decide(runs, context, [default_policy()]).verdict == "ask"
+    allows = Policy(scope="session", rules=[Rule(name="ls", decision="allow", commands=["^ls$"])])
+    assert decide(runs, context, [allows, default_policy()]).verdict == "allow"
+    # Another command is the default's to answer, and what it limits holds all the same.
+    other = runs.model_copy(update={"command": "make"})
+    assert decide(other, context, [allows, default_policy()]).verdict == "ask"
+    full = Context(workspace="/w", state=LimitState(tool_calls=200))
+    assert decide(runs, full, [allows, default_policy()]).verdict == "deny"
+    # Known by what it is, never by what it says: the same words in a document are a level.
+    said = Policy.model_validate(default_policy().model_dump())
+    assert not isinstance(said, PlatformDefault)
+    assert decide(runs, context, [allows, said]).verdict == "ask"
+    assert isinstance(default_policy().model_copy(update={"rules": []}), PlatformDefault)
+
+
+# --- limits -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+async def test_a_levels_limit_counts_the_sessions_calls(tmp_path, scope):
+    desk = Desk(tmp_path, "allow", level("organization", "allow"), level(scope, limits=calls(1, 2)))
+    assert await desk.verdicts(4) == ["allow", "ask", "deny", "deny"]
+
+
+async def test_a_wider_levels_warning_does_not_stand_for_a_limit_reached(tmp_path):
+    documents = [level("organization", limits=calls(0, 9)), level("session", limits=calls(0, 0))]
+    assert (await Desk(tmp_path, "allow", *documents).call()).verdict == "deny"
+
+
+async def test_a_soft_limit_is_asked_about_until_the_person_says_yes(tmp_path):
+    warned = level("session", limits=calls(0, 9))
+    desk = Desk(tmp_path, "allow", warned)
+    assert await desk.verdicts(2, approved=False) == ["ask", "ask"]
+    # With nobody to ask, it stays to be asked about.
+    alone = replace(desk.session, attended=False)
+    desk.session, attended = alone, desk.session
+    assert (await desk.call()).verdict == "deny"
+    desk.session = attended
+    assert await desk.verdicts(3) == ["ask", "allow", "allow"]
+
+
+async def test_two_warnings_are_each_asked_about_and_one_moved_is_asked_again(tmp_path):
+    desk = Desk(tmp_path, "allow", level("team", limits=calls(1, 9)), level("team", limits=calls(2, 9)))
+    assert await desk.verdicts(4) == ["allow", "ask", "ask", "allow"]
+    desk.session = replace(desk.session, documents=(level("team", limits=calls(3, 9)),))
+    assert await desk.verdicts(2) == ["ask", "allow"]
+
+
+async def test_one_question_names_every_warning_a_yes_is_to(tmp_path):
+    desk = Desk(tmp_path, "ask", level("team", limits=calls(0, 9)), level("team", limits=calls(0, 8)))
+    first = await desk.call()
+    assert "the hard limit is 9" in first.reason and "the hard limit is 8" in first.reason
+    assert first.approval is not None and first.approval.scope == "call"
+    await desk.answered(first)
+    second = await desk.call()
+    assert second.verdict == "ask" and "limit" not in second.reason
+
+
+def test_a_call_another_level_refuses_asks_nobody_of_the_limit_it_crosses():
+    refused = mediated(level("organization", limits=calls(0, 9)), level("team", "deny"))
+    assert refused.decision == "DENY" and refused.soft_limits == ()
+
+
+# --- a yes never lifts a hard limit ------------------------------------------------------
+
+
+def test_a_hard_limit_is_read_with_the_counters_of_now():
+    policies = [level("organization"), level("team", limits=calls(0, 1))]
+    assert hard_limit_reached(READS, LimitState(), policies) is None
+    reached = hard_limit_reached(READS, LimitState(tool_calls=1), policies)
+    assert reached is not None and reached.verdict == "deny" and reached.scope == "team"
+    assert "over the hard limit of 1" in reached.sentence
+    # A call counted already is not counted twice.
+    assert hard_limit_reached(READS, LimitState(tool_calls=1), policies, counted=True) is None
+    assert hard_limit_reached(READS, LimitState(tool_calls=2), policies, counted=True) is not None
+
+
+@pytest.mark.parametrize("rules", ("allow", "ask"))
+async def test_two_calls_approved_together_do_not_both_take_the_last_place(tmp_path, rules):
+    desk = Desk(tmp_path, rules, level("organization", limits=calls(0, 1)))
+    first, second = await desk.call(call_id="1"), await desk.call(call_id="2")
+    assert (first.verdict, second.verdict) == ("ask", "ask")
+    settled = await asyncio.gather(desk.answered(first), desk.answered(second))
+    assert sorted(one.verdict for one in settled) == ["allow", "deny"]
+    refused = next(one for one in settled if one.verdict == "deny")
+    assert refused.by == "policy" and "over the hard limit of 1" in refused.reason
+    assert refused.receipt["decision"] == "DENY" and refused.receipt["resolution"]["method"] == "limit"
+    assert refused.receipt["resolution"]["allowed_by"] == "person:ana"
+    assert first._held.state.limits.tool_calls == 1
+
+
+async def test_two_deferrals_resolved_together_do_not_either(tmp_path):
+    holds = Aarm(context=[ContextRule(name="hold", decision="defer", after=["shield:decision"])])
+    desk = Desk(tmp_path, "allow", level("team", aarm=holds, limits=calls(1, 1)))
+    waiting = [await desk.call(call_id=name) for name in "12"]
+    assert [one.verdict for one in waiting] == ["defer", "defer"]
+    for one in waiting:
+        one._held.mediator.deferrals.resolve(one.deferral["id"], "allow", by="ana", method="person")
+    settled = [await desk.shield.settle(one, one.deferral) for one in waiting]
+    assert [one.verdict for one in settled] == ["allow", "deny"]
+
+
+OPTIONS = [
+    PermissionOption(option_id="allow", name="Allow", kind="allow_once"),
+    PermissionOption(option_id="always", name="Always", kind="allow_always"),
+    PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
+]
+
+
+class Person:
+    """The client: answers as told, once as many questions wait as it waits for."""
+
+    def __init__(self, answer: str = "allow", together: int = 1) -> None:
+        self.answer, self.together = answer, together
+        self.asked: list[str] = []
+        self.told: list[str] = []
+        self.all = asyncio.Event()
+
+    async def session_update(self, session_id: str, update: Any, **_: Any) -> None:
+        text = getattr(getattr(update, "content", None), "text", None)
+        if text:
+            self.told.append(text)
+
+    async def request_permission(self, options: Any, session_id: str, tool_call: Any, **_: Any) -> Any:
+        self.asked.append(tool_call.title)
+        if len(self.asked) >= self.together:
+            self.all.set()
+        await self.all.wait()
+        return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=self.answer))
+
+
+def proxied(tmp_path: Path, person: Person, *policies: Policy | LoadedPolicy) -> ShieldProxy:
+    proxy = ShieldProxy(
+        ["agent"],
+        policies=[p if isinstance(p, LoadedPolicy) else LoadedPolicy(p, "test") for p in policies],
+        audit=AuditLog(tmp_path / "audit.jsonl", persist=False),
+        deferrals=MemoryDeferrals(),
+    )
+    proxy._client = person
+    (tmp_path / "ws").mkdir()
+    proxy._open("s1", Workspace(tmp_path / "ws")).begin_turn()
+    return proxy
+
+
+async def permitted(proxy: ShieldProxy, call_id: str, command: str = "ls") -> str:
+    call = ToolCallUpdate(tool_call_id=call_id, title=command, kind="execute", raw_input={"command": command})
+    answer = await proxy.inner.request_permission(OPTIONS, "s1", call)
+    return getattr(answer.outcome, "option_id", None) or answer.outcome.outcome
+
+
+def anything(scope: str, verdict: str, **fields: Any) -> Policy:
+    return Policy(scope=scope, rules=[Rule(name=f"the {scope}'s", decision=verdict)], **fields)
+
+
+@pytest.mark.parametrize("answer", ("allow", "always"))
+async def test_a_native_agents_two_calls_approved_together_do_not_either(tmp_path, answer):
+    person = Person(answer, together=2)
+    proxy = proxied(tmp_path, person, anything("organization", "allow", limits=calls(0, 1)))
+    got = await asyncio.gather(permitted(proxy, "1", "ls"), permitted(proxy, "2", "pwd"))
+    assert person.asked == ["ls", "pwd"]
+    assert sorted(got) == sorted([answer, "reject"])
+    session = proxy.sessions["s1"]
+    assert session.state.tool_calls == 1 and len(session.session_rules) == (answer == "always")
+    assert any("over the hard limit of 1" in text for text in person.told)
+    assert session.failed is not None and "hard limit" in session.failed
+    assert [row["decision"] for row in proxy.receipts.rows()].count("DENY") == 1
+
+
+async def test_the_bytes_two_files_write_together_are_held_too(tmp_path):
+    person = Person(together=2)
+    written = Limits(bytes_written=Threshold(soft=0, hard=8))
+    proxy = proxied(tmp_path, person, anything("organization", "allow", limits=written))
+    root = proxy.sessions["s1"].workspace.root
+    ended = await asyncio.gather(
+        *(proxy.inner.write_text_file("12345", str(root / name), "s1") for name in "ab"), return_exceptions=True
+    )
+    refused = [one for one in ended if isinstance(one, RequestError)]
+    assert len(refused) == 1 and "over the hard limit of 8" in str(refused[0])
+    assert sorted(path.name for path in root.iterdir()) in (["a"], ["b"])
+
+
+async def test_an_action_allowed_unasked_takes_its_place_before_the_client_is_told(tmp_path):
+    proxy = proxied(tmp_path, Person(), anything("organization", "allow", limits=calls(1, 1)))
+    root = proxy.sessions["s1"].workspace.root
+    ended = await asyncio.gather(
+        *(proxy.inner.write_text_file("x", str(root / name), "s1") for name in "abc"), return_exceptions=True
+    )
+    assert sum(isinstance(one, RequestError) for one in ended) == 2
+    assert proxy.sessions["s1"].state.tool_calls == 1
+
+
+async def test_a_native_agent_is_asked_about_a_soft_limit_until_the_person_says_yes(tmp_path):
+    person = Person("reject")
+    proxy = proxied(tmp_path, person, anything("organization", "allow", limits=calls(0, 9)))
+    assert await permitted(proxy, "1") == "reject"
+    # A call refused is not one the session made.
+    assert proxy.sessions["s1"].state.tool_calls == 0
+    person.answer = "allow"
+    assert await permitted(proxy, "2") == "allow"
+    assert await permitted(proxy, "3") == "allow"
+    assert len(person.asked) == 2 and proxy.sessions["s1"].state.tool_calls == 2
+
+
+async def test_a_deferral_resolved_is_held_to_the_documents_of_now(tmp_path):
+    holds = Aarm(context=[ContextRule(name="hold", decision="defer", after=["ready"])])
+    person = Person()
+    proxy = proxied(tmp_path, person, anything("organization", "allow", aarm=holds, limits=calls(8, 9)))
+    session = proxy.sessions["s1"]
+    session.mediator.carry("ready")
+    waiting = asyncio.create_task(permitted(proxy, "1"))
+    while not person.told:
+        await asyncio.sleep(0.01)
+    tightened = anything("organization", "allow", aarm=holds, limits=calls(0, 0))
+    proxy.replace_policies([LoadedPolicy(tightened, "test")])
+    (held,) = [outcome.deferral for outcome in session.outcomes.values()]
+    proxy.deferrals.resolve(held["id"], "allow", by="ana", method="person")
+    assert await waiting == "reject" and session.state.tool_calls == 0
+
+
+def test_a_native_agent_is_decided_on_the_events_its_host_still_holds(tmp_path):
+    proxy = proxied(tmp_path, Person(), anything("organization", "allow"))
+    session, uses = proxy.sessions["s1"], SessionUses()
+    session.use_from = lambda: uses.of("of the host", "a")
+    read: list[Any] = []
+    evaluate = session.mediator.evaluate
+
+    def spied(action: Action, context: Context, *args: Any, **options: Any) -> Any:
+        read.append(context.history)
+        return evaluate(action, context, *args, **options)
+
+    session.mediator.evaluate = spied
+    first = proxy.decide(session, READS, key="1")
+    proxy.count(session, READS, first, "1")
+    use = uses.of("of the host", "a")
+    assert use.limits.tool_calls == 1 and len(use.history.events) == 1
+    use.let_events_go()
+    assert use.history.lost is not None
+    # The very next call reads the log that says what was lost, and so does the end of the first.
+    proxy.decide(session, READS, key="2")
+    proxy.ended(session, "2", ok=True)
+    assert read[1] is use.history and read[1] is not read[0]
+    assert session.history is use.history and len(use.history.events) == 2
+
+
+# --- a person's own rules for a session -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("documents", "asked"),
+    [
+        ([default_policy()], 1),
+        ([LoadedPolicy(anything("session", "ask"), "my file", own=True)], 1),
+        # Another level asks: an *always* of the person's does not answer for it.
+        ([anything("organization", "ask"), default_policy()], 2),
+        ([anything("session", "ask"), default_policy()], 2),
+    ],
+)
+async def test_allow_always_holds_only_over_what_is_the_persons_own(tmp_path, documents, asked):
+    person = Person("always")
+    proxy = proxied(tmp_path, person, *documents)
+    for name in "12":
+        assert await permitted(proxy, name, "make") in ("always", "allow")
+    assert len(person.asked) == asked
+
+
+def test_a_rule_added_to_a_session_loosens_no_level(tmp_path):
+    proxy = proxied(tmp_path, Person(), anything("team", "ask"), default_policy())
+    with pytest.raises(PolicyWidens):
+        proxy.add_session_rule("s1", Rule(name="go", decision="allow", classes=["execute"]))
+    proxy.add_session_rule("s1", Rule(name="no", decision="deny", classes=["execute"]))
+    runs = Action(kind="execute", title="ls", command="ls", **{"class": "execute"})
+    assert proxy.decide(proxy.sessions["s1"], runs).verdict == "deny"
+
+
+# --- its servers, its hosts, the authorizer, its rules in time ------------------------------
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+async def test_a_level_lets_it_use_only_the_servers_it_lists(tmp_path, scope):
+    desk = Desk(tmp_path, "allow", level(scope, mcp=Mcp(allow=["search"])), level("team", "allow"))
+    refused = await desk.call()
+    assert refused.verdict == "deny" and "mail is not among the MCP servers" in refused.reason
+    assert (await desk.call("find", "search")).verdict == "allow"
+    # A tool of no server is no server's.
+    assert (await desk.call("open_page", None)).verdict == "allow"
+
+
+def test_a_native_agent_is_lent_the_servers_every_level_lists():
+    from types import SimpleNamespace
+
+    servers = [SimpleNamespace(name=name) for name in ("google-workspace", "tavily", "github")]
+    organization = level("organization", mcp=Mcp(allow=["Google-*", "tavily"]))
+    team = level("team", mcp=Mcp(allow=["google-workspace", "github"]))
+    for documents in ([organization, team, level("session")], [team, level("session"), organization]):
+        assert lend_mcp_servers(servers, documents) == ([servers[0]], ["tavily", "github"])
+    assert servers_lent([organization], ["tavily", "github"]) == ["tavily"]
+    # Nothing in common, or no list at all: none.
+    assert servers_lent([organization, level("session", mcp=Mcp(allow=["github"]))], ["tavily", "github"]) == []
+    assert servers_lent([level("team")], ["tavily"]) == []
+
+
+async def test_a_page_is_opened_only_on_the_hosts_every_level_lists(tmp_path):
+    documents = [
+        level("organization", network=Network(fetch=["*.example", "b.test"])),
+        level("session", network=Network(fetch=["a.example"])),
+    ]
+    desk = Desk(tmp_path, "allow", *documents)
+    assert (await desk.call("open_page", None, opens="https://a.example/x")).verdict == "allow"
+    refused = await desk.call("open_page", None, opens="https://b.test/")
+    assert refused.verdict == "deny" and "the session policy's fetch allow-list" in refused.reason
+    # A page reached by a link, outside any call.
+    assert host_refusal("A page", "https://a.example/", documents) is None
+    assert "session policy" in (host_refusal("A page", "https://b.test/", documents) or "")
+    assert "names no host" in (host_refusal("A page", "nowhere", documents) or "")
+    assert host_refusal("A page", "https://b.test/", [level("team"), default_policy()]) is None
+
+
+@pytest.mark.parametrize(
+    ("documents", "search", "fetch"),
+    [
+        ([], None, "no policy lists a host|names no host"),
+        ([level("organization", "allow"), default_policy()], None, None),
+        ([level("organization", "allow"), level("team", "ask")], "ask me first", "ask me first"),
+        ([level("organization", "allow"), level("team", "deny")], "leave it to me", "leave it to me"),
+        ([level("organization", "allow"), level("team", limits=calls(5, 9))], "the team policy limits", "limits"),
+        (
+            [level("organization", "allow"), level("session", network=Network(fetch=["a.example"]))],
+            None,
+            "lists the hosts",
+        ),
+        ([level("organization", "allow", authorize=["read"])], "no authorizer", "no authorizer"),
+    ],
+)
+def test_a_tool_whose_calls_nobody_sees_is_offered_only_where_no_level_holds_it(documents, search, fetch):
+    context = Context(workspace="/w")
+    for kind, expected in (("search", search), ("fetch", fetch)):
+        said = unseen_refusal(Action(kind=kind, title=f"`web_{kind}`", **{"class": "read"}), context, documents)
+        assert (said is None) if expected is None else re.search(expected, said or ""), said
+
+
+async def test_a_class_a_level_sends_to_the_authorizer_is_sent(tmp_path):
+    asked: list[Any] = []
+
+    def refuses(request: Any) -> Authorization:
+        asked.append(request)
+        return Authorization(verdict="deny", reason="not theirs", authorizer="iam")
+
+    desk = Desk(
+        tmp_path, "allow", level("organization", "allow"), level("session", authorize=["read"]), authorize=refuses
+    )
+    assert (await desk.call()).verdict == "deny"
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+async def test_a_levels_rules_in_time_read_what_the_session_did(tmp_path, scope):
+    action = 'Datalayer::Action::"search___find"'
+    once = f"""
+@id("all") permit (principal, action, resource);
+@id("searched once an hour") forbid (principal, action == {action}, resource)
+when temporal {{ formerly within 1h {action}::response{{ eventResource: resource }} }};
+"""
+    desk = Desk(tmp_path, "allow", level("organization", "allow"), level(scope, dogwood=Dogwood(policies=once)))
+    found = []
+    for name, server in (("read", "mail"), ("find", "search"), ("find", "search"), ("read", "mail")):
+        decision = await desk.call(name, server)
+        found.append(decision.verdict)
+        if decision.goes_on:
+            desk.shield.completed(decision, {"ok": True})
+    assert found == ["allow", "allow", "deny", "allow"]

@@ -60,6 +60,7 @@ interface Case {
   tool: string;
   arguments?: Record<string, unknown>;
   given_classes?: string[];
+  besides?: string[];
   behaviour: string;
   because: string;
   rule: string;
@@ -71,6 +72,7 @@ const CASES = JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'rules_cas
   tables: {
     servers: Record<string, ServerActions>;
     backend: Record<string, string[]>;
+    asks_first: string[];
     forwarding: (Forwarding & { server: string; tool: string })[];
   };
   specs: Record<string, RawSpec>;
@@ -84,6 +86,7 @@ const CASES = JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'rules_cas
 const TABLES: ActionTables = {
   servers: CASES.tables.servers,
   backend: CASES.tables.backend,
+  asksFirst: CASES.tables.asks_first,
   forwarding: Object.fromEntries(
     CASES.tables.forwarding.map(row => [
       `${row.server}.${row.tool}`,
@@ -122,7 +125,7 @@ const spec = (changes: Partial<RulesSpec> = {}): RulesSpec => ({
 });
 
 test('the fixture holds the rows this file is held to', () => {
-  assert.equal(CASES.cases.length, 38);
+  assert.equal(CASES.cases.length, 49);
   assert.equal(CASES.tool_behaviours.length, 3);
   assert.equal(CASES.switches.length, 7);
   assert.equal(CASES.patterns.length, 19);
@@ -132,6 +135,7 @@ CASES.cases.forEach((row, at) => {
   const said = [
     row.arguments ? `asked ${JSON.stringify(row.arguments)}` : '',
     row.given_classes ? `given ${JSON.stringify(row.given_classes)}` : '',
+    row.besides ? `besides ${JSON.stringify(row.besides)}` : '',
   ]
     .filter(Boolean)
     .join(', ');
@@ -139,6 +143,7 @@ CASES.cases.forEach((row, at) => {
     const decision = decisionFor(specNamed(row.spec), row.tool, TABLES, {
       arguments: row.arguments,
       classes: row.given_classes,
+      besides: row.besides,
     });
     assert.deepEqual(
       [decision.behaviour, decision.because, decision.rule, [...decision.classes]],
@@ -147,7 +152,11 @@ CASES.cases.forEach((row, at) => {
     assert.ok(decision.sentence.endsWith('.'));
     assert.equal(decision.sentence, decisionSentence(decision));
     assert.equal(
-      behaviourFor(specNamed(row.spec), row.tool, TABLES, { arguments: row.arguments, classes: row.given_classes }),
+      behaviourFor(specNamed(row.spec), row.tool, TABLES, {
+        arguments: row.arguments,
+        classes: row.given_classes,
+        besides: row.besides,
+      }),
       row.behaviour
     );
   });

@@ -25,6 +25,7 @@ from agent_shield.policy import (
     Limits,
     LimitState,
     Network,
+    PlatformDefault,
     Policy,
     PolicyRefused,
     Rule,
@@ -260,14 +261,16 @@ def test_a_wildcard_host_matches_subdomains_only(ctx):
     assert decide(action("fetch", url="https://github.com.evil.example/x"), ctx, [policy]).verdict == "deny"
 
 
-def test_the_strictest_scope_that_lists_any_host_decides_a_fetch(ctx):
+def test_a_fetch_reaches_only_what_every_document_listing_hosts_lists(ctx):
     org = Policy(scope="organization")
-    team = Policy(scope="team", network=Network(fetch=["pypi.org"]))
-    session = Policy(scope="session", network=Network(fetch=["evil.example"]))
+    team = Policy(scope="team", network=Network(fetch=["pypi.org", "docs.example"]))
+    session = Policy(scope="session", network=Network(fetch=["pypi.org", "evil.example"]))
     allowed = decide(action("fetch", url="https://pypi.org/x"), ctx, [session, org, team])
     assert (allowed.verdict, allowed.scope) == ("allow", "team")
     refused = decide(action("fetch", url="https://evil.example/x"), ctx, [session, org, team])
     assert (refused.verdict, refused.scope) == ("deny", "team")
+    refused = decide(action("fetch", url="https://docs.example/x"), ctx, [session, org, team])
+    assert (refused.verdict, refused.scope) == ("deny", "session")
 
 
 def test_a_fetch_with_no_host_is_refused(ctx):
@@ -379,7 +382,7 @@ def test_a_soft_limit_asks_once_then_lets_the_session_run_to_the_hard_one(ctx):
         decision = decide(act, ctx, [policy])
         verdicts.append(decision.verdict)
         if decision.decided_by == "limit" and decision.verdict == "ask":
-            ctx.state.soft_asked.add((decision.scope, decision.rule))
+            ctx.state.said_yes(decision.soft_limits)
         ctx.state.count(act, decision)
     assert verdicts == ["allow", "allow", "ask", "allow", "deny", "deny"]
     third = decide(act, Context(workspace="/w", state=LimitState(tool_calls=2)), [policy])
@@ -510,7 +513,9 @@ def test_the_default_policy_round_trips_through_yaml(tmp_path: Path):
     path = tmp_path / "agent-shield.yaml"
     path.write_text(dump_policy(default_policy()))
     loaded = load_policies(path)
-    assert loaded[0].policy == default_policy()
+    assert loaded[0].policy.model_dump() == default_policy().model_dump()
+    # Written in a person's file it is their own document, not the platform's default any more.
+    assert loaded[0].own and not isinstance(loaded[0].policy, PlatformDefault)
     assert "kinds: []" not in path.read_text()
 
 

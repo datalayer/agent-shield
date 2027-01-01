@@ -60,10 +60,18 @@ The order:
 5. the **mediator** (:mod:`agent_shield.aarm`) puts the result beside the
    documents in force — the organization's, the teams' — and what the
    session accumulated, **once for each class the call does**: the strictest
-   stands, and it writes the signed, chained receipt. What the agent's
-   Rules, a switch or a session rule ask is a floor no document lifts. What
-   a document asks is asked for that call alone, whether or not the agent's
-   own Rules ask as well.
+   stands, and it writes the signed, chained receipt. Every document is
+   read alone, and what the agent's own layers say is one of them: no
+   document lifts what another asks or refuses. What a document asks is
+   asked for that call alone, whether or not the agent's own Rules ask as
+   well.
+
+**Limits.** A document's soft limit asks until a person said yes to it, and
+no longer once they did. A hard limit is read when the call is decided and
+**again when it stops waiting** (:meth:`Shield.settle`), before it is
+counted and with nothing awaited between the two: of two calls approved
+together, the second reads what the first took. A yes never lifts a hard
+limit.
 
 **Fail closed.** Any error on the way — a rule that cannot be read, a
 snapshot that is missing, a mediator that cannot sign, an audit record that
@@ -223,9 +231,16 @@ class ToolCall:
     classes: Sequence[str] | None = None
     """What the call does, when the host knows better than the tables (a tool met at run time that says it)."""
 
+    besides: Sequence[str] = ()
+    """What the arguments of this call make the tool do more than ``classes``, which are then given: decided by
+    its class even under a rule that names the tool."""
+
     runs_code: bool = False
     resource: str | None = None
     """What an authorizer is asked about, as ``type:id``, when it is not the tool."""
+
+    opens: str | None = None
+    """The address the call opens, when the host knows it: held to the hosts the documents list."""
 
     approval_scope: str = TOOL
     """What approving it covers when the Rules ask: ``tool`` (the tool, for the rest of the session) or
@@ -549,6 +564,13 @@ def _held_key(
     return (principal.kind, principal.uid, run_as, agent, RELATIONS.get(action_class, action_class), kind, ident)
 
 
+def _ruled(agent: AgentSnapshot, call: ToolCall, arguments: Mapping[str, Any]) -> RuleDecision:
+    """What the agent's Rules say of a call."""
+    return decision_for(
+        agent.spec, call.ref, tables=agent.tables, arguments=arguments, classes=call.classes, besides=call.besides
+    )
+
+
 def _action(call: ToolCall, action_class: str, arguments: dict[str, Any]) -> Action:
     """A call as the documents and the authorizer read it."""
     return Action(
@@ -558,6 +580,8 @@ def _action(call: ToolCall, action_class: str, arguments: dict[str, Any]) -> Act
         tool=f"{call.server}___{call.name}" if call.server else call.name,
         input=arguments,
         resource=call.resource,
+        server=call.server or None,
+        opens=call.opens,
     )
 
 
@@ -752,7 +776,7 @@ class Shield:
         sent = {item for policy in session.documents for item in policy.authorize}
         if not sent:
             return []
-        ruled = decision_for(agent.spec, call.ref, tables=agent.tables, arguments=call.arguments, classes=call.classes)
+        ruled = _ruled(agent, call, call.arguments)
         classes = [item for item in call_classes(ruled.classes, runs_code=call.runs_code) if item in sent]
         if not classes:
             return []
@@ -831,10 +855,7 @@ class Shield:
     def _counted(self, decision: Decision) -> None:
         """The decision in the session's own state: its event, and the call counted when it goes on."""
         held: _Held = decision._held
-        base, state = held.outcome.base, held.state
-        if base.decided_by == "limit" and base.verdict == "ask" and base.scope and base.rule:
-            # A soft limit asks once: the session then runs on to the hard one.
-            state.limits.soft_asked.add((base.scope, base.rule))
+        state = held.state
         action = held.outcome.action
         state.history.decided(
             held.key,
@@ -843,7 +864,7 @@ class Shield:
             at=held.context.now or self._clock(),
         )
         if decision.verdict == ALLOW:
-            state.limits.count(action, base)
+            state.limits.went_on(action)
 
     @staticmethod
     def _said(principal: Any, run_as: Any, agent: Any, session: Any, call: Any) -> dict[str, Any]:
@@ -901,7 +922,7 @@ class Shield:
         now = self._clock()
 
         # 1. The agent's Rules.
-        ruled = decision_for(agent.spec, call.ref, tables=agent.tables, arguments=arguments, classes=call.classes)
+        ruled = _ruled(agent, call, arguments)
         behaviour, by, rule, reason = ruled.behaviour, RULES, ruled.rule, ruled.sentence
         forced = False
 
@@ -974,14 +995,13 @@ class Shield:
         mediator.delegation = ({"type": "account", "id": run_as, "relation": "run_as"},)
         if session.intent:
             mediator.state_intent(session.intent)
-        # Every class the call does is put to the documents; what the agent's own layers ask is a floor.
+        # Every class the call does is put to every document, the agent's own layers' among them.
         outcome = mediator.evaluate(
             action,
             context,
             policies,
             annotations=call.annotations,
             classes=classes,
-            floor="step_up" if verdict == ASK else None,
         )
         if outcome.receipt is None:
             raise ShieldError("the decision could not be receipted")
@@ -1244,20 +1264,23 @@ class Shield:
         if not self.mediators.holds(str(held.said.get("agent")), str(held.said.get("session")), held.state):
             raise SessionEnded("its session ended: nothing that waited in it is settled")
 
-    def _closed(self, held: _Held, goes_on: bool, outcome: Outcome) -> None:
+    def _closed(self, decision: Decision, held: _Held, goes_on: bool, outcome: Outcome) -> None:
         """What became of a decision that waited, in the session's state, once: counted, or refused."""
         if held.settled:
             return
         held.settled = True
         if goes_on:
-            held.state.limits.count(outcome.action, outcome.base)
+            held.state.limits.went_on(outcome.action)
+            if outcome.soft_limits and decision.verdict == ASK:
+                # A person's yes to the call is a yes to the soft limits the question named.
+                held.state.limits.said_yes(outcome.soft_limits)
         else:
             held.state.history.refused(held.key, self._clock())
 
     def _unsettled(self, decision: Decision, held: _Held, why: str) -> Decision:
         """The refusal of a decision that waited and could not be settled, with its receipt."""
         refused = held.mediator.refused(held.outcome.original, why, held.policies)
-        self._closed(held, False, refused)
+        self._closed(decision, held, False, refused)
         return self._decision(
             DENY,
             f"`{held.said.get('tool')}` was not made: {why}.",
@@ -1280,7 +1303,7 @@ class Shield:
         def done(outcome: Outcome, by: str, reason: str | None = None) -> Decision:
             now_held = replace(held, outcome=outcome, said=said)
             ruled = RuleDecision(decision.behaviour, str(said.get("tool")), classes, "")
-            self._closed(held, outcome.goes_on, outcome)
+            self._closed(decision, held, outcome.goes_on, outcome)
             if not outcome.goes_on:
                 return self._decision(DENY, reason or outcome.sentence, decision.rule, by, {}, now_held, ruled)
             # What runs is what was decided and shown: the copy taken then, as a document modified it.
@@ -1333,6 +1356,9 @@ class Shield:
         outcome = mediator.step_up_resolved(
             held.outcome, approved, by=f"{answer.by.kind}:{answer.by.uid}", context=context, policies=policies
         )
+        if approved and not outcome.goes_on:
+            # The yes came, and a hard limit was reached while it was waited for.
+            return done(outcome, POLICY)
         reason = None
         if approved and record.request.scope == TOOL:
             reason = f"{answer.by.uid} approved {record.request.covers}."

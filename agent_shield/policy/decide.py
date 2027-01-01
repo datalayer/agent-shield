@@ -2,30 +2,44 @@
 #
 # BSD 3-Clause License
 
-"""``decide(action, context, policies)``: pure, strictest scope first, first decision wins.
+"""``decide(action, context, policies)``: pure, every document read alone, the strictest answer stands.
 
-The order:
+A document is a **level**: an organization's, a team's, an agent's own, a
+person's rules for one session. Each is read as if it were the only one, and
+what each says of the action is put side by side: a *leave it to me*
+anywhere refuses, else an *ask me first* anywhere asks, else it is done. A
+level therefore only tightens: nothing one says lifts what another said, in
+whatever order they are given.
 
-1. The **limits**, strictest scope first. A hard threshold the action would
-   cross refuses it, and the sentence says what would let it go on; a soft
-   threshold crossed asks once per limit and scope, then lets the session run
-   on to the hard one.
-2. The **rules**, strictest scope first, in the order written; the first rule
-   that matches decides.
-3. A **fetch** no rule named is decided by the strictest policy that lists
-   any host: on the list, do it; off it, or with no list anywhere, leave it
-   to me.
-4. Nothing said: **ask me first**. An action with no rule never falls to
-   *do it*.
+What one document says, alone:
 
-Before all of these, for a class a policy in force lists under
-``authorize:``, the **authorizer** (``authorize.py``) is asked through
-the context's hook: its deny wins over any Rule, no hook is a deny, and an
-allow only lets the rules decide — it loosens nothing. Then each policy's
-**dogwood** set (``temporal.py``) decides the action over the session's
-history, strictest scope first: an enforced deny wins over any Rule, a
-``log_only`` deny is recorded on the decision and lets the rules decide, a
-permit loosens nothing.
+1. its **limits**, over what the session used so far: a hard threshold the
+   action would cross refuses it, and the sentence says what would let it go
+   on; a soft one asks until a person says yes (``LimitState.said_yes``),
+   then lets the session run on to the hard one. Every soft limit crossed is
+   in the one question (``Decision.soft_limits``);
+2. its **rules**, in the order written; the first that matches is what the
+   document says. None matching, its rules say nothing;
+3. its **hosts** (``network.fetch``), for a fetch, or a tool that says the
+   address it opens (``Action.opens``): a host off the list is refused
+   whatever a rule says, and a fetch on it is done where no rule speaks. A
+   fetch that names no host yet asks;
+4. its **MCP servers** (``mcp.allow``), for a call that says its server: one
+   the document does not list is refused.
+
+The **platform's default** (:class:`~.default.PlatformDefault`) is beneath
+them all: its rules and lists are read only when no level says anything of
+the action, so any level may loosen it. Its limits hold like a level's.
+
+Nobody saying anything, a fetch is *leave it to me* and anything else **ask
+me first**: an action with no rule never falls to *do it*.
+
+Before all of these, for a class any document lists under ``authorize:``,
+the **authorizer** (``authorize.py``) is asked through the context's hook,
+once: its deny is final, no hook is a deny, and an allow only lets the
+documents decide. Then each document's **dogwood** set (``temporal.py``)
+decides the action over the session's history: an enforced deny is final, a
+``log_only`` deny is recorded on the decision, a permit loosens nothing.
 
 The engine never touches a filesystem or a socket: ``inside``, the counters,
 the history, the moment and the authorizer's hook arrive in the action and
@@ -35,7 +49,7 @@ none and a dogwood set needs one).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Container, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
@@ -43,6 +57,7 @@ from urllib.parse import urlsplit
 
 from .authorize import ActionName, AuthorizeHook, EvaluationRequest, Resource, Subject
 from .cedar import call_from_request
+from .default import PlatformDefault
 from .model import (
     LIMIT_NAMES,
     LIMIT_RELIEF,
@@ -56,7 +71,9 @@ from .model import (
     Rule,
     Scope,
     Settings,
+    SoftLimit,
     Threshold,
+    Verdict,
 )
 from .reading import command_matches
 from .temporal import EventLog, evaluate
@@ -72,13 +89,16 @@ class LimitState:
     #: What the session's model requests spent so far: tokens and credits.
     model_tokens: int = 0
     spend: int = 0
-    #: ``(scope, limit)`` pairs whose soft threshold was already asked about.
+    #: The soft limits a person said yes to, each by its document and its name (``SoftLimit.key``).
     soft_asked: set[tuple[str, str]] = field(default_factory=set)
 
     def count(self, action: Action, decision: Decision) -> None:
         """Count an action the agent went on with (allowed, or asked and granted)."""
-        if decision.verdict == "deny" or not decision.counted:
-            return
+        if decision.verdict != "deny" and decision.counted:
+            self.went_on(action)
+
+    def went_on(self, action: Action) -> None:
+        """Count an action that runs, whatever any one document said of it."""
         if action.kind == MODEL_KIND:
             self.model_tokens += action.tokens or 0
             self.spend += action.credits or 0
@@ -88,6 +108,14 @@ class LimitState:
             self.terminals_open += 1
         if action.bytes and action.action_class == "write":
             self.bytes_written += action.bytes
+
+    def said_yes(self, soft_limits: Iterable[SoftLimit]) -> None:
+        """A person said yes to a call that crossed these: they are not asked about again in this session.
+
+        Called once the yes is given, never when the question is put: a call
+        refused, or that nobody answered, leaves them to be asked about.
+        """
+        self.soft_asked.update(crossed.key for crossed in soft_limits)
 
     def spent(self, *, tokens: int = 0, cost: int = 0) -> None:
         """Count what a model request spent, once it is known (after the response)."""
@@ -165,40 +193,102 @@ def _would_use(action: Action, name: str, state: LimitState) -> int | None:
     raise ValueError(f"no limit named {name!r}")
 
 
-def _limit_decision(action: Action, context: Context, policy: Policy) -> Decision | None:
-    for name in LIMIT_NAMES:
-        threshold: Threshold | None = getattr(policy.limits, name)
-        if threshold is None:
-            continue
-        after = _would_use(action, name, context.state)
-        if after is None or after <= threshold.soft:
-            continue
-        words = LIMIT_WORDS[name]
-        scope = policy.scope
-        if after > threshold.hard:
-            return Decision(
-                verdict="deny",
-                decided_by="limit",
-                scope=scope,
-                rule=name,
-                sentence=(
-                    f"{_subject(action)}: refused — the session's {words} would reach {after}, "
-                    f"over the hard limit of {threshold.hard} in the {scope} policy; {LIMIT_RELIEF[name]}"
-                ),
+def soft_limit_document(policy: Policy, threshold: Threshold) -> str:
+    """How a document is known to the yeses of a session: its scope and the two thresholds of the limit.
+
+    Documents do not say whose they are. Two of a scope with the same
+    thresholds are crossed by the same call, as they read the same counters:
+    one yes is to both. A threshold that changes is asked about again.
+    """
+    return f"{policy.scope}:{threshold.soft}:{threshold.hard}"
+
+
+def _over(action: Action, policy: Policy, name: str, hard: int, after: int) -> Decision:
+    return Decision(
+        verdict="deny",
+        decided_by="limit",
+        scope=policy.scope,
+        rule=name,
+        sentence=(
+            f"{_subject(action)}: refused — the session's {LIMIT_WORDS[name]} would reach {after}, "
+            f"over the hard limit of {hard} in the {policy.scope} policy; {LIMIT_RELIEF[name]}"
+        ),
+    )
+
+
+def _limits_say(action: Action, context: Context, policies: Sequence[Policy]) -> Decision | None:
+    """What the limits of every document say: a hard one crossed anywhere, else every soft one in one question."""
+    state = context.state
+    crossed: list[SoftLimit] = []
+    asking: Policy | None = None
+    for policy in policies:
+        limits = policy.limits
+        for name in LIMIT_NAMES:
+            threshold: Threshold | None = getattr(limits, name)
+            if threshold is None:
+                continue
+            after = _would_use(action, name, state)
+            if after is None or after <= threshold.soft:
+                continue
+            if after > threshold.hard:
+                return _over(action, policy, name, threshold.hard, after)
+            document = soft_limit_document(policy, threshold)
+            if (document, name) in state.soft_asked or any(each.key == (document, name) for each in crossed):
+                continue
+            asking = asking or policy
+            crossed.append(
+                SoftLimit(
+                    document=document,
+                    limit=name,
+                    sentence=(
+                        f"{_subject(action)}: ask me first — the session's {LIMIT_WORDS[name]} would reach {after}, "
+                        f"past the soft limit of {threshold.soft} in the {policy.scope} policy; the hard limit is "
+                        f"{threshold.hard}"
+                    ),
+                )
             )
-        if (scope, name) not in context.state.soft_asked:
-            return Decision(
-                verdict="ask",
-                decided_by="limit",
-                scope=scope,
-                rule=name,
-                counted=True,
-                sentence=(
-                    f"{_subject(action)}: ask me first — the session's {words} would reach {after}, "
-                    f"past the soft limit of {threshold.soft} in the {scope} policy; the hard limit is "
-                    f"{threshold.hard}"
-                ),
-            )
+    if asking is None:
+        return None
+    return Decision(
+        verdict="ask",
+        decided_by="limit",
+        scope=asking.scope,
+        rule=crossed[0].limit,
+        counted=True,
+        sentence=told_of_limits(crossed[0].sentence, crossed[1:]),
+        soft_limits=tuple(crossed),
+    )
+
+
+def told_of_limits(sentence: str, soft_limits: Iterable[SoftLimit]) -> str:
+    """What a person is asked, naming every soft limit their yes is a yes to."""
+    missing = [crossed.sentence for crossed in soft_limits if crossed.sentence not in sentence]
+    return ". ".join([sentence, *missing]) if missing else sentence
+
+
+def hard_limit_reached(
+    action: Action, state: LimitState, policies: Sequence[Policy], *, counted: bool = False
+) -> Decision | None:
+    """The refusal of a call a hard limit no longer has room for, whichever document sets it, or ``None``.
+
+    Read again once a call stopped waiting, for a person or a resolver, and
+    before it is counted, with nothing awaited between the two: several calls
+    may have waited on the same counters, and the others ran meanwhile. A yes
+    never lifts a hard limit. ``counted`` says the call is in the counters
+    already.
+    """
+    for policy in policies:
+        for name in LIMIT_NAMES:
+            threshold: Threshold | None = getattr(policy.limits, name)
+            if threshold is None:
+                continue
+            after = _would_use(action, name, state)
+            if after is None:
+                continue
+            if counted:
+                after = int(getattr(state, name))
+            if after > threshold.hard:
+                return _over(action, policy, name, threshold.hard, after)
     return None
 
 
@@ -224,20 +314,16 @@ def _matches(rule: Rule, action: Action) -> bool:
     return True
 
 
-def _rule_decision(action: Action, policy: Policy) -> Decision | None:
-    for rule in policy.rules:
-        if not _matches(rule, action):
-            continue
-        reason = f" ({rule.reason})" if rule.reason else ""
-        return Decision(
-            verdict=rule.decision,
-            decided_by="rule",
-            scope=policy.scope,
-            rule=rule.name,
-            counted=True,
-            sentence=f"{_subject(action)}: {VERDICT_WORDS[rule.decision]} — {policy.scope} rule '{rule.name}'{reason}",
-        )
-    return None
+def _rule_decision(action: Action, policy: Policy, rule: Rule) -> Decision:
+    reason = f" ({rule.reason})" if rule.reason else ""
+    return Decision(
+        verdict=rule.decision,
+        decided_by="rule",
+        scope=policy.scope,
+        rule=rule.name,
+        counted=True,
+        sentence=f"{_subject(action)}: {VERDICT_WORDS[rule.decision]} — {policy.scope} rule '{rule.name}'{reason}",
+    )
 
 
 def _host_allowed(host: str, allowed: Sequence[str]) -> bool:
@@ -260,57 +346,166 @@ def _company_of(host: str, companies: Sequence[str]) -> str | None:
     return None
 
 
-def _fetch_decision(action: Action, policies: Sequence[Policy], companies: Sequence[str] = ()) -> Decision | None:
-    if action.kind != "fetch" and action.url is None:
-        return None
-    host = urlsplit(action.url).hostname if action.url else None
-    if host is None:
-        return Decision(
-            verdict="deny",
-            decided_by="network",
-            sentence=f"{_subject(action)}: leave it to me — a fetch names no host the allow-list could hold",
-        )
-    company = _company_of(host, companies)
-    if company is not None:
-        return Decision(
-            verdict="deny",
-            decided_by="network",
-            rule="pap",
-            sentence=(
-                f"{_subject(action)}: leave it to me — {company} is a company the application connects through "
-                f"PAP, reached through the gateway's pap tools alone (sign in, ask, propose, confirm), never by a fetch"
-            ),
-        )
-    for policy in policies:
-        if not policy.network.fetch:
-            continue
-        if _host_allowed(host, policy.network.fetch):
-            return Decision(
-                verdict="allow",
-                decided_by="network",
-                scope=policy.scope,
-                rule="network.fetch",
-                counted=True,
-                sentence=f"{_subject(action)}: do it — {host} is on the {policy.scope} policy's fetch allow-list",
-            )
-        return Decision(
-            verdict="deny",
-            decided_by="network",
-            scope=policy.scope,
-            rule="network.fetch",
-            sentence=(
-                f"{_subject(action)}: leave it to me — {host} is not on the {policy.scope} policy's "
-                f"fetch allow-list; add it to network.fetch to let it through"
-            ),
-        )
+def lends(policy: Policy, server: str) -> bool:
+    """Whether a document that lists MCP servers lists one: a name or a pattern, whatever the case."""
+    wanted = server.lower()
+    return any(fnmatchcase(wanted, name.lower()) for name in policy.mcp.allow)
+
+
+def _is_fetch(action: Action) -> bool:
+    return action.kind == "fetch" or action.url is not None
+
+
+def _address(action: Action) -> tuple[bool, str | None]:
+    """Whether the action opens an address the hosts are read for, and its host when it is known."""
+    address = action.url or action.opens
+    if address is None:
+        return action.kind == "fetch", None
+    return True, urlsplit(address).hostname
+
+
+def _off_the_list(subject: str, host: str, policy: Policy) -> Decision:
     return Decision(
         verdict="deny",
         decided_by="network",
+        scope=policy.scope,
+        rule="network.fetch",
         sentence=(
-            f"{_subject(action)}: leave it to me — no policy lists a host a fetch may reach; "
-            f"add {host} to network.fetch to let it through"
+            f"{subject}: leave it to me — {host} is not on the {policy.scope} policy's "
+            f"fetch allow-list; add it to network.fetch to let it through"
         ),
     )
+
+
+def _not_lent(action: Action, policy: Policy) -> Decision:
+    return Decision(
+        verdict="deny",
+        decided_by="mcp",
+        scope=policy.scope,
+        rule="mcp.allow",
+        sentence=(
+            f"{_subject(action)}: leave it to me — {action.server} is not among the MCP servers "
+            f"the {policy.scope} policy lets it use ({', '.join(policy.mcp.allow)})"
+        ),
+    )
+
+
+#: How strict each answer is.
+_STRICTNESS: dict[Verdict, int] = {"allow": 0, "ask": 1, "deny": 2}
+
+
+def _said_by(
+    action: Action, policies: Sequence[Policy], opens: bool, host: str | None, silent: Container[int]
+) -> tuple[bool, Decision | None]:
+    """Whether any of these documents says something of the action by its rules, its hosts or its servers, and
+    the strictest of what each says alone. Of a document in ``silent`` the rules are not read."""
+    strict, ruling = -1, None
+    for policy in policies:
+        if id(policy) in silent:
+            continue
+        for rule in policy.rules:
+            if _matches(rule, action):
+                if _STRICTNESS[rule.decision] > strict:
+                    strict, ruling = _STRICTNESS[rule.decision], (policy, rule)
+                break
+        if strict == 2:
+            break
+    if strict < 2 and action.server:
+        for policy in policies:
+            if policy.mcp.allow and not lends(policy, action.server):
+                return True, _not_lent(action, policy)
+    listing = None
+    if strict < 2 and opens:
+        for policy in policies:
+            if not policy.network.fetch:
+                continue
+            if host is not None and not _host_allowed(host, policy.network.fetch):
+                return True, _off_the_list(_subject(action), host, policy)
+            listing = listing or policy
+    if ruling is None:
+        if listing is None or host is None or not _is_fetch(action):
+            return False, None
+        return True, Decision(
+            verdict="allow",
+            decided_by="network",
+            scope=listing.scope,
+            rule="network.fetch",
+            counted=True,
+            sentence=f"{_subject(action)}: do it — {host} is on the {listing.scope} policy's fetch allow-list",
+        )
+    if listing is not None and host is None and strict == 0:
+        # It says what it is before it says where it goes: nothing is fetched until the host is known.
+        return True, Decision(
+            verdict="ask",
+            decided_by="network",
+            scope=listing.scope,
+            rule="network.fetch",
+            counted=True,
+            sentence=(
+                f"{_subject(action)}: ask me first — it names no host yet, and the {listing.scope} policy lists "
+                "the hosts a fetch may reach"
+            ),
+        )
+    return True, _rule_decision(action, *ruling)
+
+
+def _unsaid(action: Action, host: str | None) -> Decision:
+    """What holds of an action no document says anything of."""
+    if not _is_fetch(action):
+        return Decision(
+            verdict="ask",
+            decided_by="default",
+            counted=True,
+            sentence=f"{_subject(action)}: ask me first — no rule names it, and nothing unsaid is done",
+        )
+    if host is None:
+        sentence = f"{_subject(action)}: leave it to me — a fetch names no host the allow-list could hold"
+    else:
+        sentence = (
+            f"{_subject(action)}: leave it to me — no policy lists a host a fetch may reach; "
+            f"add {host} to network.fetch to let it through"
+        )
+    return Decision(verdict="deny", decided_by="network", sentence=sentence)
+
+
+def levels_say(
+    action: Action, context: Context, policies: Sequence[Policy], *, spoken: Container[int] = ()
+) -> Decision | None:
+    """The strictest of what every document, alone, says of an action (the module's four steps).
+
+    The authorizer and the dogwood sets are not asked here: :func:`decide`
+    asks them first. ``spoken`` holds the ``id`` of each document something
+    else speaks for — its context rules, which the mediator reads — so its own
+    rules are left out; its limits, hosts and servers still hold. ``None``
+    when only those spoke.
+    """
+    limit = _limits_say(action, context, policies)
+    if limit is not None and limit.verdict == "deny":
+        return limit
+    opens, host = _address(action)
+    if opens and host is not None and context.companies:
+        company = _company_of(host, context.companies)
+        if company is not None:
+            return Decision(
+                verdict="deny",
+                decided_by="network",
+                rule="pap",
+                sentence=(
+                    f"{_subject(action)}: leave it to me — {company} is a company the application connects through "
+                    f"PAP, reached through the gateway's pap tools alone (sign in, ask, propose, confirm), never by "
+                    f"a fetch"
+                ),
+            )
+    beneath = [policy for policy in policies if isinstance(policy, PlatformDefault)]
+    levels = [policy for policy in policies if not isinstance(policy, PlatformDefault)] if beneath else policies
+    said, found = _said_by(action, levels, opens, host, spoken)
+    if not said and not spoken:
+        said, found = _said_by(action, beneath, opens, host, ())
+        if found is None:
+            found = _unsaid(action, host)
+    if limit is not None and (found is None or found.verdict != "deny"):
+        return limit
+    return found
 
 
 LOCAL_SUBJECT = Subject(type="account", id="local")
@@ -491,27 +686,10 @@ def decide(action: Action, context: Context, policies: Sequence[Policy]) -> Deci
     temporal = _dogwood_decision(action, context, ordered)
     if temporal is not None and temporal.verdict == "deny":
         return _with_authorization(temporal, authorized)
-    for policy in ordered:
-        found = _limit_decision(action, context, policy)
-        if found is not None:
-            return _with_authorization(found, authorized, temporal)
-    for policy in ordered:
-        found = _rule_decision(action, policy)
-        if found is not None:
-            return _with_authorization(found, authorized, temporal)
-    found = _fetch_decision(action, ordered, context.companies)
-    if found is not None:
-        return _with_authorization(found, authorized, temporal)
-    return _with_authorization(
-        Decision(
-            verdict="ask",
-            decided_by="default",
-            counted=True,
-            sentence=f"{_subject(action)}: ask me first — no rule names it, and nothing unsaid is done",
-        ),
-        authorized,
-        temporal,
-    )
+    found = levels_say(action, context, ordered)
+    if found is None:  # pragma: no cover - with nothing left out, something is always said
+        raise ValueError(f"{action.title}: no document said anything of it")
+    return _with_authorization(found, authorized, temporal)
 
 
 def decide_budget(
@@ -521,17 +699,17 @@ def decide_budget(
 
     ``tokens`` and ``cost`` (in credits) are what the request is expected to add — the
     last request's cost is the usual estimate; ``0`` asks whether what was
-    spent already crossed a threshold. The limits are read strictest scope
-    first; the rules, the allow-list and the default are not consulted: a
-    model request is not a classed action. Under every limit the answer is
-    *do it*; past a soft one, *ask me first* once per limit and scope; past a
-    hard one, refused with what would let it go on.
+    spent already crossed a threshold. Every document's limits are read: the
+    rules, the allow-list and the default are not consulted, a model request
+    is not a classed action. Under every limit the answer is *do it*; past a
+    hard one, whichever document sets it, refused with what would let it go
+    on; past soft ones, one *ask me first* that names them all, until a
+    person says yes (``LimitState.said_yes(decision.soft_limits)``).
     """
     action = Action(kind=MODEL_KIND, title=title, tokens=tokens, credits=cost)
-    for policy in sorted(policies, key=_rank):
-        found = _limit_decision(action, context, policy)
-        if found is not None:
-            return found
+    found = _limits_say(action, context, sorted(policies, key=_rank))
+    if found is not None:
+        return found
     return Decision(
         verdict="allow",
         decided_by="default",
@@ -551,6 +729,10 @@ __all__ = [
     "LimitState",
     "decide",
     "decide_budget",
+    "hard_limit_reached",
+    "lends",
+    "levels_say",
     "request_for",
     "scopes_present",
+    "told_of_limits",
 ]

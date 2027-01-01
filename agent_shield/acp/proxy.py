@@ -69,6 +69,7 @@ from acp.schema import (
 from agent_shield.__version__ import __version__
 from agent_shield.aarm import (
     DEFER,
+    DENY,
     STEP_UP,
     AgentIdentity,
     Deferrals,
@@ -79,9 +80,11 @@ from agent_shield.aarm import (
     ReceiptLog,
     Signer,
     action_digest,
+    wait_for,
 )
 from agent_shield.aarm.receipts import shield_home
 from agent_shield.audit import AuditLog, diff_summary
+from agent_shield.guardrails.session_use import SessionUse
 from agent_shield.policy import (
     Action,
     AllowCache,
@@ -104,6 +107,7 @@ from agent_shield.policy import (
     hook_for,
     pap_tool_class,
     request_for,
+    servers_lent,
 )
 from agent_shield.tracing import turn_ended, turn_span, with_traceparent
 
@@ -170,6 +174,8 @@ class SessionState:
     session_id: str
     workspace: Workspace
     policies: list[Policy]
+    #: The person's own document among them (``LoadedPolicy.own``), when there is one.
+    own: Policy | None = None
     state: LimitState = field(default_factory=LimitState)
     terminals: Terminals | None = None
     decisions: dict[str, Decision] = field(default_factory=dict)
@@ -184,6 +190,11 @@ class SessionState:
     #: Rules a host keeps for this session beside the Shield's own (a person's,
     #: added from a panel while it runs): read at every decision.
     rules_from: Callable[[], Sequence[Rule]] | None = None
+    #: What a host keeps of what this session did (``SessionUses.of``), when it
+    #: outlives the harness's own session: ``state`` and ``history`` are then
+    #: that one's, taken again at every decision and every end, so that none is
+    #: made on a log that was let go.
+    use_from: Callable[[], SessionUse] | None = None
     #: Who acts in this session and the authorizer's hook, the proxy's.
     subject: Subject | None = None
     authorize: AuthorizeHook | None = None
@@ -212,8 +223,16 @@ class SessionState:
     calls: dict[str, Call] = field(default_factory=dict)
     call_seq: int = 0
 
+    def taken(self) -> SessionState:
+        """This session, with the counters and the events its host holds for it now."""
+        if self.use_from is not None:
+            use = self.use_from()
+            self.state, self.history = use.limits, use.history
+        return self
+
     @property
     def context(self) -> Context:
+        self.taken()
         return Context(
             workspace=str(self.workspace.root),
             session_id=self.session_id,
@@ -232,14 +251,20 @@ class SessionState:
         return [*hosted, *self.session_rules]
 
     def policies_in_force(self) -> list[Policy]:
+        """Every document that decides this session, each read alone.
+
+        The session's rules are a level of their own: they tighten, and lift
+        nothing another document says. The one exception is the person's own
+        document (their local file), which they could have written them in:
+        there they come before its rules, so an *allow always* holds.
+        """
         rules = self.all_session_rules()
         if not rules:
             return self.policies
-        own = [policy for policy in self.policies if policy.scope == "session"]
-        others = [policy for policy in self.policies if policy.scope != "session"]
-        base = own[0] if own else Policy(scope="session")
-        merged = base.model_copy(update={"rules": [*rules, *base.rules]})
-        return [*others, merged]
+        if self.own is None:
+            return [*self.policies, Policy(scope="session", rules=rules)]
+        merged = self.own.model_copy(update={"rules": [*rules, *self.own.rules]})
+        return [merged if policy is self.own else policy for policy in self.policies]
 
     def next_shield_call_id(self) -> str:
         self.shield_calls += 1
@@ -388,20 +413,10 @@ def _select(options: Sequence[PermissionOption], *kinds: str) -> PermissionOptio
 
 
 def lend_mcp_servers(servers: Sequence[Any], policies: Sequence[Policy]) -> tuple[list[Any], list[str]]:
-    """The servers the strictest policy that lists any lends, and the names cut."""
-    allowed: list[str] | None = None
-    for policy in sorted(policies, key=lambda p: ("organization", "team", "session").index(p.scope)):
-        if policy.mcp.allow:
-            allowed = policy.mcp.allow
-            break
-    kept, cut = [], []
-    for server in servers:
-        name = getattr(server, "name", None) or "?"
-        if allowed is not None and name in allowed:
-            kept.append(server)
-        else:
-            cut.append(name)
-    return kept, cut
+    """The servers every policy that lists any lends, and the names cut; with no list, none is lent."""
+    named = [(getattr(server, "name", None) or "?", server) for server in servers]
+    lent = set(servers_lent(policies, [name for name, _ in named]))
+    return [server for name, server in named if name in lent], [name for name, _ in named if name not in lent]
 
 
 class ShieldProxy:
@@ -454,6 +469,7 @@ class ShieldProxy:
         self.connect_headers = dict(connect_headers or {})
         self.loaded = list(policies)
         self.policies = [item.policy for item in self.loaded]
+        self.own = _own_of(self.loaded)
         self.audit = audit
         #: AARM's receipts: beside the audit by default — the agent's key, the
         #: log and the deferrals in the audit's own folder; a host gives its own
@@ -508,8 +524,9 @@ class ShieldProxy:
         """
         self.loaded = list(policies)
         self.policies = [item.policy for item in self.loaded]
+        self.own = _own_of(self.loaded)
         for session in self.sessions.values():
-            session.policies = self.policies
+            session.policies, session.own = self.policies, self.own
         self._set_authorizer(self.policies)
         self.unavailable = None
         self.audit.write("policy", what="replaced", scopes=[policy.scope for policy in self.policies], by="shield")
@@ -522,14 +539,15 @@ class ShieldProxy:
     def add_session_rule(self, session_id: str, rule: Rule) -> list[Rule]:
         """A rule a person adds to a running session: in force at once, gone with the session.
 
-        It may only tighten what the organization's documents say: a rule that
-        would permit more is refused with :class:`PolicyWidens`'s sentences.
+        It may only tighten what the documents above it say — every one but the
+        person's own: a rule that would permit more is refused with
+        :class:`PolicyWidens`'s sentences.
         A rule of the same name replaces the earlier one.
         """
         session = self._session(session_id)
         check_tightens(
             Policy(scope="session", rules=[rule]),
-            [policy for policy in session.policies if policy.scope == "organization"],
+            [policy for policy in session.policies if policy is not session.own],
         )
         session.session_rules = [*(r for r in session.session_rules if r.name != rule.name), rule]
         session.session_rules.sort(key=lambda r: 0 if r.decision != "allow" else 1)
@@ -571,14 +589,15 @@ class ShieldProxy:
     def decide_budget(
         self, session_id: str, *, tokens: int = 0, cost: int = 0, title: str = "a model request"
     ) -> Decision:
-        """The next model request against the model limits in force."""
+        """The next model request against the model limits in force.
+
+        When it asks, the host that got the person's yes says so:
+        ``session.state.said_yes(decision.soft_limits)``.
+        """
         session = self._session(session_id)
         if self.unavailable is not None:
             return Decision(verdict="deny", decided_by="default", sentence=self.unavailable)
-        decision = decide_budget(session.context, session.policies_in_force(), tokens=tokens, cost=cost, title=title)
-        if decision.decided_by == "limit" and decision.verdict == "ask" and decision.scope and decision.rule:
-            session.state.soft_asked.add((decision.scope, decision.rule))
-        return decision
+        return decide_budget(session.context, session.policies_in_force(), tokens=tokens, cost=cost, title=title)
 
     # -- the outer face: the client's agent --------------------------------------------
 
@@ -680,6 +699,7 @@ class ShieldProxy:
             session_id=session_id,
             workspace=workspace,
             policies=self.policies,
+            own=self.own,
             subject=self.subject,
             authorize=self.authorize_hook,
             companies=self.companies,
@@ -868,8 +888,6 @@ class ShieldProxy:
         context = session.context
         outcome = self._outcome(session, action, context, key)
         decision = _decision_of(outcome)
-        if decision.decided_by == "limit" and decision.verdict == "ask" and decision.scope and decision.rule:
-            session.state.soft_asked.add((decision.scope, decision.rule))
         if key is not None and action.action_class is not None:
             session.history.decided(
                 key,
@@ -901,7 +919,7 @@ class ShieldProxy:
 
     def ended(self, session: SessionState, key: str, *, ok: bool, output: Any = None) -> None:
         """A call that ran ended: its response (or error) in the session's history."""
-        session.history.ended(key, datetime.now(timezone.utc), ok=ok, output=output)
+        session.taken().history.ended(key, datetime.now(timezone.utc), ok=ok, output=output)
         outcome = session.outcomes.get(key)
         if ok and outcome is not None and session.mediator is not None:
             # What a call returned labels the session: a credential in it makes the session sensitive.
@@ -912,7 +930,11 @@ class ShieldProxy:
         return outcome is not None and outcome.decision == DEFER
 
     async def await_resolution(self, session: SessionState, key: str) -> Decision:
-        """A deferred action waits for its resolver; nobody resolving it in time is a deny (AARM R4)."""
+        """A deferred action waits for its resolver; nobody resolving it in time is a deny (AARM R4).
+
+        The hard limits are read again once it is resolved; the caller counts it
+        before it awaits anything.
+        """
         outcome = session.outcomes[key]
         if session.mediator is None or outcome.deferral is None:
             raise ProxyRefused("a deferral with no mediator cannot be resolved")
@@ -922,8 +944,14 @@ class ShieldProxy:
                 f"{outcome.sentence}. It waits for a resolver: `agent-shield aarm resolve {outcome.deferral['id']} "
                 f"allow|deny` (until {outcome.deferral['expires_at']}).",
             )
-        final = await session.mediator.await_deferral(
-            outcome, context=session.context, policies=session.policies_in_force()
+        resolved = await wait_for(session.mediator.deferrals, str(outcome.deferral["id"]))
+        # The counters and the documents as they are now, not as they were before the wait.
+        final = session.mediator.deferral_resolved(
+            outcome,
+            resolved,
+            context=session.context,
+            policies=session.policies_in_force(),
+            counted=key in session.counted,
         )
         session.outcomes[key] = final
         decision = _decision_of(final)
@@ -937,12 +965,12 @@ class ShieldProxy:
             title=final.original.title,
             decision=decision.verdict,
             chosen="resolved",
-            by="person" if (final.receipt or {}).get("resolution", {}).get("method") != "timeout" else "shield",
+            by="shield" if (final.receipt or {}).get("resolution", {}).get("method") in _OWN_METHODS else "person",
             sentence=final.sentence,
             cedar=_cedar_of(final.original, session.context),
         )
         if decision.verdict == "deny":
-            session.history.refused(key, datetime.now(timezone.utc))
+            session.taken().history.refused(key, datetime.now(timezone.utc))
         return decision
 
     def count(self, session: SessionState, action: Action, decision: Decision, key: str | None) -> None:
@@ -950,7 +978,7 @@ class ShieldProxy:
             if key in session.counted:
                 return
             session.counted.add(key)
-        session.state.count(action, decision)
+        session.taken().state.count(action, decision)
 
     async def tell(self, session_id: str, sentence: str) -> None:
         """Say a sentence to the client, as the agent's own message."""
@@ -977,6 +1005,13 @@ class ShieldProxy:
         key: str,
         **meta: Any,
     ) -> RequestPermissionResponse:
+        """Put a decision that asks to the person, and hold their answer to the limits.
+
+        A yes never lifts a hard limit: it is read again once the answer came,
+        since other calls may have run meanwhile, and the answer returned is
+        then a refusal (:meth:`held_back` says why). The caller counts a
+        call that goes on before it awaits anything.
+        """
         outcome = session.outcomes.get(key)
         waiting = outcome if outcome is not None and outcome.decision == STEP_UP else None
         timed_out = False
@@ -1003,10 +1038,23 @@ class ShieldProxy:
                 by="person",
                 context=session.context,
                 policies=session.policies_in_force(),
+                counted=key in session.counted,
             )
+            if granted and session.outcomes[key].goes_on:
+                session.state.said_yes(waiting.soft_limits)
+            elif granted:
+                # A hard limit was reached while it waited (or its receipt could not be written).
+                granted = False
+                decision = _decision_of(session.outcomes[key])
+                refusing = _select(options, "reject_once", "reject_always")
+                answer = RequestPermissionResponse(
+                    outcome=AllowedOutcome(outcome="selected", option_id=refusing.option_id)
+                    if refusing is not None
+                    else DeniedOutcome(outcome="cancelled")
+                )
         if not granted:
-            session.history.refused(key, datetime.now(timezone.utc))
-        if chosen_kind == "allow_always":
+            session.taken().history.refused(key, datetime.now(timezone.utc))
+        if granted and chosen_kind == "allow_always":
             session.session_rules.append(_always_rule(action))
         self.audit.write(
             "permission",
@@ -1028,6 +1076,24 @@ class ShieldProxy:
             cedar=_cedar_of(action, session.context),
         )
         return answer
+
+    @staticmethod
+    def held_back(session: SessionState, key: str) -> Decision | None:
+        """Why a call a person said yes to does not go on, or ``None``: a hard limit reached meanwhile."""
+        outcome = session.outcomes.get(key)
+        if outcome is None or outcome.parent is None or outcome.decision != DENY:
+            return None
+        said = (outcome.receipt or {}).get("resolution", {})
+        return _decision_of(outcome) if said.get("method") == "limit" else None
+
+
+#: How a resolution the Shield gave itself was come to: no answer in time, or a hard limit over a yes.
+_OWN_METHODS = ("timeout", "limit")
+
+
+def _own_of(loaded: Sequence[LoadedPolicy]) -> Policy | None:
+    """The person's own document, or ``None``."""
+    return next((item.policy for item in loaded if item.own), None)
 
 
 def _cedar_of(action: Action, context: Any) -> dict[str, str] | None:
@@ -1429,8 +1495,13 @@ class _InnerClient:
                 )
         if decision.verdict == "ask":
             answer = await proxy.ask_person(session, action, decision, tool_call, options, key=key, **kwargs)
-            if getattr(answer.outcome, "option_id", None) is not None:
+            option_id = getattr(answer.outcome, "option_id", None)
+            if any(o.option_id == option_id and o.kind in ("allow_once", "allow_always") for o in options):
                 proxy.count(session, action, decision, key)
+                return answer
+            held_back = proxy.held_back(session, key)
+            if held_back is not None:
+                await proxy.fail_turn(session, held_back.sentence)
             return answer
         option = _select(options, "reject_once", "reject_always")
         proxy.audit.write(
@@ -1479,7 +1550,10 @@ class _InnerClient:
             )
             answer = await proxy.ask_person(session, action, decision, tool_call, SHIELD_OPTIONS, key=call_id)
             if getattr(answer.outcome, "option_id", None) != "allow":
-                raise RequestError(REFUSED, f"{action.title}: the person did not allow it")
+                held_back = proxy.held_back(session, call_id)
+                raise RequestError(
+                    REFUSED, held_back.sentence if held_back else f"{action.title}: the person did not allow it"
+                )
             return
         proxy.audit.write(
             "session",
@@ -1527,6 +1601,9 @@ class _InnerClient:
         else:
             call_id = session.next_shield_call_id()
             decision = proxy.decide(session, action, key=call_id)
+            if decision.verdict == "allow":
+                # Counted before anything is awaited, so that another action decided meanwhile reads it.
+                proxy.count(session, action, decision, call_id)
         row_kind = {"fs_read": "read", "fs_write": "edit", "terminal": "execute"}[action.kind]
         event = {"fs_read": "fs_read", "fs_write": "fs_write", "terminal": "terminal"}[action.kind]
         await proxy.client.session_update(
@@ -1542,6 +1619,8 @@ class _InnerClient:
         )
         if decision.verdict == "ask" and proxy.deferred(session, call_id):
             decision = await proxy.await_resolution(session, call_id)
+            if decision.verdict == "allow":
+                proxy.count(session, action, decision, call_id)
         if decision.verdict == "ask":
             tool_call = ToolCallUpdate(
                 tool_call_id=call_id,
@@ -1556,8 +1635,12 @@ class _InnerClient:
                 await proxy.client.session_update(
                     session_id=session.session_id, update=update_tool_call(call_id, status="failed")
                 )
+                held_back = proxy.held_back(session, call_id)
+                if held_back is not None:
+                    await proxy.tell(session.session_id, held_back.sentence)
+                    raise RequestError(REFUSED, held_back.sentence)
                 raise RequestError(REFUSED, f"{action.title}: the person did not allow it")
-            proxy.count(session, action, decision, None)
+            proxy.count(session, action, decision, call_id)
             return decision, call_id
         proxy.audit.write(
             event,
@@ -1583,7 +1666,6 @@ class _InnerClient:
             )
             await proxy.tell(session.session_id, decision.sentence)
             raise RequestError(REFUSED, decision.sentence)
-        proxy.count(session, action, decision, None)
         return decision, call_id
 
     async def read_text_file(

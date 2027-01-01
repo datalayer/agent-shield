@@ -136,7 +136,7 @@ The harnesses an organization admits, and whose credentials run them.
 | Field | Type | Required | What it says |
 |---|---|---|---|
 | `admit` | list of string | no | Harness ids of the catalogue this scope admits; empty admits every registered harness. |
-| `credentials` | `account` \| `platform` \| `either` | no | Whose key runs a harness: the account's own declared secret, the platform's, or either. |
+| `credentials` | `account` \| `platform` \| `either` or null | no | Whose key runs a harness: the account's own declared secret, the platform's, or either. Unset says nothing; when no document says, the account's. |
 
 ## Intent
 
@@ -171,7 +171,7 @@ refused and the sentence says what would let it go on.
 
 ## Mcp
 
-The MCP servers the agent is lent, by name; everything else is cut from session/new.
+The MCP servers the agent is lent, by name or pattern, whatever the case; a list leaves every other out.
 
 | Field | Type | Required | What it says |
 |---|---|---|---|
@@ -197,7 +197,7 @@ What the agent may reach over the network, through the Shield.
 
 | Field | Type | Required | What it says |
 |---|---|---|---|
-| `fetch` | list of string | no | Hosts a fetch may reach (exact host, or *.example.com); empty refuses every fetch. |
+| `fetch` | list of string | no | Hosts a fetch may reach (exact host, or *.example.com). A fetch reaches only what every document listing any lists; with no list anywhere, a fetch no rule allows is refused. |
 
 ## OpaAuthorizerConfig
 
@@ -256,7 +256,7 @@ One line of a policy: what it matches and what it decides.
 
 ## Threshold
 
-A soft threshold asks once; a hard one refuses each call that would cross it.
+A soft threshold asks until a person said yes; a hard one refuses each call that would cross it.
 
 | Field | Type | Required | What it says |
 |---|---|---|---|
@@ -278,4 +278,4 @@ Every action is classed as one of `read`, `write`, `send`, `buy`, `delete`, `pub
 
 ## Soft and hard limits
 
-A `Threshold` has a `soft` count, where the next call asks the person once, and a `hard` count, where each further call is refused and the sentence says what would let the session go on. The limits are stateful per session; the strictest scope's decides first.
+A `Threshold` has a `soft` count, where the next call asks until the person said yes, and a `hard` count, where each further call is refused and the sentence says what would let the session go on. The limits are stateful per session; every document's own hold, and a yes never lifts a hard one. [Policy levels](./levels) says how the documents combine.

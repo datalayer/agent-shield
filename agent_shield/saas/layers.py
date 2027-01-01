@@ -82,7 +82,7 @@ RULE_SAYS: dict[str, str] = {
     "toolAllowlist": "the only tools that may be called (none said: every tool)",
     "approvalPolicy": "per tool, `allow` or `ask` (a person approves each call); `destructiveHint`: all destructive",
     "allowedClients": "the MCP clients admitted, by client id or host",
-    "allowedProviders": "the model providers agents may run on",
+    "allowedProviders": "the providers a sandbox may be launched on",
     "allowedEnvironments": "the environments agents may run in",
     "maxCallsPerMinute": "tool calls a minute, at most",
     "maxCreditsPerDay": "credits a day, at most",

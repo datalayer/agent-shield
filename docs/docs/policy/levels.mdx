@@ -1,17 +1,23 @@
 ---
 sidebar_position: 5
-title: Policies by level
+title: Policy levels
 ---
 
-# Policies by level
+# Policy levels
 
-On Datalayer a policy is not one file. It is kept per subject, as a layer, at four levels: an organization, a team, a person, an agent. What applies to one call is the layers of whoever the agent runs for, read from the widest to the narrowest. This page says who writes each level, what each may say, and how they combine.
+A policy says what an agent may do, what it must ask about first, and what it may never do. More than one person has a say in that: an organization, a team, the person, and whoever owns the agent. Each of them writes their own policy. Each of those is a **policy level**.
+
+Three rules hold them together:
+
+1. **Each level is read alone.** Nobody has to know what the others wrote.
+2. **The strictest answer wins.** A refusal anywhere is a refusal. A question anywhere is asked. A call goes on unasked only when no level says otherwise.
+3. **A level can only tighten.** No level undoes what another one asks about or refuses, whoever wrote it. A team cannot allow what its organization denies. An agent's own level cannot either. And an organization's *allow* does not lift a team's *ask*.
 
 :::note[Built]
-**Built:** the layers and their order (`agent_shield.policy.tool_layers`, `agent_shield.policy.tool_verdict`), the company a session works in (`agent_shield.policy.pinned_company`), the client that reads and writes them (`agent_shield.saas.layers.Layers`), the commands (`agent-shield policies`, `agent-shield dogwood assign`) and the examples (`agent-shield policies examples ls`). **Not built:** a rule for one member or one role inside a layer. A rule for a few people is a team's layer.
+**Built:** the levels read alone in the engine (`agent_shield.policy.decide`), in the mediator (`agent_shield.aarm.Mediator`), in the decision API (`agent_shield.decision`) and in front of a native agent (`agent_shield.acp`); what a session used (`agent_shield.guardrails.session_use`); the layers and their order (`agent_shield.policy.tool_layers`, `agent_shield.policy.tool_verdict`); the company a session works in (`agent_shield.policy.pinned_company`); the client and the commands that read and write them (`agent_shield.saas.layers.Layers`, `agent-shield policies`, `agent-shield dogwood assign`); the examples (`agent-shield policies examples ls`). **Not built:** a rule for one member or one role inside a level. A rule for a few people is a team's. What a host does not enforce is [said below](#what-is-not-enforced-everywhere).
 :::
 
-## The four levels
+## Who writes each level
 
 | Level | Who writes it | Who reads it | What it is for |
 |---|---|---|---|
@@ -20,19 +26,64 @@ On Datalayer a policy is not one file. It is kept per subject, as a layer, at fo
 | Person | The person | The person | Your own caution, on top of everything else. |
 | Agent | The agent's owner | Whoever may open the agent | What this one agent may do, whoever talks to it. |
 
-A layer only narrows. A team cannot allow a tool its organization denies, a person cannot lift an approval their team asks for, and an agent's own layer cannot open what the entity it runs for closed. A write that would widen is refused, with the rule that refuses it.
+Two more things are read with them:
+
+- **Your rules for one session.** While a session runs, its person can add a rule: *ask me before it writes, this time*. It is a level too. It tightens, and it is gone with the session.
+- **The platform's default, beneath.** It answers what nobody wrote about: reading the workspace is done, running a command is asked about. It is the only thing a level may loosen: when any level speaks of an action, the default's rules on it are not read. Its limits, and what it sends to an authorizer, hold all the same.
+
+On your own machine, without Datalayer, there is one more exception: your local `agent-shield.yaml` is yours. When you answer *always allow* to a question your own file asks, the answer holds for the session. It does not answer for an organization, a team or an agent's owner.
+
+## An example
+
+An agent is run as a team. It wants to send a message. Three levels have something to say of sending:
+
+| Level | What it wrote | Alone, it says |
+|---|---|---|
+| Organization | Sending is allowed | do it |
+| Team | Ask before sending | ask me first |
+| Agent | This agent never sends | leave it to me |
+| **Together** | | **leave it to me: nothing is sent** |
+
+The order changes nothing. If the agent's owner takes their rule away, the team's *ask* stands, and a person is asked. If the team takes its own away as well, the message goes. The sentence the person reads names the level that decided.
+
+A level that says nothing of sending does not count: silence is neither a yes nor a no. When **no** level says anything and the default does not either, a person is asked.
+
+## What is combined, and how
+
+| What | How the levels combine |
+|---|---|
+| Rules: `deny`, `ask`, `allow` | Inside one document the first rule that matches decides. Between documents the strictest stands. |
+| Context rules ("after a secret was read, ask") | They speak for the document they are written in, in place of its rules. They lift nothing another document says, and no limit. |
+| Soft limits | Each level's own is asked about, until the person says yes to it. Being asked is not a yes. One question names every soft limit the call crosses, and one yes answers them all. A threshold that moves is asked about again. |
+| Hard limits | Any level's refuses. A yes never lifts one, and neither does a rule or a context rule. |
+| Hosts (`network.fetch`) | A level that lists none says nothing. An address has to be on the list of every level that has one. |
+| MCP servers (`mcp.allow`) | The same: every level that lists some has to list the server. Names and patterns (`google-*`) are read whatever their case. |
+| Native agents (`harnesses.admit`) | The same: every level that lists some has to admit the agent. |
+| Whose key runs a native agent (`harnesses.credentials`) | `account` or `platform` is tighter than `either`. Of two levels that name different keys, the widest level's holds. When nobody says, it is the person's own. |
+| An authorizer (`authorize`) | A class of action any level sends to the authorizer needs its allow. |
+| Rules in time (`dogwood`) | Every level's set has to permit the call. |
+| Waiting times and resolvers (`aarm`) | The shortest wait. Only a resolver every level that names some names; when they have none in common, the call is refused. |
+| Lists of tools and caps (below) | A tool any level denies is refused, a tool has to be on every allow list, and the smallest cap wins. |
+
+**A hard limit is read twice for a call that waited.** Two calls may wait for a person at the same time. Both were within the limit when they were asked about, and both may get a yes. So the limit is read again when the yes comes, just before the call is counted: the first one takes the last place, and the second is refused with the reason.
+
+**A limit on calls closes what cannot be counted.** Some tools are run by the model's provider, such as its own web search. Their calls never reach the Shield. When any level sets `limits.tool_calls`, a host does not offer them, because nothing would count them (`agent_shield.policy.unseen_refusal`). The same holds when a level asks about what the tool does, and for a provider's fetch when a level lists hosts.
 
 ## Which layers apply to an agent
 
-An agent, always-on or not, runs for one entity, chosen when it is launched:
+What a level wrote is kept as a **layer**. An agent, always-on or not, is **run as** one account, chosen when it is launched. That account decides which layers are read:
 
-| The agent runs for | Layers that apply, widest first |
+| The agent is run as | Layers that apply, widest first |
 |---|---|
 | A team | The team's organization, the team, the agent |
-| An organization | The organization, the agent |
+| An organization | The organization, its teams the person who asks belongs to, the agent |
 | A person | The person, the agent |
 
-The other teams and organizations of the person who launched it do not apply: only the chosen entity does. `agent-shield policies in-force --agent AGENT_UID` prints what applies to one agent, with the level each rule comes from.
+- The person who asks adds their own layer when they have one: it narrows what the agent does for them, and for nobody else.
+- The other teams and organizations of whoever launched the agent do not apply.
+- A person's layer holds no Shield document: it rules on tools, skills and guards, not on classes of action, hosts or limits.
+
+`agent-shield policies in-force --agent AGENT_UID` prints what applies to one agent, with the level each rule comes from. [Sessions with several agents](./sessions-with-several-agents) says what happens when an agent is named in another's session.
 
 ## What a layer may say
 
@@ -42,7 +93,7 @@ The other teams and organizations of the person who launched it do not apply: on
 | `toolAllowlist` | The only tools that may be called. None said: every tool. |
 | `approvalPolicy` | Per tool, `allow` or `ask` (a person approves each call). `destructiveHint` covers every destructive tool. |
 | `allowedClients` | The MCP clients admitted, by client id or host. |
-| `allowedProviders` | The model providers agents may run on. |
+| `allowedProviders` | The providers a sandbox may be launched on. |
 | `allowedEnvironments` | The environments agents may run in. |
 | `maxCallsPerMinute`, `maxCreditsPerDay`, `maxConcurrentSandboxes`, `gpuHoursPerMonth`, `storageBytes`, `sessionMaxHours` | Caps. The smallest of the layers wins. |
 | `ssoAdmitsWithoutConsent` | Whether single sign-on admits a member without the consent page. |
@@ -55,6 +106,79 @@ The other teams and organizations of the person who launched it do not apply: on
 | `connectionSettings` | What a connection works on: `{odoo: {company: NAME or ID}}`, the one Odoo company. Organization, team and agent; never a person. An inner layer names the same company or none. |
 
 `agent-shield policies rules` prints the same list from the installed version.
+
+## What is not enforced everywhere
+
+A rule holds where something reads it. This is who reads what:
+
+| Rule | Where it is held | Where it is not |
+|---|---|---|
+| Rules, context rules, limits on calls and bytes | Every call the Shield decides: a host that decides each call, and a native agent behind the proxy. | A tool call a native agent runs without asking is seen when the agent reports it, not before. On Datalayer the MCP gateway applies each document's rules to the tools it serves, and not its `limits`. |
+| `limits.model_tokens`, `limits.spend` | A host that asks before each model request (`BudgetState`). | A native agent calls its model itself: the proxy alone does not count those requests. |
+| `network.fetch` | A page an agent opens, and a native agent's fetch, when the host says the address. | A web search, code run in a sandbox, and what an MCP server fetches by itself. The [firewall](../firewall/) is what holds a sandbox's traffic. |
+| `mcp.allow` | A call whose server the host names, and the servers lent to a native agent. | The MCP gateway does not read it. |
+| `toolDenylist`, `toolAllowlist`, `approvalPolicy` | The Datalayer MCP gateway, on each call of a tool it serves. | A tool the gateway does not serve. Write a Shield rule for those. |
+| `firewall`, `rate_limits` | An organization's document alone may set them. | In any other document they are refused. |
+| `allowedProviders` | At the launch of a sandbox through the gateway. | It says nothing of which model an agent uses. |
+| `maxCreditsPerDay` | At the launch of a sandbox, over the last 24 hours. An agent's own sandbox is held to the organization's cap alone. | Nothing is stopped while it runs. When what was spent cannot be read, the launch is not refused. |
+| `sessionMaxHours` | The organization's alone, when a connection renews its sign-in. | A team's or a person's. |
+
+## The levels in Python
+
+A host hands the documents in force to the decision, in any order. It does not merge them.
+
+```python
+from agent_shield.policy import (
+    Action, Context, Limits, LimitState, Policy, Rule, Threshold, decide, hard_limit_reached,
+)
+
+def says(scope, verdict, **more):
+    return Policy(scope=scope, rules=[Rule(name=f"{scope} on sending", decision=verdict, classes=["send"])], **more)
+
+send = Action(kind="tool", title="Send a message", tool="mail___send", **{"class": "send"})
+context = Context(workspace="/workspace", state=LimitState())
+
+organization, team, agent = says("organization", "allow"), says("team", "ask"), says("session", "deny")
+decide(send, context, [organization, team, agent]).verdict   # "deny"
+decide(send, context, [agent, team, organization]).verdict   # "deny": the order changes nothing
+decide(send, context, [organization, team]).verdict          # "ask"
+decide(send, context, [organization]).verdict                # "allow"
+```
+
+An agent's own document has the scope `session`, the innermost. A soft limit, and the yes to it:
+
+```python
+once = says("team", "allow", limits=Limits(tool_calls=Threshold(soft=0, hard=1)))
+
+asked = decide(send, context, [organization, once])
+asked.verdict                                  # "ask": past the soft limit of 0
+asked.soft_limits                              # what a yes is a yes to, one per document that warns
+
+# The person said yes. Nothing is awaited from here to the count.
+refused = hard_limit_reached(send, context.state, [organization, once])
+if refused is None:
+    context.state.said_yes(asked.soft_limits)
+    context.state.went_on(send)
+
+hard_limit_reached(send, context.state, [organization, once]).sentence   # the next one: why it is refused
+```
+
+`Shield.decide` and `Shield.settle`, and the proxy in front of a native agent, do all of this themselves ([Integrate a host](../integrate/)). A host that writes its own loop over the mediator hands `Mediator.evaluate` every document, and `step_up_resolved` the person's answer.
+
+What a session used has to outlive the agent that is made again in the middle of it. `SessionUses` keeps it by session and by agent:
+
+```python
+from agent_shield.guardrails.session_use import SessionUses, counted_by
+
+uses = SessionUses()
+use = uses.of(session_uid, agent_uid)          # its counters, its yeses, its labels, its events
+carried = uses.carried(session_uid, agent_uid) # what goes with a session that is paused
+uses.restore(session_uid, agent_uid, carried)  # and comes back with it
+uses.restore(session_uid, agent_uid, counted_by(imported))   # from a file: its counts, and never a yes
+uses.forget(session_uid)                       # when it ended
+```
+
+The counters stay until `forget`, since letting them go would start the limits again. The events are those of the latest 1,024 sessions; a rule in time that reads back to events let go refuses, and says so.
 
 ## One tool, decided across the layers
 
@@ -76,6 +200,8 @@ A member of the team reads the team's layer and cannot change it:
 ```bash
 agent-shield policies show --team collaborators --org books
 ```
+
+A write that would widen what is above it is refused, with the rule that refuses it. Should one be there all the same, it has no effect: the strictest answer stands whatever the documents say of each other.
 
 ## One company per team
 

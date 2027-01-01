@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from itertools import permutations
+from itertools import permutations, product
 
 import pytest
 
@@ -48,37 +48,34 @@ def level(scope: str, verdict: str, classes: list[str] | None = None, **fields) 
 # --- The three levels in every order ---------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("organization", "appspec", "session", "expected"),
-    [
-        ("ask", "allow", "allow", "ask"),  # the organization tightens what the Maker and the session allow
-        ("deny", "ask", "allow", "deny"),
-        ("allow", "ask", "allow", "allow"),  # the organization's say is first, whatever is below it
-        ("allow", "allow", "deny", "allow"),
-        ("ask", "deny", "allow", "ask"),
-    ],
-)
-def test_the_organization_decides_first_in_every_order_the_policies_are_given(organization, appspec, session, expected):
+VERDICTS = ("allow", "ask", "deny")
+
+
+def strictest(*verdicts: str) -> str:
+    return max(verdicts, key=VERDICTS.index)
+
+
+@pytest.mark.parametrize(("organization", "team", "session"), list(product(VERDICTS, VERDICTS, VERDICTS)))
+def test_the_strictest_of_the_levels_stands_in_every_order(organization: str, team: str, session: str):
     policies = [
         level("organization", organization, ["execute"]),
-        level("team", appspec, ["execute"]),
+        level("team", team, ["execute"]),
         level("session", session, ["execute"]),
     ]
+    expected = strictest(organization, team, session)
+    said = {"organization": organization, "team": team, "session": session}
     for order in permutations(policies):
         decision = decide(act("execute", command="pytest"), CTX, list(order))
         assert decision.verdict == expected, order
-        assert decision.scope == "organization"
+        # Of several as strict, the widest level is the one named.
+        assert decision.scope == next(scope for scope, verdict in said.items() if verdict == expected)
 
 
-@pytest.mark.parametrize(
-    "appspec,session,expected", [("ask", "allow", "ask"), ("deny", "allow", "deny"), ("allow", "deny", "allow")]
-)
-def test_with_no_organization_rule_the_appspec_decides_before_the_session(appspec, session, expected):
-    policies = [Policy(scope="organization"), level("team", appspec, ["write"]), level("session", session, ["write"])]
+def test_a_level_that_says_nothing_of_an_action_changes_nothing():
+    policies = [Policy(scope="organization"), level("team", "allow", ["write"]), level("session", "deny", ["send"])]
     for order in permutations(policies):
         decision = decide(act("edit", path="a.py", inside=True), CTX, list(order))
-        assert decision.verdict == expected
-        assert decision.scope == "team"
+        assert (decision.verdict, decision.scope) == ("allow", "team")
 
 
 def test_an_organization_tightening_execute_to_ask_is_honoured_over_decision_5s_default_and_a_session_rule():
@@ -188,15 +185,37 @@ def test_check_tightens_refuses_in_sentences_and_only_against_the_scopes_above()
 # --- the harnesses an organization admits ------------------------------------------------
 
 
-def test_the_strictest_scope_that_lists_harnesses_admits_and_credentials_follow_the_strictest_scope():
-    organization = Policy(scope="organization", harnesses=Harnesses(admit=["claude-code"], credentials="account"))
-    team = Policy(scope="team", harnesses=Harnesses(admit=["codex"], credentials="either"))
-    assert admits([team, organization], "claude-code") is None
-    assert admits([team, organization], "codex") == (
-        "the harness 'codex' is not one the organization policy admits (claude-code)"
-    )
-    assert admits([team], "codex") is None
+def test_every_level_that_lists_harnesses_has_to_admit_one():
+    organization = Policy(scope="organization", harnesses=Harnesses(admit=["claude-code", "codex"]))
+    team = Policy(scope="team", harnesses=Harnesses(admit=["codex", "pi"]))
+    for order in ([team, organization], [organization, team]):
+        assert admits(order, "codex") is None
+        assert admits(order, "claude-code") == "the harness 'claude-code' is not one the team policy admits (codex, pi)"
+        assert admits(order, "pi") == "the harness 'pi' is not one the organization policy admits (claude-code, codex)"
+    assert admits([team], "pi") is None
     assert admits([Policy(scope="session")], "anything") is None
-    assert credentials_rule([team, organization]) == "account"
-    assert credentials_rule([team]) == "either"
+
+
+@pytest.mark.parametrize(
+    ("organization", "team", "session", "expected"),
+    [
+        (None, None, None, "account"),
+        ("either", None, None, "either"),
+        # One key beats either: it is the tighter of the two, whichever level says it.
+        ("either", "account", None, "account"),
+        ("either", None, "platform", "platform"),
+        ("account", "either", None, "account"),
+        (None, "platform", "either", "platform"),
+        # Two keys that cannot both be: the widest level's.
+        ("platform", "account", None, "platform"),
+        ("account", None, "platform", "account"),
+    ],
+)
+def test_whose_key_runs_a_harness_is_only_ever_narrowed(organization, team, session, expected):
+    policies = [
+        Policy(scope=scope, harnesses=Harnesses(credentials=said))
+        for scope, said in (("organization", organization), ("team", team), ("session", session))
+    ]
+    for order in permutations(policies):
+        assert credentials_rule(list(order)) == expected
     assert credentials_rule([]) == "account"

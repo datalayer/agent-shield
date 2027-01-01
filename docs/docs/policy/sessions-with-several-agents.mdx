@@ -16,6 +16,10 @@ How a mention is routed, and the threat model, are in agent-teams' docs:
 [Agents in one session](https://agent-teams.datalayer.tech/sessions/agents-in-one-session)
 and [Security](https://agent-teams.datalayer.tech/sessions/security).
 
+:::note[Built]
+**Built:** who may answer an approval (`agent_shield.approvals`), the decision of each agent under the documents of its own account (`agent_shield.decision`), the proxy in front of a native agent (`agent_shield.acp`), the receipts (`agent_shield.aarm`). **Not built:** the mentions, the sharing of a session and the bridge of an attached agent are the host's, not the Shield's: it decides what the host hands it.
+:::
+
 ## Whose policy applies
 
 **Policy follows the account each agent is run as.** It never follows the
@@ -27,7 +31,7 @@ people a session is shared with, nor the session an agent was named in.
 | An agent mentioned in the session | Those of the account **it** is run as. It runs its turn in a session of its own, with its own tools, rules and budget. Nothing of the session it was named in applies to it. |
 | A native agent attached from a person's machine | It runs on that machine, on its sponsor's own plan. What it may do there is decided at the machine ([below](#what-the-session-may-make-a-native-agent-do)). |
 
-[Policies by level](./levels#which-layers-apply-to-an-agent) says which
+[Policy levels](./levels#which-layers-apply-to-an-agent) says which
 layers one account brings.
 
 Why: a mention crosses accounts. If the poster's rules applied, a person

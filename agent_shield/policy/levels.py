@@ -2,35 +2,38 @@
 #
 # BSD 3-Clause License
 
-"""Three levels, nothing loosening below the one above.
+"""The levels of a policy: nothing one says loosens what another said.
 
-The engine already holds the order: the organization's policy decides before
-the team's (an Appspec's Rules), the team's before the session's, and the
-first decision wins — so a lower scope never *applies* more than the one
-above it. What a lower scope could do is be **written and shown**: a team
-policy saying *do it* where the organization says *ask me first*, a session
-rule lifting a limit, a page saying one thing while the engine does another.
-:func:`widening` says, in sentences, every way a lower document would permit
-more than the one above; IAM refuses the write with them (``WidensPolicy``),
-the runtime refuses a session rule with them, and a test holds the engine to
-the same answer in every order.
+The engine holds it at each decision (:mod:`.decide`): every document is
+read alone and the strictest answer stands. What a level could still do is be
+**written and shown** wider than the one above it: a team policy saying *do
+it* where the organization says *ask me first*, a page saying one thing while
+the engine does another. :func:`widening` says, in sentences, every way a
+lower document would permit more than the one above; IAM refuses the write
+with them (``WidensPolicy``), the runtime refuses a session rule with them.
 
-Also here: which harnesses the policies in force admit, and whose credentials
-run them (the ``harnesses`` section), decided by the strictest scope that
-says anything.
+Also here, what the levels say beside the decision of a call, read the same
+way: which harnesses they admit (:func:`admits`), whose credentials run them
+(:func:`credentials_rule`), which MCP servers an agent is lent
+(:func:`servers_lent`) and which hosts a page may be of
+(:func:`host_refusal`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from fnmatch import fnmatchcase
+from urllib.parse import urlsplit
 
 from .classify import KIND_CLASS
+from .decide import Context, _host_allowed, _off_the_list, _rank, decide, lends
+from .default import PlatformDefault
 from .model import (
     LIMIT_NAMES,
     LIMIT_WORDS,
     SCOPES_STRICTEST_FIRST,
     VERDICT_WORDS,
+    Action,
     Credentials,
     Policy,
     Rule,
@@ -122,6 +125,21 @@ def _host_covered(host: str, allowed: Sequence[str]) -> bool:
     return False
 
 
+def _server_covered(name: str, allowed: Sequence[str]) -> bool:
+    """Whether a list names every server ``name`` does: itself, a pattern that holds it, never a guess."""
+    name = name.lower()
+    for entry in allowed:
+        entry = entry.lower()
+        if entry == name:
+            return True
+        if not _GLOB & set(name):
+            if fnmatchcase(name, entry):
+                return True
+        elif entry.endswith("*") and not _GLOB & set(entry[:-1]) and name.startswith(entry[:-1]):
+            return True
+    return False
+
+
 def _list_widening(lower: Policy, above: Policy) -> list[str]:
     found: list[str] = []
     if above.network.fetch:
@@ -132,7 +150,7 @@ def _list_widening(lower: Policy, above: Policy) -> list[str]:
                 f"a scope below cannot reach a host the one above does not list"
             )
     if above.mcp.allow:
-        extra = [name for name in lower.mcp.allow if name not in above.mcp.allow]
+        extra = [name for name in lower.mcp.allow if not _server_covered(name, above.mcp.allow)]
         if extra:
             found.append(
                 f"the {lower.scope} policy lends the MCP server{'s' if len(extra) > 1 else ''} {', '.join(extra)}, "
@@ -152,7 +170,11 @@ def _list_widening(lower: Policy, above: Policy) -> list[str]:
                 f"the {lower.scope} policy needs no authorizer's allow for {', '.join(dropped)} actions where the "
                 f"{above.scope}'s does; a scope below drops no class the one above authorizes"
             )
-    if above.harnesses.credentials != "either" and lower.harnesses.credentials != above.harnesses.credentials:
+    if (
+        lower.harnesses.credentials is not None
+        and above.harnesses.credentials not in (None, "either")
+        and lower.harnesses.credentials != above.harnesses.credentials
+    ):
         found.append(
             f"the {lower.scope} policy runs harnesses on {lower.harnesses.credentials} credentials where the "
             f"{above.scope}'s says {above.harnesses.credentials}; a scope below keeps the credentials rule "
@@ -188,13 +210,11 @@ def check_tightens(lower: Policy, above: Sequence[Policy]) -> None:
 def admits(policies: Sequence[Policy], harness_id: str) -> str | None:
     """Why the policies in force refuse ``harness_id``, or ``None`` when it is admitted.
 
-    The strictest scope that lists any harness decides; a scope listing none
+    Every document that lists harnesses has to list it; one that lists none
     says nothing (every registered harness is admitted by the register).
     """
-    for policy in sorted(policies, key=lambda p: SCOPES_STRICTEST_FIRST.index(p.scope)):
-        if policy.harnesses.admit:
-            if harness_id in policy.harnesses.admit:
-                return None
+    for policy in sorted(policies, key=_rank):
+        if policy.harnesses.admit and harness_id not in policy.harnesses.admit:
             return (
                 f"the harness {harness_id!r} is not one the {policy.scope} policy admits "
                 f"({', '.join(policy.harnesses.admit)})"
@@ -203,10 +223,81 @@ def admits(policies: Sequence[Policy], harness_id: str) -> str | None:
 
 
 def credentials_rule(policies: Sequence[Policy]) -> Credentials:
-    """Whose key may run a harness: the strictest scope's rule (``account`` when none says)."""
-    for policy in sorted(policies, key=lambda p: SCOPES_STRICTEST_FIRST.index(p.scope)):
-        return policy.harnesses.credentials
-    return "account"
+    """Whose key may run a harness: ``account``, ``platform`` or ``either``.
+
+    ``either`` is the loosest: a document naming one key narrows it. Of two
+    that name different keys neither is the stricter, and the widest level's
+    stands. ``account`` when no document says.
+    """
+    said = [policy.harnesses.credentials for policy in sorted(policies, key=_rank) if policy.harnesses.credentials]
+    return next((each for each in said if each != "either"), said[0] if said else "account")
 
 
-__all__ = ["PolicyWidens", "admits", "check_tightens", "credentials_rule", "overlaps", "widening"]
+def servers_lent(policies: Sequence[Policy], names: Sequence[str]) -> list[str]:
+    """Which of these MCP servers an agent is lent: those every document that lists any lists.
+
+    By name or pattern, whatever the case. The platform's default is read
+    only when no level lists any; with no list anywhere, none is lent.
+    """
+    listing = [policy for policy in policies if policy.mcp.allow]
+    levels = [policy for policy in listing if not isinstance(policy, PlatformDefault)] or listing
+    return [name for name in names if levels and all(lends(policy, name) for policy in levels)]
+
+
+def host_refusal(title: str, url: str | None, policies: Sequence[Policy]) -> str | None:
+    """Why the hosts a level lists refuse an address, in a sentence, or ``None``.
+
+    For an address opened outside a tool call the engine decides (a page
+    reached by a link). A document that lists no host refuses none.
+    """
+    if not url:
+        return None
+    host = urlsplit(url).hostname
+    for policy in sorted(policies, key=_rank):
+        if not policy.network.fetch or isinstance(policy, PlatformDefault):
+            continue
+        if host is None:
+            return f"{title} ({url}): leave it to me — it names no host the {policy.scope} policy's list could hold"
+        if not _host_allowed(host, policy.network.fetch):
+            return _off_the_list(f"{title} ({url})", host, policy).sentence
+    return None
+
+
+def unseen_refusal(action: Action, context: Context, policies: Sequence[Policy]) -> str | None:
+    """Why a tool whose calls the Shield never sees may not be offered, in a sentence, or ``None``.
+
+    A tool the model's provider runs itself: nobody can be asked about a call
+    of it, its calls are not counted, and where it goes is not read. So it is
+    offered only when no level refuses it, asks about it, limits how many
+    calls a session makes, or — for a fetch — lists the hosts one may reach.
+    The platform's default is not read: the host answers for what it offers.
+    """
+    levels = [policy for policy in sorted(policies, key=_rank) if not isinstance(policy, PlatformDefault)]
+    if action.kind == "fetch":
+        listing = next((policy for policy in levels if policy.network.fetch), None)
+        if listing is not None:
+            return (
+                f"{action.title}: the {listing.scope} policy lists the hosts a fetch may reach, "
+                "and nothing here reads where this one goes"
+            )
+    counting = next((policy for policy in levels if policy.limits.tool_calls is not None), None)
+    if counting is not None:
+        return (
+            f"{action.title}: the {counting.scope} policy limits the calls of a session, "
+            "and nothing here counts this one"
+        )
+    said = decide(action, context, levels)
+    return said.sentence if said.verdict == "deny" or (said.verdict == "ask" and said.decided_by != "default") else None
+
+
+__all__ = [
+    "PolicyWidens",
+    "admits",
+    "check_tightens",
+    "credentials_rule",
+    "host_refusal",
+    "overlaps",
+    "servers_lent",
+    "unseen_refusal",
+    "widening",
+]

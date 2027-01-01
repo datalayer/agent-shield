@@ -327,7 +327,7 @@ def test_a_policy_weakened_below_the_organizations_drops_d003_and_b006_to_partly
         assert any("tool_calls" in m or "tool calls" in m for m in weakening)
     # The organization's scope missing altogether is named on B006 too.
     without = assess(AIUC, full_inputs(policies=[SESSION]))
-    assert "the organization's scope in force, the strictest first" in without.control("B006").missing
+    assert "the organization's policy in force, which no other loosens" in without.control("B006").missing
 
 
 def test_a_control_with_no_policy_at_all_names_the_policy_as_missing():

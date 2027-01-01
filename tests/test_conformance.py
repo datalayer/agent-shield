@@ -78,6 +78,6 @@ def test_the_limits_count_the_same_across_faces():
         decision = decide(action, ctx, LEVELS)
         state.count(action, decision)
         if decision.verdict == "ask" and decision.decided_by == "limit":
-            state.soft_asked.add((decision.scope, decision.rule))
+            state.said_yes(decision.soft_limits)
         verdicts.append((decision.verdict, decision.decided_by))
     assert verdicts == [("allow", "rule"), ("allow", "rule"), ("allow", "rule"), ("ask", "limit"), ("deny", "limit")]

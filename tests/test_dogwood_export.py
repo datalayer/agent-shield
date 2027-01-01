@@ -100,7 +100,7 @@ def test_the_exported_set_decides_as_the_document_does() -> None:
         shield.append(goes_on)
         dogwood.append(answer.allowed)
         if decision.decided_by == "limit" and decision.verdict == "ask":
-            state.soft_asked.add((decision.scope, decision.rule))
+            state.said_yes(decision.soft_limits)
         if goes_on:
             state.count(action, decision)
         log.decided(f"k{n}", call, allowed=goes_on, at=at(n * 10))
@@ -130,7 +130,7 @@ def test_the_spend_limit_round_trips_on_the_model_requests() -> None:
         shield.append(goes_on)
         dogwood.append(answer.allowed)
         if decision.decided_by == "limit" and decision.verdict == "ask":
-            state.soft_asked.add((decision.scope, decision.rule))
+            state.said_yes(decision.soft_limits)
         if goes_on:
             state.spent(cost=cost)
         log.decided(f"m{n}", call, allowed=goes_on, at=at(n))

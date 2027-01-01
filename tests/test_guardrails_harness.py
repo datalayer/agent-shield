@@ -32,7 +32,7 @@ from agent_shield.guardrails.harness import (
     skill_rules,
     workspace_skills,
 )
-from agent_shield.policy import Action, Context, Policy, decide, parse_policy
+from agent_shield.policy import Action, Context, Harnesses, Policy, credentials_rule, decide, parse_policy
 from agent_shield.saas.permissions import NO_PERMISSIONS, effective_permissions
 
 ORG = "01ORGANIZATION"
@@ -200,11 +200,13 @@ def test_a_guard_that_is_a_policy_puts_its_document_in_force() -> None:
     assert decided(held.documents(), kind="delete", path="a", **{"class": "delete"}).verdict == "deny"
 
 
-def test_the_documents_say_whose_key_runs_it_as_the_others_do() -> None:
+def test_the_documents_say_nothing_of_whose_key_runs_it() -> None:
     held = harness_permissions(effective_permissions([org(skills={"deny": ["github"]})]))
-    documents = held.documents("platform")
+    documents = held.documents()
     assert [d.scope for d in documents] == ["organization"]
-    assert documents[0].harnesses.credentials == "platform" and documents[0].harnesses.admit == []
+    assert documents[0].harnesses.credentials is None and documents[0].harnesses.admit == []
+    theirs = Policy(scope="session", harnesses=Harnesses(credentials="platform"))
+    assert credentials_rule([*documents, theirs]) == "platform"
     assert set(guard_forms()) == {
         "sensitive-data-guard",
         "tool-use-policy-guard",

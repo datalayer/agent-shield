@@ -63,11 +63,33 @@ from .connections import (
     same_setting,
     settings_widening,
 )
-from .decide import LOCAL_SUBJECT, MODEL_KIND, Context, LimitState, decide, decide_budget, request_for, scopes_present
-from .default import default_policy
+from .decide import (
+    LOCAL_SUBJECT,
+    MODEL_KIND,
+    Context,
+    LimitState,
+    decide,
+    decide_budget,
+    hard_limit_reached,
+    lends,
+    request_for,
+    scopes_present,
+    told_of_limits,
+)
+from .default import PlatformDefault, default_policy
 from .dogwood import DogwoodRefused, DogwoodSet, parse_set, parse_temporal
 from .files import LoadedPolicy, PolicyRefused, dump_policy, load_policies, parse_policies, parse_policy
-from .levels import PolicyWidens, admits, check_tightens, credentials_rule, overlaps, widening
+from .levels import (
+    PolicyWidens,
+    admits,
+    check_tightens,
+    credentials_rule,
+    host_refusal,
+    overlaps,
+    servers_lent,
+    unseen_refusal,
+    widening,
+)
 from .model import (
     ACTION_CLASSES,
     LIMIT_NAMES,
@@ -91,6 +113,7 @@ from .model import (
     RateLimits,
     Rule,
     Scope,
+    SoftLimit,
     Threshold,
     Verdict,
 )
@@ -170,8 +193,8 @@ __all__ = [
     "ACTION_CLASSES",
     "ALLOWED_SUPPLIERS",
     "ALLOW_TTL",
-    "AUTHORIZATIONS_HELD",
     "APPROVAL_MODES",
+    "AUTHORIZATIONS_HELD",
     "BOUGHT",
     "CLASS_STRICTNESS",
     "CONNECTION_SETTINGS",
@@ -243,8 +266,8 @@ __all__ = [
     "Event",
     "EventLog",
     "Grant",
-    "HeldAuthorizations",
     "Harnesses",
+    "HeldAuthorizations",
     "LimitState",
     "Limits",
     "LoadedPolicy",
@@ -253,6 +276,7 @@ __all__ = [
     "Network",
     "OpaAuthorizer",
     "OpenFgaAuthorizer",
+    "PlatformDefault",
     "Policy",
     "PolicyRefused",
     "PolicyWidens",
@@ -266,6 +290,7 @@ __all__ = [
     "Rule",
     "Scope",
     "SettingsDisagree",
+    "SoftLimit",
     "Subject",
     "TemporalAnswer",
     "Threshold",
@@ -291,13 +316,16 @@ __all__ = [
     "edited_rules",
     "evaluate",
     "flagged",
+    "hard_limit_reached",
     "hook_for",
+    "host_refusal",
     "is_destructive",
     "layer_says",
     "layer_tools",
     "ledger_reserved",
     "ledger_settled",
     "ledger_totals",
+    "lends",
     "load_policies",
     "minor_digits",
     "overlaps",
@@ -317,11 +345,14 @@ __all__ = [
     "request_for",
     "same_setting",
     "scopes_present",
+    "servers_lent",
     "settings_widening",
     "strictest",
     "subject_of",
     "supplier_refusal",
+    "told_of_limits",
     "tool_layers",
     "tool_verdict",
+    "unseen_refusal",
     "widening",
 ]

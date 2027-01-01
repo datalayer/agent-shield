@@ -7,14 +7,14 @@
 The limits are the policy documents' — ``limits.model_tokens`` (the budget,
 in tokens) and ``limits.spend`` (credits, 100 a USD) — and
 :func:`agent_shield.policy.decide_budget` decides each request against
-them, strictest scope first. A :class:`BudgetState` is what a host keeps
-per session around it:
+them, every document read alone and the strictest answer standing. A
+:class:`BudgetState` is what a host keeps per session around it:
 
 - **before a model request**, :meth:`BudgetState.decide`: what the last
   request cost is taken as what this one will. Within every limit it goes
-  on; past a soft threshold the person is asked once (:meth:`asked` says
-  they were); past a hard one it is refused in a sentence that says what
-  would let it go on;
+  on; past a soft threshold the person is asked until they said yes
+  (:meth:`said_yes` says they did); past a hard one it is refused in a
+  sentence that says what would let it go on;
 - **after the response**, :meth:`BudgetState.spent`: its tokens, and its
   price in USD when the host knows one. A model whose price is unknown
   cannot be held to a spend limit, and the next request under one is
@@ -65,7 +65,7 @@ class BudgetState:
     # -- before a model request ----------------------------------------------------------
 
     def decide(self, policies: Sequence[Policy], *, session: str | None = None) -> Decision:
-        """Whether the next model request may go on: allow, ask (a soft threshold, once) or deny."""
+        """Whether the next model request may go on: allow, ask (a soft threshold no yes was given to) or deny."""
         if self.unpriced:
             held = [policy for policy in policies if policy.limits.spend is not None]
             if held:
@@ -84,10 +84,13 @@ class BudgetState:
         context = Context(workspace="", session_id=session or None, state=self.limits)
         return decide_budget(context, policies, tokens=self.last_tokens, cost=self.last_credits)
 
-    def asked(self, decision: Decision) -> None:
-        """The person was asked about a soft threshold: it is not asked again in this session."""
-        if decision.verdict == "ask" and decision.scope and decision.rule:
-            self.limits.soft_asked.add((decision.scope, decision.rule))
+    def said_yes(self, decision: Decision) -> None:
+        """The person said yes to a decision that asked: the soft thresholds it names are not asked about again.
+
+        Never called when they were only asked: a request refused, or that
+        nobody answered, leaves them to be asked about.
+        """
+        self.limits.said_yes(decision.soft_limits)
 
     # -- after a response -----------------------------------------------------------------
 

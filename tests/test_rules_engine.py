@@ -45,6 +45,7 @@ def test_the_shared_cases(case: dict) -> None:
         tables=TABLES,
         arguments=case.get("arguments"),
         classes=case.get("given_classes"),
+        besides=case.get("besides", []),
     )
     assert (decision.behaviour, decision.because, decision.rule, list(decision.classes)) == (
         case["behaviour"],

@@ -27,7 +27,10 @@
  * 4. a tool nobody classed is left to the person;
  * 5. otherwise each of its classes is decided by the rule on that class — the
  *    first written, of several — or, with no rule, reading is done and
- *    anything that acts waits for a person — and the most restricted wins.
+ *    anything that acts waits for a person — and the most restricted wins;
+ * 6. a tool of the host's own that its catalogue marks to ask first
+ *    (`ActionTables.asksFirst`) asks first where step 5 would do it: only a
+ *    rule that names it lets it go unasked.
  *
  * Before any call, the first two steps decide what the agent is *given*
  * (`gives`). A conversation's switches only take tools away (`enabledTools`).
@@ -86,6 +89,8 @@ export interface ActionTables {
   backend?: Readonly<Record<string, readonly string[]>>;
   /** The tools that forward a message, by `server.tool`. */
   forwarding?: Readonly<Record<string, Forwarding>>;
+  /** The tools of the host's own catalogue marked to ask first, by id. */
+  asksFirst?: readonly string[];
 }
 
 /** An agent's connection to an MCP server. */
@@ -149,6 +154,8 @@ export const RULE_ON_TOOL = 'rule_on_tool';
 export const UNCLASSED = 'unclassed';
 export const RULE_ON_CLASS = 'rule_on_class';
 export const BY_DEFAULT = 'default';
+/** The host's catalogue marks the tool to ask first, and no rule names it. */
+export const MARKED = 'marked';
 /** A rule a person added to the running session tightened it. */
 export const SESSION_RULE = 'session_rule';
 export type Because =
@@ -159,6 +166,7 @@ export type Because =
   | typeof UNCLASSED
   | typeof RULE_ON_CLASS
   | typeof BY_DEFAULT
+  | typeof MARKED
   | typeof SESSION_RULE;
 
 /** Where each class stands in `ACTION_CLASSES`, and each behaviour in `BEHAVIOURS`: built once. */
@@ -937,6 +945,9 @@ export function decisionSentence(decision: {
   if (because === UNCLASSED) {
     return `Nobody has said what \`${tool}\` does, so it is left to you.`;
   }
+  if (because === MARKED) {
+    return `\`${tool}\` is marked to ask first, and no rule names it: ask you first.`;
+  }
   let does = '';
   for (let at = 0; at < classes.length; at++) {
     const item = classes[at] as string;
@@ -982,6 +993,11 @@ export interface DecisionOptions {
   arguments?: ToolArguments | null;
   /** The tool's classes, when the catalogue does not know it; a tool met at run time is given none. */
   classes?: readonly string[] | null;
+  /**
+   * With `classes` given, what the arguments of this call make the tool do more than its own (a post that
+   * notifies everyone publishes): decided by its class even under a rule that names the tool.
+   */
+  besides?: readonly string[] | null;
 }
 
 /**
@@ -999,10 +1015,8 @@ export interface DecisionOptions {
 export function decisionFor(spec: RulesSpec, tool: string, tables: ActionTables, options?: DecisionOptions): RuleDecision {
   const [server, name, wanted] = refOf(tool);
   const args = options?.arguments;
-  let given = options?.classes;
-  if (given == null && server === null) {
-    given = own(spec.ownTools, name);
-  }
+  const ownTool = server === null ? own(spec.ownTools, name) : undefined;
+  const given = options?.classes ?? ownTool;
   // What the tool does of its own is the start of `doing`, up to `ownCount`; what the call adds comes after.
   let doing: readonly string[];
   let ownCount: number;
@@ -1011,7 +1025,8 @@ export function decisionFor(spec: RulesSpec, tool: string, tables: ActionTables,
   let possible: readonly string[] | null;
   let conditions: readonly Condition[] | undefined;
   if (given != null) {
-    doing = possible = given;
+    const more = options?.besides?.filter(item => !given.includes(item));
+    doing = possible = more?.length ? [...given, ...more] : given;
     ownCount = given.length;
   } else if (server === null) {
     doing = possible = own(tables.backend, name) ?? NONE;
@@ -1083,11 +1098,16 @@ export function decisionFor(spec: RulesSpec, tool: string, tables: ActionTables,
   }
   const place = CLASS_AT.get(classes[found] as string) as number;
   const ruled = first[place] as number;
+  const behaviour =
+    ruled < 0 ? DEFAULT_BEHAVIOURS[classes[found] as ActionClass] : ((rules[ruled] as RuleSpec).behaviour as Behaviour);
+  if (named < 0 && behaviour === DO_IT && server === null && ownTool === undefined && tables.asksFirst?.includes(name)) {
+    return new RuleDecision(ASK_FIRST, wanted, classes, MARKED);
+  }
   if (ruled < 0) {
-    return new RuleDecision(DEFAULT_BEHAVIOURS[classes[found] as ActionClass], wanted, classes, BY_DEFAULT);
+    return new RuleDecision(behaviour, wanted, classes, BY_DEFAULT);
   }
   const rule = rules[ruled] as RuleSpec;
-  return new RuleDecision(rule.behaviour as Behaviour, wanted, classes, rule.action ? RULE_ON_CLASS : BY_DEFAULT, rule.action);
+  return new RuleDecision(behaviour, wanted, classes, rule.action ? RULE_ON_CLASS : BY_DEFAULT, rule.action);
 }
 
 /** What an agent does when it calls a tool: see `decisionFor`. */

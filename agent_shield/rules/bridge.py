@@ -17,10 +17,8 @@ Two readings, both pure:
   document:
 
   * *do it* and *ask me first* are a Rule on the call's classes — every one
-    of them, since each is put to the documents — which the stricter
-    documents decide before (strictest scope first);
-  * *ask me first* is also a context rule of the ``aarm`` section, so that a
-    document allowing the class does not lift it: the stricter stands;
+    of them, since each is put to the documents. It is read alone, as every
+    document is: one that allows the class does not lift it;
   * what is left to the person is **final**: the document names the class
     under ``authorize`` and the Shield's authorizer refuses it, before any
     Rule.
@@ -33,7 +31,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from agent_shield.policy.aarm import Aarm, ContextRule
 from agent_shield.policy.classify import strictest
 from agent_shield.policy.model import Mcp, Policy, Rule
 from agent_shield.policy.reading import READS_THE_WORKSPACE
@@ -47,8 +44,8 @@ BEHAVIOUR_VERDICT: dict[str, str] = {DO_IT: "allow", IF_ASKED: "ask", ASK_FIRST:
 #: The Shield's verdict, as the behaviour word a record says.
 VERDICT_BEHAVIOUR: dict[str, str] = {"allow": DO_IT, "ask": ASK_FIRST, "deny": LEAVE_TO_ME}
 
-#: The label a session decided by the Shield carries from its start, so that
-#: the context rule of a call's own document applies from the first call.
+#: The label a session decided by the Shield carries from its start, on every receipt: what a context
+#: rule that holds from the first call waits for.
 SHIELD_LABEL = "shield:decision"
 
 #: A command line that only reads the workspace, as a Rule's ``commands``
@@ -62,8 +59,6 @@ READING_COMMANDS: tuple[str, ...] = (READS_THE_WORKSPACE,)
 #: Any command line at all: what a Rule on commands matches once the command
 #: is known, and never before.
 ANY_COMMAND = r"\S"
-
-_VERDICT_CONTEXT = {"ask": "step_up", "deny": "deny"}
 
 
 def _reading_commands_rule(spec: RuleSpec, verdict: str) -> Rule:
@@ -200,24 +195,10 @@ def agent_document(verdict: str, action_class: str | Sequence[str], rule: str, *
     if not classes:
         raise RuleError("A call's document names the class the call is decided as.")
     name = rule or "the agent's rules"
-    context = (
-        [
-            ContextRule(
-                name=name,
-                decision=_VERDICT_CONTEXT[verdict],
-                after=[SHIELD_LABEL],
-                classes=classes,
-                reason="the agent's rules",
-            )
-        ]
-        if verdict in _VERDICT_CONTEXT and not final
-        else []
-    )
     return Policy(
         scope="session",
         rules=[Rule(name=name, decision=verdict, classes=classes, reason="the agent's rules")],
         authorize=classes if final else [],
-        aarm=Aarm(context=context) if context else None,
     )
 
 
