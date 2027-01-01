@@ -1265,7 +1265,8 @@ class Shield:
             held.policies = [*policies, held.policies[-1]]
         try:
             self._live(held)
-            if answer is not None:
+            if answer is not None or decision.verdict == DEFERRED:
+                # A deferral's answer is in the store, said here or not.
                 await self._ask_again(held)
                 # The session may have ended while the authorizer was asked.
                 self._live(held)

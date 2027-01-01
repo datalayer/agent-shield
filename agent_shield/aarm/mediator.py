@@ -66,6 +66,7 @@ from agent_shield.policy.decide import (
     hard_limit_reached,
     levels_said,
     request_for,
+    soft_limits_crossed,
     told_of_limits,
 )
 from agent_shield.policy.default import PlatformDefault
@@ -879,11 +880,26 @@ class Mediator:
     def _limit_reached(
         outcome: Outcome, context: Context, policies: Sequence[Policy], counted: bool
     ) -> Decision | None:
-        """The refusal of an action a hard limit no longer has room for, in any class it does, or ``None``."""
-        for variant in _variants(outcome.action, outcome.classes):
+        """The refusal of an action a limit no longer lets on, in any class it does, or ``None``.
+
+        A hard limit with no room left; or a soft one the question did not
+        name, crossed or set since: it is to be asked about.
+        """
+        variants = _variants(outcome.action, outcome.classes)
+        for variant in variants:
             reached = hard_limit_reached(variant, context.state, policies, counted=counted)
             if reached is not None:
                 return reached
+        named = {each.key for each in outcome.soft_limits}
+        for variant in variants:
+            for each in soft_limits_crossed(variant, context.state, policies, counted=counted):
+                if each.key not in named:
+                    return Decision(
+                        verdict="deny",
+                        decided_by="limit",
+                        rule=each.limit,
+                        sentence=f"{each.sentence}. It was crossed while this waited: ask again",
+                    )
         return None
 
     def _refused_since(

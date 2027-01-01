@@ -1134,3 +1134,66 @@ def test_a_yes_does_not_lift_a_drift_limit_tightened_while_the_call_waited():
         final = mediator.step_up_resolved(held, True, context=context, policies=[now])
         assert final.goes_on is goes_on, final.sentence
         assert list(mediator.context.distances) == [0.5]
+
+
+@pytest.mark.parametrize("counted", (True, False))
+def test_a_yes_is_a_yes_to_the_soft_limits_its_question_named(counted):
+    asks = level("organization", "ask", limits=calls(5, 9))
+    named = level("organization", "ask", limits=calls(1, 9))
+    cases = (
+        (asks, 1, asks, True),
+        # Another call ran meanwhile, and this one would be past the limit nobody was asked about.
+        (asks, 5, asks, False),
+        (asks, 1, named, False),
+        # The question named it.
+        (named, 1, named, True),
+    )
+    for before, ran, now, goes_on in cases:
+        mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+        state = LimitState(tool_calls=1)
+        context = Context(workspace="/w", state=state)
+        held = mediator.evaluate(OPENS, context, [before])
+        assert held.waits
+        state.tool_calls = ran + counted
+        final = mediator.step_up_resolved(held, True, context=context, policies=[now], counted=counted)
+        assert final.goes_on is goes_on, final.sentence
+        if not goes_on:
+            assert final.receipt["resolution"]["method"] == "limit" and "ask again" in final.sentence
+
+
+async def test_a_deferral_settled_from_the_store_has_its_authorization_asked_again(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    clock, asked, store = [datetime.now(timezone.utc)], [], MemoryDeferrals()
+
+    def authorize(request: Any) -> Authorization:
+        asked.append(request)
+        return Authorization(verdict="allow", reason="said", authorizer="iam")
+
+    first = ContextRule(name="hold", decision="defer", after=["did:read"])
+    holds = level("organization", "allow", authorize=["read"], aarm=Aarm(context=[first]))
+    desk = Desk(tmp_path, "allow", holds)
+    signer, log = LocalSigner(tmp_path / "key"), ReceiptLog(tmp_path / "r.jsonl", persist=False)
+    desk.shield = Shield(
+        signer=lambda: signer,
+        receipts=lambda: log,
+        authorize=authorize,
+        clock=lambda: clock[0],
+        deferrals=lambda: store,
+    )
+    assert (await desk.call()).goes_on
+    waiting = await desk.call()
+    assert waiting.verdict == "defer", waiting.reason
+    clock[0] += timedelta(seconds=45)
+    store.resolve(waiting.receipt["deferral"]["id"], "allow", by="ana", method="person")
+    before = len(asked)
+    settled = await desk.shield.settle(waiting, None)
+    assert settled.goes_on and len(asked) == before + 1, settled.reason
+
+
+def test_a_page_is_held_to_the_defaults_hosts_when_no_level_lists_any():
+    default = PlatformDefault(**{**default_policy().model_dump(), "network": {"fetch": ["a.example"]}})
+    other = level("team", network=Network(fetch=["b.example"]))
+    assert host_refusal("A page", "https://b.example/", [level("organization", "allow"), default])
+    assert host_refusal("A page", "https://a.example/", [default]) is None
+    assert host_refusal("A page", "https://b.example/", [other, default]) is None

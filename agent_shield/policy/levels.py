@@ -260,14 +260,14 @@ def host_refusal(title: str, url: str | None, policies: Sequence[Policy]) -> str
     """Why the hosts a level lists refuse an address, in a sentence, or ``None``.
 
     For an address opened outside a tool call the engine decides (a page
-    reached by a link). A document that lists no host refuses none.
+    reached by a link). A document that lists no host refuses none. The
+    platform's default is read only when no level lists any.
     """
     if not url:
         return None
     host = urlsplit(url).hostname
-    for policy in sorted(policies, key=_rank):
-        if not policy.network.fetch or isinstance(policy, PlatformDefault):
-            continue
+    listing = [policy for policy in sorted(policies, key=_rank) if policy.network.fetch]
+    for policy in [policy for policy in listing if not isinstance(policy, PlatformDefault)] or listing:
         if host is None:
             return f"{title} ({url}): leave it to me — it names no host the {policy.scope} policy's list could hold"
         if not _host_allowed(host, policy.network.fetch):

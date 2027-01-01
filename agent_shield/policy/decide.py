@@ -216,6 +216,18 @@ def _over(action: Action, policy: Policy, name: str, hard: int, after: int) -> D
     )
 
 
+def _crossed(action: Action, policy: Policy, name: str, threshold: Threshold, after: int) -> SoftLimit:
+    return SoftLimit(
+        document=soft_limit_document(policy, threshold),
+        limit=name,
+        sentence=(
+            f"{_subject(action)}: ask me first — the session's {LIMIT_WORDS[name]} would reach {after}, "
+            f"past the soft limit of {threshold.soft} in the {policy.scope} policy; the hard limit is "
+            f"{threshold.hard}"
+        ),
+    )
+
+
 def _limits_say(action: Action, context: Context, policies: Sequence[Policy]) -> Decision | None:
     """What the limits of every document say: a hard one crossed anywhere, else every soft one in one question."""
     state = context.state
@@ -236,17 +248,7 @@ def _limits_say(action: Action, context: Context, policies: Sequence[Policy]) ->
             if (document, name) in state.soft_asked or any(each.key == (document, name) for each in crossed):
                 continue
             asking = asking or policy
-            crossed.append(
-                SoftLimit(
-                    document=document,
-                    limit=name,
-                    sentence=(
-                        f"{_subject(action)}: ask me first — the session's {LIMIT_WORDS[name]} would reach {after}, "
-                        f"past the soft limit of {threshold.soft} in the {policy.scope} policy; the hard limit is "
-                        f"{threshold.hard}"
-                    ),
-                )
-            )
+            crossed.append(_crossed(action, policy, name, threshold, after))
     if asking is None:
         return None
     return Decision(
@@ -290,6 +292,29 @@ def hard_limit_reached(
             if after > threshold.hard:
                 return _over(action, policy, name, threshold.hard, after)
     return None
+
+
+def soft_limits_crossed(
+    action: Action, state: LimitState, policies: Sequence[Policy], *, counted: bool = False
+) -> tuple[SoftLimit, ...]:
+    """The soft limits a call that waited crosses now and nobody said yes to, whichever documents set them.
+
+    Read with :func:`hard_limit_reached`: a yes is a yes to the limits its
+    question named, never to one crossed, or set, since.
+    """
+    crossed: dict[tuple[str, str], SoftLimit] = {}
+    for policy in policies:
+        for name in LIMIT_NAMES:
+            threshold: Threshold | None = getattr(policy.limits, name)
+            after = _would_use(action, name, state) if threshold is not None else None
+            if threshold is None or after is None:
+                continue
+            if counted:
+                after = int(getattr(state, name))
+            found = _crossed(action, policy, name, threshold, after) if after > threshold.soft else None
+            if found is not None and found.key not in state.soft_asked:
+                crossed.setdefault(found.key, found)
+    return tuple(crossed.values())
 
 
 def _matches(rule: Rule, action: Action) -> bool:
