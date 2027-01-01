@@ -220,6 +220,69 @@ def test_the_drift_of_every_document_is_read():
     assert drifted(loose, asks, holds) == "DEFER"
 
 
+async def test_who_asks_is_read_over_each_documents_own_window(tmp_path):
+    far = iter((0.1, 0.9))
+    short = level("organization", "allow", aarm=Aarm(intent=drift(0.95, 0.95, window=1)))
+    long = level("team", "allow", aarm=Aarm(intent=drift(0.6, 0.8, window=2)))
+    desk = Desk(tmp_path, "allow", short, long, intent="read my mail")
+    await desk.call()
+    desk.shield.mediators.get("a", "s").mediator.distance = lambda *_: next(far)
+    desk.shield.mediators.get("a", "s").mediator.context.distances.clear()
+    assert (await desk.call()).verdict == "allow"
+    desk.agent = replace(
+        desk.agent,
+        spec=PlainSpec(mcp_servers=[PlainConnection("mail")], rules=[PlainRule("Read", ["read"], "ask_first")]),
+    )
+    # 0.9 over the last action, 0.5 over the last two: within both, so the agent's rule alone asks.
+    asks = await desk.call(approval_scope="tool")
+    assert asks.verdict == "ask" and asks.by == "rules"
+    assert asks.approval is not None and asks.approval.scope == "tool"
+
+
+# --- a fetch that names no host yet ---------------------------------------------------------
+
+
+NOWHERE_YET = Action(kind="fetch", title="Fetch", **{"class": "read"})
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+@pytest.mark.parametrize("rules", ("allow", None))
+def test_a_context_rule_does_not_lift_the_question_of_a_host_list(scope, rules):
+    hosts = Network(fetch=["a.example"])
+    lists = level(scope, rules, network=hosts, aarm=context_rule("allow"))
+    for documents in ([lists, level("team", "allow")], [level(scope, "allow", aarm=context_rule("allow")), lists]):
+        mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+        mediator.carry("ready")
+        asked = mediator.evaluate(NOWHERE_YET, Context(workspace="/w"), documents)
+        assert asked.decision == "STEP_UP" and "names no host yet" in asked.sentence
+        known = NOWHERE_YET.model_copy(update={"url": "https://a.example/"})
+        assert mediator.evaluate(known, Context(workspace="/w"), documents).decision == "ALLOW"
+
+
+def test_the_default_does_not_lift_the_question_of_a_host_list_either():
+    lists = level("team", network=Network(fetch=["a.example"]))
+    beneath = default_policy().model_copy(update={"rules": [Rule(name="read", decision="allow", classes=["read"])]})
+    assert decide(NOWHERE_YET, Context(workspace="/w"), [beneath]).verdict == "allow"
+    assert decide(NOWHERE_YET, Context(workspace="/w"), [lists, beneath]).verdict == "ask"
+    # Nor does it lift its own, or its context rule its own refusal.
+    for says, decided in (("allow", "STEP_UP"), ("deny", "DENY")):
+        own = beneath.model_copy(update={"network": lists.network, "aarm": context_rule(says)})
+        for documents in ([own], [own, level("team", network=lists.network)]):
+            mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+            mediator.carry("ready")
+            assert mediator.evaluate(NOWHERE_YET, Context(workspace="/w"), documents).decision == decided
+
+
+@pytest.mark.parametrize("labels", ((), ("ready",)))
+def test_a_fetch_that_may_go_to_a_company_asks_until_it_says_where(labels):
+    context = Context(workspace="/w", companies=("acme.example",))
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    mediator.carry(*labels)
+    documents = [level("team", "allow", aarm=context_rule("allow"))]
+    assert mediator.evaluate(NOWHERE_YET, context, documents).decision == "STEP_UP"
+    assert mediator.evaluate(NOWHERE_YET, Context(workspace="/w"), documents).decision == "ALLOW"
+
+
 # --- the platform's default, beneath ------------------------------------------------------
 
 
@@ -575,6 +638,25 @@ def test_a_rule_added_to_a_session_loosens_no_level(tmp_path):
     assert proxy.decide(proxy.sessions["s1"], runs).verdict == "deny"
 
 
+def test_a_rule_added_to_a_session_is_not_lifted_by_a_context_rule_of_the_person_s_file(tmp_path):
+    own = LoadedPolicy(anything("session", "allow", aarm=context_rule("allow")), "my file", own=True)
+    proxy = proxied(tmp_path, Person(), own)
+    session = proxy.sessions["s1"]
+    session.mediator.carry("ready")
+    runs = Action(kind="execute", title="ls", command="ls", **{"class": "execute"})
+    assert proxy.decide(session, runs, key="1").verdict == "allow"
+    proxy.add_session_rule("s1", Rule(name="no", decision="deny", classes=["execute"]))
+    assert proxy.decide(session, runs, key="2").verdict == "deny"
+
+
+def test_a_rule_added_to_a_session_is_not_lifted_by_a_level_over_the_default(tmp_path):
+    own = LoadedPolicy(default_policy(), "the default", own=True)
+    proxy = proxied(tmp_path, Person(), anything("organization", "allow"), own)
+    proxy.add_session_rule("s1", Rule(name="no", decision="deny", classes=["execute"]))
+    runs = Action(kind="execute", title="ls", command="ls", **{"class": "execute"})
+    assert proxy.decide(proxy.sessions["s1"], runs).verdict == "deny"
+
+
 def test_a_rule_added_to_a_session_is_held_to_its_owner_s_document_and_not_to_the_person_s(tmp_path):
     go = Rule(name="go", decision="allow", classes=["execute"])
     owners = proxied(tmp_path, Person(), anything("session", "ask"), default_policy())
@@ -632,11 +714,42 @@ def held(decision: str, **names: Any) -> Aarm:
     return Aarm(context=[ContextRule(name="hold", decision=decision, after=["sensitive"], **names)])
 
 
+def after(label: str, then: str) -> Policy:
+    rule = ContextRule(name="later", decision="step_up", after=[label], classes=[then])
+    return level("team", aarm=Aarm(context=[rule]))
+
+
+def drift(soft: float, hard: float, window: int = 5) -> Intent:
+    return Intent(drift=Drift(soft=soft, hard=hard), window=window)
+
+
+def without_limits(**fields: Any) -> Policy:
+    return default_policy().model_copy(update={"limits": Limits(), **fields})
+
+
+def in_time(read: str, held: str = "", mode: str = "enforce") -> Policy:
+    """A set that forbids ``held`` (``read`` itself unsaid) once ``read`` was asked for, in the hour."""
+    earlier, now = (f'Datalayer::Action::"shield___{kind}"' for kind in (read, held or read))
+    text = f"""
+@id("all") permit (principal, action, resource);
+@id("once") forbid (principal, action == {now}, resource)
+when temporal {{ previous within 1h formerly within 1h {earlier}::request{{ eventResource: resource }} }};
+"""
+    return level("team", dogwood=Dogwood(policies=text, mode=mode))
+
+
 @pytest.mark.parametrize(
     ("documents", "search", "fetch"),
     [
         ([], None, "no policy lists a host|names no host"),
-        ([level("organization", "allow"), default_policy()], None, None),
+        ([level("organization", "allow"), without_limits()], None, None),
+        # The default's rules are not read, its limits are.
+        (
+            [level("organization", "allow"), default_policy()],
+            "the platform's default limits the calls",
+            "default limits",
+        ),
+        ([level("organization", "allow"), without_limits(authorize=["read"])], "no authorizer", "no authorizer"),
         ([level("organization", "allow"), level("team", "ask")], "ask me first", "ask me first"),
         ([level("organization", "allow"), level("team", "deny")], "leave it to me", "leave it to me"),
         ([level("organization", "allow"), level("team", limits=calls(5, 9))], "the team policy limits", "limits"),
@@ -656,6 +769,15 @@ def held(decision: str, **names: Any) -> Aarm:
             "'clean' changes",
             "'clean' changes",
         ),
+        # What such a call does is what another is held after: nothing would say it was done.
+        ([level("organization", "allow"), after("external", "send")], None, "waits for what such a call does"),
+        ([level("organization", "allow"), after("did:read", "send")], "did:read", "did:read"),
+        ([level("organization", "allow"), level("team", aarm=Aarm(intent=drift(0.5, 0.9)))], "drifted", "drifted"),
+        # Rules in time, over calls that are never in the history.
+        ([level("organization", "allow"), in_time("search")], "'once' reads such calls over time", None),
+        ([level("organization", "allow"), in_time("search", "send")], "'once' reads such calls", None),
+        ([level("organization", "allow"), in_time("send")], None, None),
+        ([level("organization", "allow"), in_time("search", mode="log_only")], "'once' reads such calls", None),
     ],
 )
 def test_a_tool_whose_calls_nobody_sees_is_offered_only_where_no_level_holds_it(documents, search, fetch):
@@ -663,6 +785,41 @@ def test_a_tool_whose_calls_nobody_sees_is_offered_only_where_no_level_holds_it(
     for kind, expected in (("search", search), ("fetch", fetch)):
         said = unseen_refusal(Action(kind=kind, title=f"`web_{kind}`", **{"class": "read"}), context, documents)
         assert (said is None) if expected is None else re.search(expected, said or ""), said
+
+
+def test_a_tool_nobody_sees_is_not_offered_on_what_holds_of_one_call_alone():
+    allows = level("organization", "allow")
+    fetches = Action(kind="fetch", title="`web_fetch`", **{"class": "read"})
+    assert unseen_refusal(fetches, Context(workspace="/w"), [allows]) is None
+    # A company is reached through PAP alone.
+    assert "PAP" in (unseen_refusal(fetches, Context(workspace="/w", companies=("acme.example",)), [allows]) or "")
+    # An authorizer that allows it now is asked about each call.
+    yes = Context(workspace="/w", authorize=lambda _: Authorization(verdict="allow", reason="ok", authorizer="iam"))
+    assert unseen_refusal(fetches, yes, [allows]) is None
+    sent = unseen_refusal(fetches, yes, [allows, level("team", authorize=["read"])])
+    assert "the team policy needs an authorizer's allow for each such call" in (sent or "")
+
+
+@pytest.mark.parametrize(
+    ("rules", "said"),
+    [
+        ([Rule(name="no sudo", decision="deny", commands=["sudo"]), Rule(name="run", decision="allow")], "'no sudo'"),
+        ([Rule(name="run", decision="allow"), Rule(name="no sudo", decision="deny", commands=["sudo"])], None),
+        ([Rule(name="ls", decision="allow", commands=["^ls$"]), Rule(name="run", decision="allow")], None),
+    ],
+)
+def test_code_nobody_sees_is_not_run_where_a_level_reads_its_commands(rules, said):
+    runs = Action(kind="execute", title="`code_execution`", **{"class": "execute"})
+    found = unseen_refusal(runs, Context(workspace="/w"), [Policy(scope="team", rules=rules)])
+    assert found is None if said is None else said in (found or "")
+
+
+def test_a_write_nobody_sees_is_not_offered_where_the_bytes_written_are_limited():
+    limited = level("team", limits=Limits(bytes_written=Threshold(soft=1, hard=2)))
+    draws = Action(kind="other", title="`image_generation`", **{"class": "write"})
+    assert "limits the bytes" in (unseen_refusal(draws, Context(workspace="/w"), [limited]) or "")
+    search = Action(kind="search", title="`web_search`", **{"class": "read"})
+    assert unseen_refusal(search, Context(workspace="/w"), [level("organization", "allow"), limited]) is None
 
 
 async def test_a_class_a_level_sends_to_the_authorizer_is_sent(tmp_path):

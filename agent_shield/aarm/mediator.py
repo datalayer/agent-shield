@@ -64,7 +64,7 @@ from agent_shield.policy.decide import (
     Context,
     decide,
     hard_limit_reached,
-    levels_say,
+    levels_said,
     request_for,
     told_of_limits,
 )
@@ -159,7 +159,10 @@ class Outcome:
     labels: frozenset[str] = frozenset()
     context_rule: str | None = None
     modifications: tuple[str, ...] = ()
+    #: The furthest of ``drifts``, as the receipt says it.
     drift: float | None = None
+    #: The session's drift when it was decided, over each window a document reads it over.
+    drifts: Mapping[int, float] = field(default_factory=dict)
     grant: dict[str, Any] | None = None
     deferral: dict[str, Any] | None = None
     #: Seconds a step-up or a deferral waits before it is denied.
@@ -411,8 +414,8 @@ class Mediator:
             if speaking:
                 levels = [said for said in speaking if not isinstance(said.policy, PlatformDefault)]
                 chosen = levels or speaking
-                rest = levels_say(action, context, policies, spoken={id(said.policy) for said in chosen})
-                if not levels and rest is not None and rest.decided_by != "limit":
+                level, rest = levels_said(action, context, policies, spoken={id(said.policy) for said in chosen})
+                if not levels and level and rest is not None and rest.decided_by != "limit":
                     # A level says something of the action: the platform's default is not read.
                     chosen = []
                 if chosen:
@@ -521,21 +524,22 @@ class Mediator:
         policies: Sequence[Policy],
         *,
         classes: Sequence[str] | None = None,
-        drift: float | None = None,
+        drifts: Mapping[int, float] | None = None,
     ) -> Would:
         """What these documents would answer for an action, with nothing noted, receipted, granted or deferred.
 
         For a host that has to tell which layer asks: it puts the same
-        action to the documents without its own layer's say. ``drift`` is the
-        drift the decision itself read (:attr:`Outcome.drift`); the session's
-        distances are not touched.
+        action to the documents without its own layer's say. ``drifts`` is the
+        drift the decision itself read (:attr:`Outcome.drifts`), each
+        document held to that of its own window; the session's distances are
+        not touched.
         """
         sections = _sections(policies)
         found = self._answered(_variants(action, classes), context, policies, sections)
-        if drift is not None:
+        if drifts:
             for _, section in sections:
                 if section.intent is not None:
-                    found = self._drifted(found, action.title, drift, section.intent)
+                    found = self._drifted(found, action.title, drifts[section.intent.window], section.intent)
         return Would(found.answer, found.sentence, found.context_rule or found.base.rule)
 
     def _evaluate(  # noqa: C901
@@ -560,7 +564,7 @@ class Mediator:
             labels |= labels_of(variant, annotations)
 
         # The drift from the stated intent.
-        drift: float | None = None
+        drifts: dict[int, float] = {}
         distance: float | None = None
         intents = [section.intent for _, section in sections if section.intent is not None]
         if intents and self.context.intent:
@@ -568,9 +572,10 @@ class Mediator:
             self.context.distances.append(distance)
             # Each document's thresholds over its own window: the strictest answer stands.
             for intent in intents:
-                read = drift_of(self.context.distances, intent.window)
-                drift = read if drift is None else max(drift, read)
-                found = self._drifted(found, action.title, read, intent)
+                if intent.window not in drifts:
+                    drifts[intent.window] = drift_of(self.context.distances, intent.window)
+                found = self._drifted(found, action.title, drifts[intent.window], intent)
+        drift = max(drifts.values()) if drifts else None
 
         # What the host's own layer asked before the documents were read: no document lifts it.
         if floor is not None and _STRICTNESS[found.answer] < _STRICTNESS[floor]:
@@ -693,6 +698,7 @@ class Mediator:
             context_rule=context_rule,
             modifications=modifications,
             drift=drift,
+            drifts=drifts,
             grant=grant,
             deferral=deferral,
             timeout_seconds=timeout,

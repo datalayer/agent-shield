@@ -127,6 +127,26 @@ class SessionUse:
                 self.let_events_go(until)
 
 
+#: What a name that would read as another is carried behind (:func:`_carried_as`).
+_APART = "/"
+
+
+def _carried_as(name: str, agent: str) -> str:
+    """The key an agent of a session is carried under, one for each: ``""`` is the session's own, ``agent``.
+
+    Another is carried by its name, behind a ``/`` when that is empty (the
+    unnamed agent's) or starts with one.
+    """
+    if name == agent:
+        return ""
+    return _APART + name if not name or name.startswith(_APART) else name
+
+
+def _carried_by(key: str, agent: str) -> str:
+    """The agent a key is of, ``agent`` being the session's own: :func:`_carried_as` read back."""
+    return key.removeprefix(_APART) if key else agent
+
+
 class SessionUses:
     """What every session did, by session then by agent."""
 
@@ -166,14 +186,26 @@ class SessionUses:
         self._whole.clear()
 
     def carried(self, session: str, agent: str) -> dict[str, Any]:
-        """Give what a session carries when it is paused, by agent; the session's own ``agent`` is ``""``."""
-        found = {"" if name == agent else name: use.as_value() for name, use in self._uses.get(session, {}).items()}
+        """Give what a session carries when it is paused, by agent, each under a key of its own.
+
+        The session's own ``agent`` is ``""``, and the unnamed one, when it is another, ``/``.
+        """
+        found = {_carried_as(name, agent): use.as_value() for name, use in self._uses.get(session, {}).items()}
         return {name: value for name, value in found.items() if value}
 
     def restore(self, session: str, agent: str, carried: Mapping[str, Mapping[str, Any]]) -> None:
-        """Give a session resumed what it carried; ``agent`` is its own agent here."""
-        for name, value in carried.items():
-            self.of(session, name or agent).take(value)
+        """Give a session resumed what it carried; ``agent`` is its own agent here.
+
+        Two that are one agent here (the session's own, and another of the
+        name its own now has) are counted together, not the larger of the two.
+        """
+        together: dict[str, dict[str, int]] = {}
+        for key, value in carried.items():
+            name = _carried_by(key, agent)
+            counted = together.setdefault(name, dict.fromkeys(_COUNTERS, 0))
+            for counter in _COUNTERS:
+                counted[counter] += int(value.get(counter) or 0)
+            self.of(session, name).take({**value, **counted})
 
 
 #: The most dollars counted toward a credit a session carries: a file that says more, or no number, says nothing.

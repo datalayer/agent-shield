@@ -56,18 +56,30 @@ A level that says nothing of sending does not count: silence is neither a yes no
 | Context rules ("after a secret was read, ask") | They speak for the document they are written in, in place of its rules. They lift nothing another document says, and no limit. |
 | Soft limits | Each level's own is asked about, until the person says yes to it. Being asked is not a yes. One question names every soft limit the call crosses, and one yes answers them all. A threshold that moves is asked about again. |
 | Hard limits | Any level's refuses. A yes never lifts one, and neither does a rule or a context rule. |
-| Hosts (`network.fetch`) | A level that lists none says nothing. An address has to be on the list of every level that has one. |
+| Hosts (`network.fetch`) | A level that lists none says nothing. An address has to be on the list of every level that has one. A fetch that does not say yet where it goes is asked about, whatever a rule or a context rule allows. |
 | MCP servers (`mcp.allow`) | The same: every level that lists some has to list the server. Names and patterns (`google-*`) are read whatever their case. |
 | Native agents (`harnesses.admit`) | The same: every level that lists some has to admit the agent. |
 | Whose key runs a native agent (`harnesses.credentials`) | `account` or `platform` is tighter than `either`. Of two levels that name different keys, the widest level's holds. When nobody says, it is the person's own. |
 | An authorizer (`authorize`) | A class of action any level sends to the authorizer needs its allow. |
 | Rules in time (`dogwood`) | Every level's set has to permit the call. |
+| Drift from what was asked (`aarm.intent`) | Each level's thresholds, over its own window of actions. |
 | Waiting times and resolvers (`aarm`) | The shortest wait. Only a resolver every level that names some names; when they have none in common, the call is refused. |
 | Lists of tools and caps (below) | A tool any level denies is refused, a tool has to be on every allow list, and the smallest cap wins. |
 
 **A hard limit is read twice for a call that waited.** Two calls may wait for a person at the same time. Both were within the limit when they were asked about, and both may get a yes. So the limit is read again when the yes comes, just before the call is counted: the first one takes the last place, and the second is refused with the reason.
 
-**A limit on calls closes what cannot be counted.** Some tools are run by the model's provider, such as its own web search. Their calls never reach the Shield. When any level sets `limits.tool_calls`, a host does not offer them, because nothing would count them (`agent_shield.policy.unseen_refusal`). The same holds when a level asks about what the tool does, and for a provider's fetch when a level lists hosts.
+**A limit on calls closes what cannot be counted.** Some tools are run by the model's provider, such as its own web search. Their calls never reach the Shield. When any level sets `limits.tool_calls`, a host does not offer them, because nothing would count them (`agent_shield.policy.unseen_refusal`). The platform's default counts here as a level does, since its limits always hold: a host that puts `default_policy()` in force offers no such tool.
+
+Such a tool is not offered either when a level:
+
+- asks about what it does, refuses it, or sends it to an authorizer;
+- lists hosts, for a provider's fetch (nor when a company is connected through PAP);
+- holds such a call after something the session did, or changes what it is given (`aarm`);
+- waits for what it does before it holds another call (*ask before it sends, after it fetched*): nobody would know it fetched;
+- reads how far the session drifted from what it was asked (`aarm.intent`);
+- has a rule in time (`dogwood`) about it, or about what comes after it, in either mode: its calls are never in the history;
+- asks about or refuses some commands, for a provider's code execution;
+- limits the bytes written, for a tool that writes.
 
 ## Which layers apply to an agent
 

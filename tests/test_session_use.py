@@ -111,6 +111,28 @@ def test_a_paused_session_carries_what_it_used_and_a_forgotten_one_leaves_nothin
     assert len(elsewhere) == 0
 
 
+def test_every_agent_of_a_session_is_carried_under_a_key_of_its_own() -> None:
+    uses, used = SessionUses(), {"": 9, "a": 1, "b": 2, "/": 3, "/b": 4, "//": 5}
+    for name, calls_made in used.items():
+        uses.of("s", name).limits.tool_calls = calls_made
+    for own in used:
+        carried = counted_by(uses.carried("s", own))
+        assert len(carried) == len(used) and carried[""]["tool_calls"] == used[own]
+        elsewhere = SessionUses()
+        elsewhere.restore("s", own, carried)
+        assert {name: elsewhere.of("s", name).limits.tool_calls for name in used} == used
+
+
+def test_two_agents_that_are_one_where_a_session_is_resumed_are_counted_together() -> None:
+    uses = SessionUses()
+    uses.of("s", "a").limits.tool_calls, uses.of("s", "b").limits.tool_calls = 9, 1
+    carried = uses.carried("s", "a")
+    elsewhere = SessionUses()
+    for _ in range(2):
+        elsewhere.restore("s", "b", carried)
+        assert elsewhere.of("s", "b").limits.tool_calls == 10
+
+
 def test_what_is_carried_never_lowers_what_is_known_here() -> None:
     uses = SessionUses()
     uses.of("s", "a").limits.tool_calls = 9

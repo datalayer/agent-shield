@@ -633,9 +633,10 @@ def behaviour_for(
     tables: ActionTables,
     arguments: Mapping[str, Any] | None = None,
     classes: Sequence[str] | None = None,
+    besides: Sequence[str] = (),
 ) -> str:
     """What an agent does when it calls a tool: see `decision_for`."""
-    return decision_for(spec, tool, tables=tables, arguments=arguments, classes=classes).behaviour
+    return decision_for(spec, tool, tables=tables, arguments=arguments, classes=classes, besides=besides).behaviour
 
 
 def tool_behaviours(spec: RulesSpec, *, tables: ActionTables) -> dict[str, str]:

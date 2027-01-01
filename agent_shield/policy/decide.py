@@ -23,7 +23,7 @@ What one document says, alone:
 3. its **hosts** (``network.fetch``), for a fetch, or a tool that says the
    address it opens (``Action.opens``): a host off the list is refused
    whatever a rule says, and a fetch on it is done where no rule speaks. A
-   fetch that names no host yet asks;
+   fetch that names no host yet asks, whatever a rule or a context rule allows;
 4. its **MCP servers** (``mcp.allow``), for a call that says its server: one
    the document does not list is refused.
 
@@ -398,7 +398,8 @@ def _said_by(
     action: Action, policies: Sequence[Policy], opens: bool, host: str | None, silent: Container[int]
 ) -> tuple[bool, Decision | None]:
     """Whether any of these documents says something of the action by its rules, its hosts or its servers, and
-    the strictest of what each says alone. Of a document in ``silent`` the rules are not read."""
+    the strictest of what each says alone. Of a document in ``silent`` the rules are not read. An action that
+    names no host yet, where no rule speaks and a document lists hosts, is said nothing of, and asks."""
     strict, ruling = -1, None
     for policy in policies:
         if id(policy) in silent:
@@ -422,20 +423,9 @@ def _said_by(
             if host is not None and not _host_allowed(host, policy.network.fetch):
                 return True, _off_the_list(_subject(action), host, policy)
             listing = listing or policy
-    if ruling is None:
-        if listing is None or host is None or not _is_fetch(action):
-            return False, None
-        return True, Decision(
-            verdict="allow",
-            decided_by="network",
-            scope=listing.scope,
-            rule="network.fetch",
-            counted=True,
-            sentence=f"{_subject(action)}: do it — {host} is on the {listing.scope} policy's fetch allow-list",
-        )
-    if listing is not None and host is None and strict == 0:
+    if listing is not None and host is None and strict <= 0:
         # It says what it is before it says where it goes: nothing is fetched until the host is known.
-        return True, Decision(
+        return ruling is not None, Decision(
             verdict="ask",
             decided_by="network",
             scope=listing.scope,
@@ -445,6 +435,17 @@ def _said_by(
                 f"{_subject(action)}: ask me first — it names no host yet, and the {listing.scope} policy lists "
                 "the hosts a fetch may reach"
             ),
+        )
+    if ruling is None:
+        if listing is None or not _is_fetch(action):
+            return False, None
+        return True, Decision(
+            verdict="allow",
+            decided_by="network",
+            scope=listing.scope,
+            rule="network.fetch",
+            counted=True,
+            sentence=f"{_subject(action)}: do it — {host} is on the {listing.scope} policy's fetch allow-list",
         )
     return True, _rule_decision(action, *ruling)
 
@@ -479,14 +480,21 @@ def levels_say(
     rules are left out; its limits, hosts and servers still hold. ``None``
     when only those spoke.
     """
+    return levels_said(action, context, policies, spoken=spoken)[1]
+
+
+def levels_said(
+    action: Action, context: Context, policies: Sequence[Policy], *, spoken: Container[int] = ()
+) -> tuple[bool, Decision | None]:
+    """:func:`levels_say`, after whether a level said it: when none did, the platform's default is read."""
     limit = _limits_say(action, context, policies)
     if limit is not None and limit.verdict == "deny":
-        return limit
+        return True, limit
     opens, host = _address(action)
     if opens and host is not None and context.companies:
         company = _company_of(host, context.companies)
         if company is not None:
-            return Decision(
+            return True, Decision(
                 verdict="deny",
                 decided_by="network",
                 rule="pap",
@@ -499,13 +507,27 @@ def levels_say(
     beneath = [policy for policy in policies if isinstance(policy, PlatformDefault)]
     levels = [policy for policy in policies if not isinstance(policy, PlatformDefault)] if beneath else policies
     said, found = _said_by(action, levels, opens, host, spoken)
-    if not said and not spoken:
-        said, found = _said_by(action, beneath, opens, host, ())
-        if found is None:
-            found = _unsaid(action, host)
+    if not said and (not spoken or any(id(policy) in spoken for policy in beneath)):
+        # The default is read, its hosts and its servers even where its context rules speak for its rules.
+        under, below = _said_by(action, beneath, opens, host, spoken)
+        if not under and not spoken:
+            below = _unsaid(action, host)
+        if found is None or (below is not None and _STRICTNESS[below.verdict] >= _STRICTNESS[found.verdict]):
+            found = below
+    if opens and host is None and context.companies and (found is None or found.verdict == "allow"):
+        found = Decision(
+            verdict="ask",
+            decided_by="network",
+            rule="pap",
+            counted=True,
+            sentence=(
+                f"{_subject(action)}: ask me first — it names no host yet, and a company the application connects "
+                "through PAP is never reached by a fetch"
+            ),
+        )
     if limit is not None and (found is None or found.verdict != "deny"):
-        return limit
-    return found
+        return said, limit
+    return said, found
 
 
 LOCAL_SUBJECT = Subject(type="account", id="local")
@@ -731,6 +753,7 @@ __all__ = [
     "decide_budget",
     "hard_limit_reached",
     "lends",
+    "levels_said",
     "levels_say",
     "request_for",
     "scopes_present",

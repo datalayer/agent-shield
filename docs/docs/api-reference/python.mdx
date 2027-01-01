@@ -711,6 +711,7 @@ A policy document's ``aarm`` section: what AARM asks beyond allow, ask and deny.
 
 - `ContextRule` — One context-dependent decision: it matches an action *after* the session carries its labels.
 - `Modify` — One transformation of an action that goes on (AARM's MODIFY).
+- `names_call` — Whether a context rule or a modification names a call: its class, and its tool by glob.
 - `Drift` — How far from its stated intent a session may go, between 0 (the same) and 1 (unrelated).
 - `Intent`
 - `Timeouts` — How long a suspended action waits; after it, the action is denied.
@@ -811,6 +812,7 @@ What a connection works on, pinned at layers: one company per team.
 - `hard_limit_reached` — The refusal of a call a hard limit no longer has room for, whichever document sets it, or ``None``.
 - `lends` — Whether a document that lists MCP servers lists one: a name or a pattern, whatever the case.
 - `levels_say` — The strictest of what every document, alone, says of an action (the module's four steps).
+- `levels_said` — :func:`levels_say`, after whether a level said it: when none did, the platform's default is read.
 - `request_for` — The AuthZen request an action is: the context's subject, the class, the action's resource.
 - `decide` — Decide one action against the policies in force (see the module).
 - `decide_budget` — Decide the next model request against the model limits alone.
@@ -851,6 +853,7 @@ Dogwood policy sets: the parser, AgentCore's quotas and the lowering to Cedar.
 - `DogwoodPolicy` — One policy of a set.
 - `DogwoodSet` — A parsed policy set and its lowering.
 - `count_operators` — The temporal operators in a condition: formerly, previous, since, count and sum.
+- `actions_of` — Every action whose events a condition reads.
 - `windows_of` — Every window in a condition.
 - `reach_of` — How far back a condition reads, in seconds: its window and the furthest its parts read from there.
 - `normalize_uid` — An entity's uid written ``Type::"id"`` with no spaces, as the evaluator compares them.

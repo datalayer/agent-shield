@@ -15,6 +15,8 @@ from agent_shield.rules import (
     BEHAVIOURS,
     DEFAULT_BEHAVIOURS,
     ActionTables,
+    PlainConnection,
+    PlainSpec,
     RuleError,
     behaviour_for,
     classes_of,
@@ -54,6 +56,15 @@ def test_the_shared_cases(case: dict) -> None:
         case["classes"],
     )
     assert decision.sentence.endswith(".")
+
+
+def test_the_behaviour_is_the_decisions_with_what_a_call_does_besides() -> None:
+    options = {"tables": TABLES, "classes": ["read"]}
+    connected = PlainSpec(mcp_servers=[PlainConnection("search")])
+    for besides in ([], ["publish"]):
+        decided = decision_for(connected, "search.web_search", besides=besides, **options)
+        assert behaviour_for(connected, "search.web_search", besides=besides, **options) == decided.behaviour
+    assert decided.behaviour == "ask_first"
 
 
 @pytest.mark.parametrize("case", CASES["tool_behaviours"], ids=lambda c: f"{c['spec']}:{c['tool']}")

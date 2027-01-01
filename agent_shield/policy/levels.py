@@ -21,13 +21,14 @@ way: which harnesses they admit (:func:`admits`), whose credentials run them
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit
 
 from .aarm import names_call
+from .cedar import action_uid
 from .classify import KIND_CLASS
-from .decide import Context, _host_allowed, _off_the_list, _rank, decide, lends
+from .decide import Context, _host_allowed, _matches, _needs_authorizer, _off_the_list, _rank, decide, lends
 from .default import PlatformDefault
 from .model import (
     LIMIT_NAMES,
@@ -36,6 +37,8 @@ from .model import (
     VERDICT_WORDS,
     Action,
     Credentials,
+    Mcp,
+    Network,
     Policy,
     Rule,
     Verdict,
@@ -272,50 +275,130 @@ def host_refusal(title: str, url: str | None, policies: Sequence[Policy]) -> str
     return None
 
 
-def unseen_refusal(action: Action, context: Context, policies: Sequence[Policy]) -> str | None:
+def _whose(policy: Policy) -> str:
+    return "the platform's default" if isinstance(policy, PlatformDefault) else f"the {policy.scope} policy"
+
+
+def _uncounted(action: Action, policy: Policy) -> str | None:
+    """The limit of a document a call of this action would count in, or ``None``."""
+    limits = policy.limits
+    if limits.tool_calls is not None:
+        return "limits the calls of a session"
+    if limits.bytes_written is not None and action.action_class == "write":
+        return "limits the bytes a session writes"
+    return None
+
+
+def _commands_read(action: Action, policy: Policy) -> str | None:
+    """The rule of a document that asks about or refuses some commands a run of code may hold, or ``None``."""
+    if action.action_class != "execute":
+        return None
+    for rule in policy.rules:
+        if _matches(rule, action):
+            return None
+        whatever = rule.model_copy(update={"commands": []})
+        if rule.commands and rule.decision != "allow" and _matches(whatever, action):
+            return rule.name
+    return None
+
+
+def _held_by_what_happens(  # noqa: C901
+    action: Action, tool: str, gives: Set[str], policy: Policy
+) -> str | None:
+    """What a document reads of a call, or of the session after it, that an unseen call never says, or ``None``."""
+    # A default's rules, and its context rules, are read only where no level speaks.
+    level = not isinstance(policy, PlatformDefault)
+    section = policy.aarm
+    if section is not None:
+        for rule in section.context if level else ():
+            if rule.decision == "allow":
+                continue
+            if names_call(rule, action.action_class, tool):
+                return f"'s rule {rule.name!r} holds such a call after {' and '.join(rule.after)}"
+            waited = sorted(gives.intersection(rule.after))
+            if waited:
+                return f"'s rule {rule.name!r} waits for what such a call does ({', '.join(waited)})"
+        for change in section.modify:
+            if names_call(change, action.action_class, tool):
+                return f"'s {change.name!r} changes what such a call is given"
+        if section.intent is not None:
+            return " holds a call once the session drifted from what it was asked"
+    if policy.dogwood is not None:
+        following = policy.dogwood.parsed.follows(action_uid(action.tool, action.kind))
+        if following is not None:
+            return f"'s dogwood {following.name!r} reads such calls over time"
+    reading = _commands_read(action, policy) if level else None
+    return f"'s rule {reading!r} reads the command" if reading is not None else None
+
+
+def unseen_refusal(  # noqa: C901
+    action: Action, context: Context, policies: Sequence[Policy]
+) -> str | None:
     """Why a tool whose calls the Shield never sees may not be offered, in a sentence, or ``None``.
 
     A tool the model's provider runs itself: nobody can be asked about a call
-    of it, its calls are not counted, and where it goes is not read. So it is
-    offered only when no level refuses it, asks about it, limits how many
-    calls a session makes, holds one after something the session did, changes
-    what one is given, or — for a fetch — lists the hosts one may reach. A
-    context rule refuses it from the start: once offered, nothing would stop
-    it when the session comes to carry what the rule waits for.
-    The platform's default is not read: the host answers for what it offers.
+    of it, its calls are not counted, they are not in the session's history,
+    and where it goes is not read. So it is offered only when no level
+    refuses it, asks about it, sends its class to an authorizer, limits what
+    it would count in, holds a call after something the session did (its
+    context rules, its drift, its Dogwood rules in time), waits for what such
+    a call does to hold another, changes what one is given, reads the command
+    one runs, or — for a fetch — lists the hosts one may reach (nor where a
+    company is connected through PAP). A rule on what comes later refuses it
+    from the start: once offered, nothing would stop it.
+
+    Of the platform's default the rules and the lists are not read: the host
+    answers for what it offers. What of it always holds does here too: its
+    limits, its authorizer's classes, its Dogwood set.
     """
-    levels = [policy for policy in sorted(policies, key=_rank) if not isinstance(policy, PlatformDefault)]
+    from agent_shield.aarm.context import labels_of  # here: the mediator reads the policy, not the policy the mediator
+
+    ordered = sorted(policies, key=_rank)
     if action.kind == "fetch":
-        listing = next((policy for policy in levels if policy.network.fetch), None)
+        listing = next((p for p in ordered if p.network.fetch and not isinstance(p, PlatformDefault)), None)
         if listing is not None:
             return (
                 f"{action.title}: the {listing.scope} policy lists the hosts a fetch may reach, "
                 "and nothing here reads where this one goes"
             )
-    counting = next((policy for policy in levels if policy.limits.tool_calls is not None), None)
-    if counting is not None:
-        return (
-            f"{action.title}: the {counting.scope} policy limits the calls of a session, "
-            "and nothing here counts this one"
-        )
+        if context.companies:
+            return (
+                f"{action.title}: a company the application connects through PAP is never reached by a fetch, "
+                "and nothing here reads where this one goes"
+            )
+    for policy in ordered:
+        uncounted = _uncounted(action, policy)
+        if uncounted is not None:
+            return f"{action.title}: {_whose(policy)} {uncounted}, and nothing here counts this one"
     tool = action.tool or f"shield___{action.kind}"
-    for policy in levels:
-        if policy.aarm is None:
-            continue
-        for rule in policy.aarm.context:
-            if rule.decision != "allow" and names_call(rule, action.action_class, tool):
-                return (
-                    f"{action.title}: the {policy.scope} policy's rule {rule.name!r} holds such a call "
-                    f"after {' and '.join(rule.after)}, and nothing here sees this one"
-                )
-        for change in policy.aarm.modify:
-            if names_call(change, action.action_class, tool):
-                return (
-                    f"{action.title}: the {policy.scope} policy's {change.name!r} changes what such a call is given, "
-                    "and nothing here sees this one"
-                )
-    said = decide(action, context, levels)
-    return said.sentence if said.verdict == "deny" or (said.verdict == "ask" and said.decided_by != "default") else None
+    gives = labels_of(action)
+    for policy in ordered:
+        held = _held_by_what_happens(action, tool, gives, policy)
+        if held is not None:
+            return f"{action.title}: {_whose(policy)}{held}, and nothing here sees this one"
+    said = decide(
+        action,
+        context,
+        [
+            policy.model_copy(update={"rules": [], "network": Network(), "mcp": Mcp()})
+            if isinstance(policy, PlatformDefault)
+            else policy
+            for policy in ordered
+        ],
+    )
+    if said.verdict == "deny" or (said.verdict == "ask" and said.decided_by != "default"):
+        return said.sentence
+    sending = _needs_authorizer(action, ordered)
+    if sending is not None:
+        # Allowed once is not allowed each time.
+        return (
+            f"{action.title}: {_whose(sending)} needs an authorizer's allow for each such call, "
+            "and nothing here sees this one"
+        )
+    if (said.temporal or "").startswith("deny (log only)"):
+        # The mediator suspends such a call for a resolver (conflicting signals).
+        return f"{action.title}: a dogwood set in log_only mode would refuse it, and nothing here can suspend this one"
+    return None
 
 
 __all__ = [

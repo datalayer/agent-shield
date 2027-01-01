@@ -1023,7 +1023,7 @@ class Shield:
                     context,
                     [*session.documents, _call_document(ALLOW, classes, named, False)],
                     classes=classes,
-                    drift=outcome.drift,
+                    drifts=outcome.drifts,
                 )
                 documents_ask = alone.answer != "allow"
                 if documents_ask:

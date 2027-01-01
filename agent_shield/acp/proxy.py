@@ -259,15 +259,18 @@ class SessionState:
         The session's rules are a level of their own: they tighten, and lift
         nothing another document says. The one exception is the person's own
         document (their local file), which they could have written them in:
-        there they come before its rules, so an *allow always* holds.
+        there they come before its rules, so an *allow always* holds. They stay
+        a document of their own beside it: a context rule of the person's file
+        speaks in place of that file's rules, never of the session's.
         """
         rules = self.all_session_rules()
         if not rules:
             return self.policies
+        added = Policy(scope="session", rules=rules)
         if self.own is None:
-            return [*self.policies, Policy(scope="session", rules=rules)]
+            return [*self.policies, added]
         merged = self.own.model_copy(update={"rules": [*rules, *self.own.rules]})
-        return [merged if policy is self.own else policy for policy in self.policies]
+        return [*(merged if policy is self.own else policy for policy in self.policies), added]
 
     def next_shield_call_id(self) -> str:
         self.shield_calls += 1

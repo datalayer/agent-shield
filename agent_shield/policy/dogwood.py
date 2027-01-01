@@ -301,6 +301,19 @@ class DogwoodSet:
         """How far back the set reads the session's history, in seconds: 0 for a set with no temporal clause."""
         return max((reach_of(cond) for _, cond in self.slots()), default=0)
 
+    def follows(self, action: str) -> DogwoodPolicy | None:
+        """The first policy whose temporal clauses decide this action, or read what was done of it; ``None`` for none.
+
+        Such a policy answers over the session's history: it cannot be held
+        to where the action's calls are never in it.
+        """
+        for policy in self.temporal_policies:
+            if policy.actions is None or action in policy.actions:
+                return policy
+            if any(action in actions_of(cond) for clause in policy.clauses for cond in clause.conditions()):
+                return policy
+        return None
+
     def slots(self) -> list[tuple[str, Cond]]:
         """Each temporal clause's slot and its condition, in order."""
         found: list[tuple[str, Cond]] = []
@@ -316,6 +329,12 @@ def count_operators(cond: Any) -> int:
     """The temporal operators in a condition: formerly, previous, since, count and sum."""
     own = 1 if isinstance(cond, (Formerly, Previous, Since, Agg)) else 0
     return own + sum(count_operators(child) for child in _children(cond))
+
+
+def actions_of(cond: Any) -> set[str]:
+    """Every action whose events a condition reads."""
+    own = {cond.action} if isinstance(cond, Pred) else set()
+    return own.union(*(actions_of(child) for child in _children(cond)))
 
 
 def windows_of(cond: Any) -> list[Window]:
@@ -1018,6 +1037,7 @@ __all__ = [
     "Var",
     "Wild",
     "Window",
+    "actions_of",
     "cedar_problem",
     "count_operators",
     "lower",
