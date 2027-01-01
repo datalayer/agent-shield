@@ -181,8 +181,11 @@ _GIT_VALUED = frozenset("-C -c --git-dir --work-tree --namespace --super-prefix 
 #: How many times over a command is read inside the quotes of another.
 _DEEPEST = 6
 _SEPARATORS = frozenset(";&|()`\n")
-#: A quoted text with none of these is one word and runs nothing.
-_A_COMMAND_INSIDE = re.compile(r"[\s;&|()<>`]")
+#: A quoted text with none of these is one word and runs nothing: ``$IFS`` and ``{rm,x}`` part words as a blank does.
+_A_COMMAND_INSIDE = re.compile(r"[\s;&|()<>`${]")
+#: What a ``#`` stands after where it starts a comment.
+_BEFORE_A_COMMENT = frozenset(" \t\n;&|()<>`")
+_END_OF_A_COMMENT = {False: re.compile(r"\n"), True: re.compile(r"[\n`]")}
 _READ_ALONE = re.compile(r"[\s;&|()`<>'\"\\]")
 
 
@@ -212,30 +215,42 @@ def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], 
     """What a command line runs, as a shell reads it, in one pass.
 
     The words of each simple command; the quoted texts that may hold a command
-    of their own, each with the command it is a word of and whether the shell
-    itself runs a part of it (``"$(…)"``); and whether a redirection truncates
-    a file.
+    of their own, and the words made of several (``'r''m x'``), each with the
+    command it is a word of and whether the shell itself runs a part of it
+    (``"$(…)"``); and whether a redirection truncates a file. A comment is
+    none of it, its quotes neither.
     """
     commands: list[list[str]] = [[]]
     quoted: list[tuple[int, str, bool]] = []
     word: list[str] = []
-    started = truncates = target = False
+    started = truncates = target = quotes = backquoted = document = False
     index, end = 0, len(line)
 
     def close() -> None:
-        nonlocal started, truncates, target
+        nonlocal started, truncates, target, quotes
         if started:
             text = "".join(word)
+            if quotes and len(word) > 1 and _A_COMMAND_INSIDE.search(text):
+                quoted.append((len(commands) - 1, text, False))
             if target:
                 truncates = truncates or text != "/dev/null"
                 target = False
             else:
                 commands[-1].append(text)
         word.clear()
-        started = False
+        started = quotes = False
 
     while index < end:
         character = line[index]
+        if character == "#" and not started and (index == 0 or line[index - 1] in _BEFORE_A_COMMENT):
+            # To the end of the line, or of the backquotes it is in.
+            over = _END_OF_A_COMMENT[backquoted].search(line, index)
+            start, index = index, over.start() if over else end
+            comment = line[start:index]
+            if document and ("`" in comment or "$(" in comment):
+                # A line of a here-document is no comment, and a shell runs what it substitutes there.
+                quoted.append((len(commands) - 1, comment.replace("#", ""), True))
+            continue
         if character in "'\"":
             dollar = bool(word) and word[-1].endswith("$")
             if dollar:
@@ -258,19 +273,21 @@ def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], 
             if _A_COMMAND_INSIDE.search(text):
                 quoted.append((len(commands) - 1, text, runs))
             word.append(text)
-            started = True
+            started = quotes = True
         elif character == "\\":
             index += 1
             if index < end and line[index] != "\n":
                 word.append(line[index])
-                started = True
+                started = quotes = True
         elif character in _SEPARATORS:
             close()
+            backquoted = backquoted != (character == "`")
             truncates = truncates or target  # `>(…)`: what is written to is not read here.
             target = False
             commands.append([])
         elif character == "<":
             close()
+            document = document or line.startswith("<<", index)
         elif character == ">":
             close()
             if line.startswith(">>", index):

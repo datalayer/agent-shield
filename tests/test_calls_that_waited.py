@@ -163,7 +163,7 @@ async def test_a_call_allowed_when_it_was_said_is_read_again_when_it_is_asked_fo
     await session.said("1", command="ls")
     CHANGES[change](session)
     assert await session.permitted("1", command=command) == ("allow" if change == "nothing" else "reject")
-    assert session.person.asked == [] and session.state.state.tool_calls == 1
+    assert session.person.asked == [] and session.state.state.tool_calls == (1 if change == "nothing" else 0)
 
 
 async def test_a_call_said_before_a_document_asks_is_asked_about_once(tmp_path):
@@ -371,6 +371,64 @@ async def test_a_call_refused_and_run_all_the_same_ends_the_turn(tmp_path, statu
     await session.updated("1", status=status)
     assert bool(session.state.failed) == (status != "failed")
     assert session.state.state.tool_calls == (0 if status == "failed" else 1)
+
+
+@pytest.mark.parametrize("ran", (False, True))
+@pytest.mark.parametrize("now", ("ask", "deny"))
+async def test_a_call_allowed_then_refused_counts_only_if_it_ran(tmp_path, now, ran):
+    session = Session(tmp_path, rule("x", "allow"), answer="reject")
+    edit = {"kind": "edit", "raw_input": {"file_path": "a.txt"}, "content": [tool_diff_content("a.txt", "x" * 30)]}
+    await session.said("1", **edit)
+    if ran:
+        await session.updated("1", status="in_progress")
+    assert (session.state.state.tool_calls, session.state.state.bytes_written) == (1, 30)
+    session.documents(rule("x", now))
+    assert await session.permitted("1", **edit) == "reject"
+    assert (session.state.state.tool_calls, session.state.state.bytes_written) == ((1, 30) if ran else (0, 0))
+    # Run all the same, it is counted, and ends the turn.
+    await session.updated("1", status="completed")
+    assert session.state.failed and session.state.state.tool_calls == 1
+
+
+@pytest.mark.parametrize("permitted", (False, True))
+@pytest.mark.parametrize("status", ("in_progress", "completed", "failed"))
+@pytest.mark.parametrize("change", [each for each in CHANGES if each != "a hard limit is reached"])
+async def test_a_call_allowed_is_read_again_when_it_runs(tmp_path, change, status, permitted):
+    session = Session(tmp_path, rule("x", "allow"), **FIELDS)
+    await session.said("1", command="ls")
+    if permitted:
+        assert await session.permitted("1", command="ls") == "allow"
+    CHANGES[change](session)
+    await session.updated("1", status=status)
+    # What the session did since holds a call that starts, not one that may have run before it.
+    label = change == "the session did what it is refused after"
+    fails = change != "nothing" and status != "failed" and not (label and status == "completed")
+    assert bool(session.state.failed) == fails and session.state.state.tool_calls == 1
+
+
+async def test_a_call_that_runs_is_held_to_the_documents_changed_since_only(tmp_path):
+    session = Session(tmp_path, rule("x", "allow"), **FIELDS)
+    await session.said("1", command="ls", status="in_progress")
+    await session.updated("1", status="in_progress")
+    session.state.mediator.carry("sensitive")
+    session.documents(rule("x", "allow"), limits=FIELDS["limits"])
+    await session.updated("1", status="in_progress")
+    assert session.state.failed is None
+    session.documents(rule("x", "deny"))
+    await session.updated("1", status="completed")
+    assert session.state.failed and session.state.state.tool_calls == 1
+
+
+async def test_a_soft_limit_others_crossed_does_not_stop_a_call_that_runs(tmp_path):
+    session = Session(tmp_path, rule("x", "allow"), limits=Limits(tool_calls=Threshold(soft=2, hard=9)))
+    for call_id in "12":
+        await session.said(call_id, command="ls")
+    session.documents(rule("x", "allow"), limits=Limits(tool_calls=Threshold(soft=1, hard=9)))
+    await session.updated("1", status="in_progress")
+    assert session.state.failed is None
+    session.documents(rule("x", "allow"), limits=Limits(tool_calls=Threshold(soft=1, hard=1)))
+    await session.updated("1", status="completed")
+    assert session.state.failed
 
 
 @pytest.mark.parametrize(("found", "fails"), (("src/a", False), ("secrets/k", True)))

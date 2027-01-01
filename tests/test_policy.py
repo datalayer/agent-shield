@@ -192,6 +192,17 @@ def test_plain_commands_raise_no_flag(command):
         ("git -c a.b=c clean -f", "git clean"),
         ("git --an-option value clean -f", "git clean"),
         ("git reset --har", "git reset --hard"),
+        # A quote in a comment opens nothing, and one of a here-document is none.
+        ("printf ok # '\nrm victim\n# '", "rm"),
+        ("printf ok;# '\nrm victim\n# '", "rm"),
+        ("echo `echo a # '`; rm x # '", "rm"),
+        ("echo \r#'a'; rm x", "rm"),
+        ("cat <<E\n# $(rm x)\nE", "rm"),
+        # A variable or braces part words in a text a shell is given, and a word is read whole.
+        ("sh -c '/bin/rm${IFS}victim'", "rm"),
+        ("sh -c '{/bin/rm,victim}'", "rm"),
+        ("sh -c '/bin/r'\"m x\"", "rm"),
+        ("sh -c /bin/rm\\ x", "rm"),
     ],
 )
 def test_deleting_commands_are_classed_delete(command, family):
@@ -226,6 +237,11 @@ def test_deleting_commands_are_classed_delete(command, family):
         "rg 'a > b' src",
         "git status && make clean",
         "bash -lc 'git status && make clean'",
+        "make # rm the old files; mv the new",
+        "ls # it's > that",
+        "echo a#b ${#x} $#",
+        "grep '$HOME' src",
+        "sh -c 'echo ${HOME}'",
     ],
 )
 def test_commands_that_delete_nothing_stay_execute(command):

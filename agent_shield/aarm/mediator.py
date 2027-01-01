@@ -948,6 +948,7 @@ class Mediator:
         policies: Sequence[Policy],
         counted: bool = False,
         key: str | None = None,
+        running: bool = False,
     ) -> Decision | None:
         """Why an action let go on earlier would not go on now, or ``None``: it stands.
 
@@ -955,12 +956,13 @@ class Mediator:
         the session did and what it used are read as they are now, and nothing
         is noted. What nobody was asked about has to be allowed still; what a
         person or a resolver let go on, not to be refused since, as when they
-        answered (:meth:`step_up_resolved`).
+        answered (:meth:`step_up_resolved`). One that runs already
+        (``running``) is asked about no soft limit others crossed since.
         """
         if not outcome.goes_on:
             return outcome.base.model_copy(update={"verdict": outcome.verdict, "sentence": outcome.sentence})
         kind, by = outcome.allowed_by or ("allow", "")
-        return self._limit_reached(outcome, context, policies, counted) or self._refused_since(
+        return self._limit_reached(outcome, context, policies, counted, running) or self._refused_since(
             outcome, context, policies, key, kind, by
         )
 
@@ -982,7 +984,7 @@ class Mediator:
 
     @staticmethod
     def _limit_reached(
-        outcome: Outcome, context: Context, policies: Sequence[Policy], counted: bool
+        outcome: Outcome, context: Context, policies: Sequence[Policy], counted: bool, running: bool = False
     ) -> Decision | None:
         """The refusal of an action a limit no longer lets on, in any class it does, or ``None``.
 
@@ -994,6 +996,8 @@ class Mediator:
             reached = hard_limit_reached(variant, context.state, policies, counted=counted)
             if reached is not None:
                 return reached
+        if running:
+            return None
         named = {each.key for each in outcome.soft_limits}
         for variant in variants:
             for each in soft_limits_crossed(variant, context.state, policies, counted=counted):

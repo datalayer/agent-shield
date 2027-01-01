@@ -201,6 +201,10 @@ class Call:
     ended: bool = False
     #: The harness asked for it and was answered that it may run.
     permitted: bool = False
+    #: The harness said that it runs, or ran, no answer being waited for.
+    ran: bool = False
+    #: The documents it was last decided by, or read again under once it ran.
+    under: list[Policy] = field(default_factory=list)
     #: Every path its messages named, each with whether it is inside the workspace. It is decided on
     #: the one the documents are the strictest about, and labels the session by all of them.
     paths: dict[str, bool | None] = field(default_factory=dict)
@@ -1092,6 +1096,9 @@ class ShieldProxy:
             with session.mediator.context.beside(None if same else earlier.id):
                 outcome = self._on_every_path(session, key, self._outcome(session, action, context, key))
         decision = _decision_of(outcome)
+        call = session.calls.get(session.harness_id(key)) if key is not None else None
+        if call is not None and call.key == key:
+            call.under = session.policies_in_force()
         if key is not None and action.action_class is not None:
             session.history.decided(
                 key,
@@ -1112,7 +1119,9 @@ class ShieldProxy:
             session.mediator.context.carry(outcome.labels, outcome.id)
         return outcome
 
-    def stopped(self, session: SessionState, key: str, outcome: Outcome | None) -> Decision | None:
+    def stopped(
+        self, session: SessionState, key: str, outcome: Outcome | None, *, running: bool = False
+    ) -> Decision | None:
         """Why a call decided as ``outcome`` does not go on now, or ``None``: what was decided then still stands.
 
         Time passed since: a person answered, a resolver did, or the client was
@@ -1141,7 +1150,14 @@ class ShieldProxy:
             policies=session.policies_in_force(),
             counted=key in session.counted,
             key=key,
+            running=running,
         )
+
+    def released(self, session: SessionState, key: str, action: Action) -> None:
+        """A call refused once it was allowed and counted: nothing is counted of it, unless it ran."""
+        call = session.calls.get(session.harness_id(key))
+        if call is None or call.key != key or not call.ran:
+            _uncount(session, key, action)
 
     def strictest_of(self, session: SessionState, actions: Sequence[Action]) -> Action:
         """The one the documents answer the most strictly, of several things a call does; the first of equals."""
@@ -1266,6 +1282,7 @@ class ShieldProxy:
         )
         if decision.verdict == "deny" and not asked_anew and key in session.outcomes:
             session.refused.setdefault(key, decision)
+            self.released(session, key, final.original)
             session.taken().history.refused(key, datetime.now(timezone.utc))
         return decision
 
@@ -1378,6 +1395,7 @@ class ShieldProxy:
         if not granted and not asked_anew and current is not None:
             if refused is None:
                 session.refused[key] = _refused_as(session.outcomes.get(key), decision)
+            self.released(session, key, action)
             session.taken().history.refused(key, datetime.now(timezone.utc))
         if granted and chosen_kind == "allow_always":
             always = _always_rule(action)
@@ -1918,24 +1936,46 @@ class _InnerClient:
                 await proxy.fail_turn(session, f"{decided.sentence}. The agent was permitted something else")
                 return False
         decision, done = session.decisions.get(call_id), session.actions.get(call_id)
-        if decision is None or done is None or decision.verdict == "deny":
+        if decision is None or done is None:
             return True
         if status in _RUNS:
             refused = session.refused.get(call.key)
+            if refused is None:
+                refused = decision if decision.verdict == "deny" else self._refused_running(session, call, status)
             if refused is not None:
                 # It is counted and labels the session like any other that ran.
                 if session.failed is None:
                     await proxy.fail_turn(session, f"{refused.sentence}. The agent ran it all the same")
             if status == "completed" or call.key not in session.asking:
+                call.ran = True
                 self._runs(session, done, decision, call.key)
         if done.bytes is not None and call.key in session.counted:
             proxy.count(session, done, decision, call.key)
         return True
 
+    def _refused_running(self, session: SessionState, call: Call, status: str) -> Decision | None:
+        """Why a call that went on is refused now that the harness says it runs, or ``None``.
+
+        Read whole when it starts. Once it runs, only when the documents
+        changed: what other calls did since is none of its doing.
+        """
+        proxy, documents = self.proxy, session.policies_in_force()
+        outcome = session.outcomes.get(call.key)
+        if proxy.unavailable is None:
+            starts = status == "in_progress" and not call.ran
+            if outcome is None or not outcome.goes_on or not (starts or documents != call.under):
+                return None
+        call.under = documents
+        stop = proxy.stopped(session, call.key, outcome, running=True)
+        return stop if stop is not None and stop.verdict == "deny" else None
+
     def _runs(self, session: SessionState, action: Action, decision: Decision, key: str) -> None:
         """A call the harness runs: counted, and what it touches labels the session, asked about or not."""
         if key in session.counted:
             return
+        if decision.verdict == "deny":
+            # It ran all the same: a refusal is counted nothing, what runs is.
+            decision = decision.model_copy(update={"verdict": "ask"})
         self.proxy.count(session, action, decision, key)
         outcome = session.outcomes.get(key)
         if outcome is not None and session.mediator is not None:
@@ -2076,6 +2116,7 @@ class _InnerClient:
                 await proxy.fail_turn(session, held_back.sentence)
             return answer
         option = _select(options, "reject_once", "reject_always")
+        proxy.released(session, key, action)
         proxy.audit.write(
             "permission",
             session=session_id,
