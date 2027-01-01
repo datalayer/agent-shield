@@ -168,7 +168,7 @@ class SessionUse:
             until, known = datetime.fromisoformat(str(value["until"])), self.until()
             if known is None or known < until:
                 self.let_events_go(until)
-            elif all(each.at != until for each in self.history.events):
+            elif value.get("incomplete") or all(each.at != until for each in self.history.events):
                 # What it did up to then is not held here, whatever it did since.
                 lost = self.history.lost
                 self.history.lost = until if lost is None else max(lost, until)
@@ -323,7 +323,9 @@ def counted_by(carried: Any, *, at: datetime | None = None) -> dict[str, Any]:
     until = (at or datetime.now(timezone.utc)).isoformat()
     said = carried if isinstance(carried, Mapping) else {}
     # The session's own agent is there whatever the file says of it.
-    return {str(agent): {**_counted(value), "until": until} for agent, value in {"": {}, **said}.items()}
+    return {
+        str(agent): {**_counted(value), "until": until, "incomplete": True} for agent, value in {"": {}, **said}.items()
+    }
 
 
 __all__ = ["SESSIONS_HELD", "SessionUse", "SessionUses", "counted_by"]

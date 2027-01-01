@@ -869,6 +869,13 @@ def test_a_tool_nobody_sees_is_not_offered_on_what_holds_of_one_call_alone():
     assert unseen_refusal(fetches, Context(workspace="/w"), [allows]) is None
     # A company is reached through PAP alone.
     assert "PAP" in (unseen_refusal(fetches, Context(workspace="/w", companies=("acme.example",)), [allows]) or "")
+    # Nor is any tool that opens an address offered there, or where hosts are listed, wherever this one goes.
+    listing = Policy(scope="team", network={"fetch": ["fine.example"]})
+    for where in ({"url": "https://fine.example/"}, {"opens": "https://fine.example/"}):
+        opens = Action(kind="other", title="`browser`", tool="browser", **{"class": "read", **where})
+        assert unseen_refusal(opens, Context(workspace="/w"), [allows]) is None
+        assert "lists the hosts" in (unseen_refusal(opens, Context(workspace="/w"), [allows, listing]) or "")
+        assert "PAP" in (unseen_refusal(opens, Context(workspace="/w", companies=("acme.example",)), [allows]) or "")
     # An authorizer that allows it now is asked about each call.
     yes = Context(workspace="/w", authorize=lambda _: Authorization(verdict="allow", reason="ok", authorizer="iam"))
     assert unseen_refusal(fetches, yes, [allows]) is None

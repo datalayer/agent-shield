@@ -194,16 +194,18 @@ _ESCAPED = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n"
 
 
 def _unescaped(text: str) -> str:
-    """What ``$'…'`` says, as a shell reads it: ``$'\\x72m'`` is ``rm``."""
+    """What ``$'…'`` says, as a shell reads it: ``$'\\x72m'`` is ``rm``, and a NUL ends it."""
 
     def read(found: re.Match[str]) -> str:
         hexadecimal, octal, short, long, plain = found.groups()
         if plain is not None:
+            if len(plain) == 2:
+                return "\x7f" if plain == "c?" else chr(ord(plain[1]) & 0x1F)
             return _ESCAPED.get(plain, plain if plain in "\\'\"?" else found.group())
         code = int(octal, 8) & 0xFF if octal else int(hexadecimal or short or long, 16)
-        return chr(code) if 0 < code <= 0x10FFFF else ""
+        return chr(code) if code <= 0x10FFFF else ""
 
-    return _ESCAPE.sub(read, text)
+    return _ESCAPE.sub(read, text).partition("\0")[0]
 
 
 def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], bool]:  # noqa: C901

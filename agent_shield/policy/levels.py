@@ -27,7 +27,18 @@ from fnmatch import fnmatchcase
 from .aarm import names_call
 from .cedar import action_uid
 from .classify import KIND_CLASS
-from .decide import Context, _host_allowed, _matches, _needs_authorizer, _off_the_list, _rank, decide, host_of, lends
+from .decide import (
+    Context,
+    _address,
+    _host_allowed,
+    _matches,
+    _needs_authorizer,
+    _off_the_list,
+    _rank,
+    decide,
+    host_of,
+    lends,
+)
 from .default import PlatformDefault
 from .model import (
     LIMIT_NAMES,
@@ -342,8 +353,8 @@ def unseen_refusal(  # noqa: C901
     it would count in, holds a call after something the session did (its
     context rules, its drift, its Dogwood rules in time), waits for what such
     a call does to hold another, changes what one is given, reads the command
-    one runs, or — for a fetch — lists the hosts one may reach (nor where a
-    company is connected through PAP). A rule on what comes later refuses it
+    one runs, or — for a fetch, and any tool that opens an address — lists
+    the hosts one may reach (nor where a company is connected through PAP). A rule on what comes later refuses it
     from the start: once offered, nothing would stop it.
 
     Of the platform's default the rules and the lists are not read: the host
@@ -353,7 +364,7 @@ def unseen_refusal(  # noqa: C901
     from agent_shield.aarm.context import labels_of  # here: the mediator reads the policy, not the policy the mediator
 
     ordered = sorted(policies, key=_rank)
-    if action.kind == "fetch":
+    if _address(action)[0]:
         listing = next((p for p in ordered if p.network.fetch and not isinstance(p, PlatformDefault)), None)
         if listing is not None:
             return (

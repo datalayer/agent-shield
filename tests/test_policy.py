@@ -158,6 +158,10 @@ def test_plain_commands_raise_no_flag(command):
         (r"$'\162\155' x", "rm"),
         (r"$'\u0072m' x", "rm"),
         (r"/bin/$'r\x6d' x", "rm"),
+        (r"rm$'\0ignored' x", "rm"),
+        (r"rm$'\400ignored' x", "rm"),
+        (r"rm$'\x00ignored' x", "rm"),
+        (r"rm$'\c@ignored' x", "rm"),
         (r"bash -c $'echo \'a\'; rm x'", "rm"),
         # A text that is printed is run all the same by what it is given to.
         ("echo 'rm x' | sh", "rm"),

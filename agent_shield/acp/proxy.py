@@ -245,7 +245,8 @@ class SessionState:
     #: The bytes each tool call's diff carries, by its id: a harness that writes
     #: with its own tool (Claude Code's Write and Edit) shows the diff before it
     #: asks, and its permission is decided with that size against ``bytes_written``.
-    write_bytes: dict[str, int] = field(default_factory=dict)
+    #: Kept by file: a harness may show the diffs of one call one after the other.
+    write_bytes: dict[str, dict[str, int]] = field(default_factory=dict)
     #: The session's events for the dogwood sets: each decided call a
     #: request (an error when refused), each that ended a response or an error.
     history: EventLog = field(default_factory=EventLog)
@@ -1669,10 +1670,20 @@ def _same_call(prior: Action | None, tool_call: Any, action: Action | None, path
     return True
 
 
-def _diff_bytes(message: Any) -> int | None:
-    """The size of the new text every ``diff`` of a tool call carries, or ``None``."""
-    sizes = [len((item.new_text or "").encode("utf-8")) for item in _diffs(message)]
-    return sum(sizes) if sizes else None
+def _written(session: SessionState, call_id: str, message: Any) -> int | None:
+    """The size of the new text of every file a call showed a ``diff`` of so far, ``message`` included, or ``None``."""
+    sizes: dict[str, int] = {}
+    for item in _diffs(message):
+        path = session.workspace.place(item.path).shown if item.path else ""
+        sizes[path] = sizes.get(path, 0) + len((item.new_text or "").encode("utf-8"))
+    known = session.write_bytes.get(call_id, {})
+    if sizes:
+        # The same file shown again is the same write: the larger of the two.
+        known = session.write_bytes[call_id] = {
+            **known,
+            **{path: max(size, known.get(path, 0)) for path, size in sizes.items()},
+        }
+    return sum(known.values()) if known else None
 
 
 class _InnerClient:
@@ -1825,11 +1836,9 @@ class _InnerClient:
         except UnknownKind as exc:
             await self.proxy.fail_turn(session, str(exc))
             return False
-        size = _diff_bytes(event)
-        if size is not None:
-            session.write_bytes[event.tool_call_id] = size
-            if action.action_class == "write":
-                action = action.model_copy(update={"bytes": size})
+        size = _written(session, event.tool_call_id, event)
+        if size is not None and action.action_class == "write":
+            action = action.model_copy(update={"bytes": size})
         return await self._decide_said(session, action, event.tool_call_id, call.key, event.status) is not None
 
     async def _updated(self, session: SessionState, event: ToolCallUpdated) -> bool:
@@ -1868,11 +1877,10 @@ class _InnerClient:
         except UnknownKind as exc:
             await proxy.fail_turn(session, str(exc))
             return False
-        size = _diff_bytes(event)
         if call is None or call.ended:
             return True
+        size = _written(session, call_id, event)
         if size is not None:
-            session.write_bytes[call_id] = size
             of = action or session.actions.get(call_id)
             if of is not None and of.action_class == "write" and of.bytes != size:
                 resized = of.model_copy(update={"bytes": size})
@@ -2007,9 +2015,7 @@ class _InnerClient:
             raise RequestError(REFUSED, str(exc)) from None
         key = call.key
         if action.action_class == "write":
-            carried = _diff_bytes(tool_call)
-            if carried is None:
-                carried = session.write_bytes.get(call_id)
+            carried = _written(session, call_id, tool_call)
             if carried is not None and carried != action.bytes:
                 action = action.model_copy(update={"bytes": carried})
         decision = proxy.decide(session, action, key=key)

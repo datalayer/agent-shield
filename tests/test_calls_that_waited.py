@@ -399,6 +399,26 @@ async def test_the_bytes_of_a_write_are_counted_once_whenever_they_are_known(tmp
         assert await session.permitted("2", **edit, content=diffs) == "reject", at
 
 
+@pytest.mark.parametrize("permitted", (False, True))
+async def test_the_diffs_of_a_call_shown_one_after_the_other_are_counted_together(tmp_path, permitted):
+    limits = Limits(bytes_written=Threshold(soft=100, hard=100))
+    edit = {"kind": "edit", "raw_input": {"file_path": "a.txt"}}
+
+    def diff(path: str, size: int = 40) -> dict[str, Any]:
+        return {"content": [tool_diff_content(path, "x" * size, None)]}
+
+    session = Session(tmp_path, rule("w", "allow"), limits=limits)
+    await session.said("1", **edit)
+    if permitted:
+        assert await session.permitted("1", **edit) == "allow"
+    # The same file shown again is the same write.
+    for path in ("a.txt", "a.txt", "b.txt", f"{session.state.workspace.root}/b.txt"):
+        await session.updated("1", status="in_progress", **diff(path))
+    assert session.state.state.bytes_written == 80 and session.state.failed is None
+    await session.updated("1", status="in_progress", **diff("c.txt"))
+    assert session.state.failed is not None
+
+
 @pytest.mark.parametrize(("size", "over"), ((60, False), (200, True)))
 @pytest.mark.parametrize("verdict", ("allow", "ask"))
 async def test_a_size_known_from_a_diff_alone_is_held_to_the_limit(tmp_path, verdict, size, over):

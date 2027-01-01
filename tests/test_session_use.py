@@ -163,7 +163,7 @@ def test_no_import_brings_a_yes() -> None:
     found = counted_by(written, at=LATER)
     # No yes to a limit, and no label that could stand for one.
     did = ["did:send", "external", "sensitive", "tool:mail___send"]
-    unknown = {"until": LATER.isoformat()}
+    unknown = {"until": LATER.isoformat(), "incomplete": True}
     assert found == {
         "": {"tool_calls": 7, "spend": 3, "claimed": did, "usd_pending": 0.4, **unknown},
         "other": unknown,
@@ -186,7 +186,7 @@ def test_no_import_brings_a_yes() -> None:
 
 @pytest.mark.parametrize("pending", [float("nan"), float("inf"), -1, True, "0.4", None])
 def test_an_amount_that_is_none_is_not_taken(pending: object) -> None:
-    assert set(counted_by({"": {"usd_pending": pending}})[""]) == {"until"}
+    assert set(counted_by({"": {"usd_pending": pending}})[""]) == {"until", "incomplete"}
 
 
 @pytest.mark.parametrize(
@@ -206,6 +206,17 @@ def test_the_history_of_an_import_is_incomplete_up_to_it_whatever_the_file_says(
     # Unsaid, the moment is now.
     before = datetime.now(timezone.utc)
     assert before <= datetime.fromisoformat(counted_by(said)[""]["until"]) <= datetime.now(timezone.utc)
+
+
+def test_an_event_held_at_the_very_moment_of_an_import_does_not_make_it_whole() -> None:
+    uses = SessionUses()
+    made(uses.of("s"), ONCE_AN_HOUR)
+    own, at = uses.carried("s", ""), uses.of("s").until()
+    # Resumed beside what it did, a session of its own is whole; an import never is.
+    uses.restore("s", "", own)
+    assert uses.of("s").history.lost is None
+    uses.restore("s", "", counted_by(own, at=at))
+    assert uses.of("s").history.lost == at and not uses.of("s").history.holds_since(at)
 
 
 def test_finding_a_session_costs_the_same_however_many_are_kept() -> None:
