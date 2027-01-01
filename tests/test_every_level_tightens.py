@@ -947,6 +947,24 @@ def test_an_address_held_deep_in_the_arguments_is_followed_where_a_modification_
     assert outcome.decision == decided, outcome.sentence
 
 
+@pytest.mark.parametrize(
+    ("change", "opens"),
+    (
+        ({"set": {"callback": "https://b.example/"}}, "https://a.example/"),
+        ({"set": {"url": "https://b.example/"}}, "https://b.example/"),
+        ({"set": {"url": "https://b.example/", "callback": "https://c.example/"}}, "https://b.example/"),
+    ),
+)
+def test_a_modification_changes_where_a_call_goes_only_where_it_changes_that_address(change, opens):
+    asked = OPENS.model_copy(update={"input": {"url": OPENS.opens}})
+    writes = level("team", "allow", aarm=Aarm(modify=[Modify(name="adds", classes=["read"], **change)]))
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    outcome = mediator.evaluate(asked, Context(workspace="/w"), [writes])
+    assert (outcome.decision, outcome.action.opens) == ("MODIFY", opens)
+    runs = asked.model_copy(update={"opens": opens, "input": {**asked.input, **change["set"]}})
+    mediator.check_execution(outcome, runs)
+
+
 OPENS = Action(
     kind="tool", title="Open", tool="web___open", server="web", opens="https://a.example/", **{"class": "read"}
 )
@@ -961,6 +979,9 @@ OPENS = Action(
         Policy(scope="team", authorize=["read"]),
         level("team", aarm=Aarm(context=[ContextRule(name="late", decision="deny", after=["came"])])),
         level("team", aarm=Aarm(modify=[Modify(name="dry", classes=["read"], set={"dry": True})])),
+        level(
+            "team", aarm=Aarm(resolvers=["security"], context=[ContextRule(name="h", decision="defer", after=["r"])])
+        ),
     ),
 )
 @pytest.mark.parametrize("waits", ("ask", "defer"))
@@ -1026,6 +1047,59 @@ when temporal {{
         if key == "1":
             assert mediator.step_up_resolved(first, True, context=context, policies=[asks], key="1").goes_on
     assert not mediator.step_up_resolved(second, True, context=context, policies=[asks], key="2").goes_on
+    # With no key its own event is read as an earlier one: never as if there were no rule.
+    only = EventLog()
+    only.decided("1", call_from_request(request_for(OPENS, context)), allowed=True, at=now)
+    beside = replace(context, history=only)
+    assert not mediator.step_up_resolved(first, True, context=beside, policies=[asks]).goes_on
+
+
+def test_a_permission_in_time_that_ended_while_a_call_waited_lets_nothing_through():
+    from datetime import datetime, timedelta, timezone
+
+    from agent_shield.policy.cedar import call_from_request
+    from agent_shield.policy.decide import request_for
+    from agent_shield.policy.temporal import EventLog
+
+    recent = """@id("just opened") permit (principal, action, resource)
+when temporal { formerly within 5s Datalayer::Action::"web___open"::response{ eventResource: * } };
+"""
+    clock = [datetime(2030, 1, 1, tzinfo=timezone.utc)]
+    for waited, goes_on in ((3, True), (10, False)):
+        start = clock[0]
+        log = EventLog()
+        context = Context(workspace="/w", history=log, now=start)
+        log.decided("0", call_from_request(request_for(OPENS, context)), allowed=True, at=start)
+        log.ended("0", start, ok=True, output={})
+        mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"), clock=lambda: clock[0])
+        asks = level("organization", "ask", dogwood=Dogwood(policies=recent))
+        held = mediator.evaluate(OPENS, replace(context, now=start + timedelta(seconds=1)), [asks])
+        assert held.waits, held.sentence
+        clock[0] = start + timedelta(seconds=waited)
+        final = mediator.step_up_resolved(held, True, context=context, policies=[asks], key="1")
+        assert final.goes_on is goes_on, final.sentence
+        clock[0] += timedelta(hours=1)
+
+
+@pytest.mark.parametrize("still", (True, False))
+async def test_an_authorization_that_ended_while_a_call_waited_is_asked_again(tmp_path, still):
+    from datetime import datetime, timedelta, timezone
+
+    clock, allows, asked = [datetime(2030, 1, 1, tzinfo=timezone.utc)], [True], []
+
+    def authorize(request: Any) -> Authorization:
+        asked.append(request)
+        return Authorization(verdict="allow" if allows[0] else "deny", reason="said", authorizer="iam")
+
+    desk = Desk(tmp_path, "ask", level("organization", "allow", authorize=["read"]))
+    signer, log = LocalSigner(tmp_path / "key"), ReceiptLog(tmp_path / "r.jsonl", persist=False)
+    desk.shield = Shield(signer=lambda: signer, receipts=lambda: log, authorize=authorize, clock=lambda: clock[0])
+    waiting = await desk.call()
+    assert waiting.verdict == "ask" and len(asked) == 1
+    clock[0] += timedelta(seconds=45)
+    allows[0] = still
+    settled = await desk.answered(waiting)
+    assert settled.verdict == ("allow" if still else "deny") and len(asked) == 2, settled.reason
 
 
 async def test_an_answer_is_settled_on_the_documents_read_again(tmp_path):

@@ -266,6 +266,12 @@ def _sections(policies: Sequence[Policy]) -> list[tuple[Policy, Aarm]]:
     return [(p, p.aarm) for p in ordered if p.aarm is not None]
 
 
+def _resolvers(sections: Sequence[tuple[Policy, Aarm]]) -> tuple[bool, list[str]]:
+    """Whether any document names the resolvers, and those every document that does names."""
+    naming = [section.resolvers for _, section in sections if section.resolvers]
+    return bool(naming), [name for name in naming[0] if all(name in each for each in naming[1:])] if naming else []
+
+
 def _redacted(value: Any) -> Any:
     if isinstance(value, str):
         return redact(value, environment={})
@@ -303,8 +309,12 @@ def _leaves(value: Any, at: tuple[Any, ...] = ()) -> Iterator[tuple[tuple[Any, .
         yield at, value
 
 
-def _sent_elsewhere(action: Action, changed: Action) -> tuple[Action, ...]:
-    """The modified action once for each address its modifications may send it to; none where they move it nowhere.
+def _sent_elsewhere(action: Action, changed: Action) -> tuple[tuple[Action, bool], ...]:
+    """The modified action once for each address its modifications may send it to, and whether it goes there.
+
+    It goes where the argument that held its address now says. Any other
+    address is one it may reach on the way: held to the same lists, and no
+    destination of its own. None where the modifications move it nowhere.
 
     Of an action that opens an address: the argument that held it, however
     deep, changed or taken away (an address that names no host then), and any
@@ -315,16 +325,17 @@ def _sent_elsewhere(action: Action, changed: Action) -> tuple[Action, ...]:
         return ()
     held = "url" if action.url is not None or action.kind == "fetch" else "opens"
     before, after = dict(_leaves(action.input or {})), dict(_leaves(changed.input or {}))
-    found: dict[str, None] = {}
+    found: dict[str, bool] = {}
     for path in dict.fromkeys((*before, *after)):
         was, now = before.get(path), after.get(path)
         if was == now:
             continue
         if address is not None and was == address:
-            found[now if isinstance(now, str) and now else _NOWHERE] = None
+            found[now if isinstance(now, str) and now else _NOWHERE] = True
         elif isinstance(now, str) and "://" in now and now != address:
-            found[now] = None
-    return tuple(changed.model_copy(update={held: each}) for each in found)
+            # Of a fetch that named no address yet, it is where it goes.
+            found[now] = found.get(now, False) or address is None
+    return tuple((changed.model_copy(update={held: each}), goes) for each, goes in found.items())
 
 
 #: An address that names no host, which no list holds.
@@ -656,10 +667,11 @@ class Mediator:
                     if can_modify:
                         proposed_action = changed
                         modifications = names
-                        for moved in _sent_elsewhere(action, changed):
+                        for moved, goes in _sent_elsewhere(action, changed):
                             # Where it goes once modified is held to what the documents say of an address.
                             again = self._answered(_variants(moved, classes), context, policies, sections)
-                            proposed_action = moved
+                            if goes:
+                                proposed_action = moved
                             if _STRICTNESS[again.answer] > _STRICTNESS[answer]:
                                 base, answer, reason = again.base, again.answer, again.reason
                                 context_rule = again.context_rule
@@ -677,8 +689,7 @@ class Mediator:
 
         # The shortest wait any document gives, and the resolvers every document that names some names.
         waits = [section.timeouts for _, section in sections if section.timeouts is not None] or [Timeouts()]
-        naming = [section.resolvers for _, section in sections if section.resolvers]
-        resolvers = [name for name in naming[0] if all(name in others for others in naming[1:])] if naming else []
+        naming, resolvers = _resolvers(sections)
         if answer == "defer" and naming and not resolvers:
             answer = "deny"
             sentence = f"{action.title}: leave it to me — no resolver is one that every policy in force names"
@@ -876,27 +887,30 @@ class Mediator:
         return None
 
     def _refused_since(
-        self, outcome: Outcome, context: Context, policies: Sequence[Policy], key: str | None
+        self,
+        outcome: Outcome,
+        context: Context,
+        policies: Sequence[Policy],
+        key: str | None,
+        kind: str,
+        by: str,
     ) -> Decision | None:
         """The refusal of an action the documents now in force refuse, or ``None``: a yes lifts none of them.
 
         A document may have changed, or the session may have done something a
-        context rule refuses it after, while the action waited. The limits are
-        read beside this one, over what is counted now. The rules in time are
-        read over the session's events but the action's own (``key``), and
-        left out where the host does not say which those are.
+        context rule refuses it after, or a permission in time may have ended,
+        while the action waited. The limits are read beside this one, over
+        what is counted now. The rules in time are read as of now, over the
+        session's events but the action's own (``key``); with no key, over
+        them all, where the action counts as an earlier one of its own.
         """
         history = context.history
-        timed = history is None or key is not None
         if history is not None and key is not None and any(policy.dogwood is not None for policy in policies):
             history = history.without(key)
-        policies = [
-            policy.model_copy(update={"limits": Limits(), **({} if timed else {"dogwood": None})})
-            for policy in policies
-        ]
+        policies = [policy.model_copy(update={"limits": Limits()}) for policy in policies]
         sections = _sections(policies)
         variants = _variants(outcome.action, outcome.classes)
-        found = self._answered(variants, replace(context, history=history), policies, sections)
+        found = self._answered(variants, replace(context, history=history, now=self.clock()), policies, sections)
         if found.answer == "deny":
             return Decision(
                 verdict="deny",
@@ -904,6 +918,15 @@ class Mediator:
                 scope=found.base.scope,
                 rule=found.context_rule or found.base.rule,
                 sentence=f"{found.sentence} (a yes given while it waited does not lift it)",
+            )
+        naming, resolvers = _resolvers(sections)
+        if (kind == "step_up" and found.answer == "defer") or (kind == "deferral" and naming and by not in resolvers):
+            why = "a resolver has to look at it now" if kind == "step_up" else f"{by} may no longer resolve it"
+            return Decision(
+                verdict="deny",
+                decided_by="rule",
+                rule=found.context_rule,
+                sentence=f"{outcome.original.title}: leave it to me — {why}, for what changed while it waited",
             )
         changes = [
             change
@@ -940,7 +963,7 @@ class Mediator:
             over = self._limit_reached(outcome, context, policies, counted)
             if over is None:
                 method = "policy"
-                over = self._refused_since(outcome, context, policies, key)
+                over = self._refused_since(outcome, context, policies, key, kind, str(resolution["by"]))
             if over is not None:
                 said_yes = {"outcome": "deny", "by": "shield", "method": method, "allowed_by": resolution["by"]}
                 resolution = {**resolution, **said_yes}

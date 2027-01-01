@@ -986,7 +986,7 @@ class Shield:
             session_id=session.uid,
             state=state.limits,
             subject=subject,
-            authorize=self._authorizer(reason if final else None, by, run_as, agent.uid, now),
+            authorize=self._authorizer(reason if final else None, by, run_as, agent.uid),
             history=state.history,
             now=now,
         )
@@ -1093,9 +1093,10 @@ class Shield:
             return f"Nobody is there, and no rule of the agent's own says `{call.ref}` may {does}: it did nothing."
         return ""
 
-    def _authorizer(self, refusal: str | None, by: str, run_as: str, agent: str, now: datetime) -> AuthorizeHook:
+    def _authorizer(self, refusal: str | None, by: str, run_as: str, agent: str) -> AuthorizeHook:
         """The authorize hook of one call: the Shield's final refusal first, then what is held of the
-        host's authorizer. It asks nobody: an answer that is not held is a refusal."""
+        host's authorizer, and has not ended when it is read: a call that waited reads it again. It asks
+        nobody: an answer that is not held is a refusal."""
         configured = self._authorize is not None
         held = self.authorizations
 
@@ -1104,7 +1105,7 @@ class Shield:
                 return Authorization(verdict="deny", reason=refusal, authorizer=f"{SHIELD_AUTHORIZER}:{by}")
             if not configured:
                 return Authorization(verdict="deny", reason="no authorizer is configured", authorizer=SHIELD_AUTHORIZER)
-            answer = held.get(_key(request, run_as, agent), now)
+            answer = held.get(_key(request, run_as, agent), self._clock())
             if answer is None:
                 return Authorization(
                     verdict="deny",
@@ -1247,6 +1248,9 @@ class Shield:
         For ``defer``, ``answer`` is the resolved deferral (the mediator's
         store's row), or ``None``.
 
+        The authorizer is asked again, on a worker thread, where its answer
+        ended while the call waited.
+
         ``policies`` is the documents in force now, where the host has read
         them again since: what they refuse, no answer lets through. Unsaid,
         those the decision was made on are read.
@@ -1261,6 +1265,10 @@ class Shield:
             held.policies = [*policies, held.policies[-1]]
         try:
             self._live(held)
+            if answer is not None:
+                await self._ask_again(held)
+                # The session may have ended while the authorizer was asked.
+                self._live(held)
             settled = self._settle(decision, held, answer)
         except AnswerRefused:
             raise
@@ -1271,6 +1279,21 @@ class Shield:
                 decision, held, f"its answer could not be settled ({type(error).__name__}: {error})"
             )
         return self._recorded(settled)
+
+    async def _ask_again(self, held: _Held) -> None:
+        """Ask the authorizer what a call that waited needs and is no longer held: an allow lasts seconds."""
+        if self._authorize is None:
+            return
+        sent = {item for policy in held.policies for item in policy.authorize}
+        now, run_as, agent = self._clock(), str(held.said.get("run_as")), str(held.said.get("agent"))
+        asked = {}
+        for item in held.outcome.classes:
+            if item in sent:
+                request = request_for(held.outcome.action.model_copy(update={"action_class": item}), held.context)
+                key = _key(request, run_as, agent)
+                if not self.authorizations.allowed(key, now):
+                    asked[key] = request
+        await asyncio.gather(*(self._ask(key, request) for key, request in asked.items()))
 
     def _live(self, held: _Held) -> None:
         """Refuse what waited in a session that ended since, or that another of its name replaced."""
