@@ -1119,3 +1119,18 @@ def test_an_address_a_tool_opens_brings_in_what_is_outside():
     assert mediator.evaluate(sends, Context(workspace="/w"), [document]).decision == "ALLOW"
     assert mediator.evaluate(OPENS, Context(workspace="/w"), [document]).decision == "ALLOW"
     assert mediator.evaluate(sends, Context(workspace="/w"), [document]).decision == "STEP_UP"
+
+
+def test_a_yes_does_not_lift_a_drift_limit_tightened_while_the_call_waited():
+    def drifts(soft: float, hard: float) -> Policy:
+        return level("team", "allow", aarm=Aarm(intent=Intent(drift=Drift(soft=soft, hard=hard), window=1)))
+
+    for now, goes_on in ((drifts(0.3, 0.9), True), (drifts(0.3, 0.4), False)):
+        mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"), distance=lambda *_: 0.5)
+        mediator.state_intent("read my mail")
+        context = Context(workspace="/w")
+        held = mediator.evaluate(OPENS, context, [drifts(0.3, 0.9)])
+        assert held.decision == "STEP_UP"
+        final = mediator.step_up_resolved(held, True, context=context, policies=[now])
+        assert final.goes_on is goes_on, final.sentence
+        assert list(mediator.context.distances) == [0.5]

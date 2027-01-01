@@ -911,6 +911,11 @@ class Mediator:
         sections = _sections(policies)
         variants = _variants(outcome.action, outcome.classes)
         found = self._answered(variants, replace(context, history=history, now=self.clock()), policies, sections)
+        for _, section in sections:
+            if section.intent is not None and self.context.intent and self.context.distances:
+                # The distances the session has already, the waiting action's among them: none is added.
+                drift = drift_of(self.context.distances, section.intent.window)
+                found = self._drifted(found, outcome.original.title, drift, section.intent)
         if found.answer == "deny":
             return Decision(
                 verdict="deny",
