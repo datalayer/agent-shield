@@ -173,6 +173,8 @@ _WRAPS_ANOTHER = frozenset(
 _SHELLS = frozenset("sh bash dash zsh ksh ash fish csh tcsh ssh xargs parallel eval".split())
 #: The programs to which every word is a text: they print it, or look for it.
 _TAKES_TEXT = frozenset("echo printf grep egrep fgrep rg jq test [".split())
+#: Those that print the words themselves.
+_PRINTS = frozenset({"echo", "printf"})
 #: And what ``git`` is asked where a message is a text.
 _GIT_TAKES_TEXT = frozenset({"commit", "log", "tag"})
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
@@ -221,19 +223,20 @@ def _unescaped(text: str) -> str:
     return _ESCAPE.sub(read, text).partition("\0")[0]
 
 
-def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], bool]:  # noqa: C901
+def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], bool, bool]:  # noqa: C901
     """What a command line runs, as a shell reads it, in one pass.
 
     The words of each simple command; the quoted texts that may hold a command
     of their own, and the words made of several (``'r''m x'``), each with the
     command it is a word of and whether the shell itself runs a part of it
-    (``"$(…)"``); and whether a redirection truncates a file. A comment is
-    none of it, its quotes neither.
+    (``"$(…)"``); whether a redirection truncates a file; and whether what a
+    command prints is the name of another (``$(…)`` where a command stands). A
+    comment is none of it, its quotes neither.
     """
     commands: list[list[str]] = [[]]
     quoted: list[tuple[int, str, bool]] = []
     word: list[str] = []
-    started = truncates = target = source = quotes = backquoted = document = False
+    started = truncates = target = source = quotes = backquoted = document = named = False
     index, end = 0, len(line)
 
     def close() -> None:
@@ -300,6 +303,8 @@ def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], 
                 word.append(line[index])
                 started = quotes = True
         elif character in _SEPARATORS:
+            printed = (character == "(" and word == ["$"]) or (character == "`" and not backquoted and not started)
+            named = named or (printed and all(_ASSIGNMENT.match(each) for each in commands[-1]))
             close()
             backquoted = backquoted != (character == "`")
             truncates = truncates or target  # `>(…)`: what is written to is not read here.
@@ -334,7 +339,7 @@ def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], 
             continue
         index += 1
     close()
-    return commands, quoted, truncates or target
+    return commands, quoted, truncates or target, named
 
 
 def _last(words: list[str], wanted: Callable[[str], bool]) -> int:
@@ -363,14 +368,13 @@ def _git_commands(words: list[str]) -> list[tuple[int, bool]]:
     return found
 
 
-def _command_deletes(words: list[str]) -> str | None:  # noqa: C901
-    """The family one simple command is of, or ``None``."""
+def _command_deletes(words: list[str], runs: bool = True, another: bool = False) -> str | None:  # noqa: C901
+    """The family one simple command is of, or ``None``; with ``another``, any of its words may be the one run."""
     # Looked for once: `git reset git reset …` is read in one pass too.
     hard = _last(words, lambda word: len(word) > 3 and "--hard".startswith(word))
     dashes = _last(words, lambda word: word == "--")
     delete = _last(words, lambda word: word == "-delete")
     commands: list[tuple[int, bool]] = []
-    runs, another = True, False
     for index, written in enumerate(words):
         braced = written.startswith("{")
         # `{rm,-rf,x}` is three words, and `rm$IFS` is `rm` and a blank.
@@ -411,11 +415,16 @@ def _runs_a_text(words: list[str]) -> bool:
     )
 
 
+def _plain(program: str) -> str:
+    """A program's name without the folder systems keep it in."""
+    return program.removeprefix("/usr").removeprefix("/bin/")
+
+
 def _takes_text(words: list[str]) -> bool:
     """Whether every word of a command is a text to its program: none is run."""
     if not words:
         return True
-    name = words[0].removeprefix("/usr").removeprefix("/bin/")
+    name = _plain(words[0])
     if name == "git":
         at, unsure = _git_commands(words)[1]
         configured = any(word == "-c" or word.startswith("--config-env") for word in words[1:at])
@@ -434,20 +443,32 @@ def deleting(command: str) -> str | None:
     only names at run time (a variable, an alias, a script's own text) is not
     seen here.
     """
-    lines = [command]
+    # Each with whether what it prints is run, and whether it is run itself or only holds what is (`echo "$(…)"`).
+    lines = [(command, False, True)]
     for _ in range(_DEEPEST):
-        inside: list[str] = []
-        for line in lines:
-            commands, quoted, truncates = _commands(line)
-            run = any(_runs_a_text(words) for words in commands)
-            texts = [not run and _takes_text(words) for words in commands]
+        inside: list[tuple[str, bool, bool]] = []
+        for line, printed, itself in lines:
+            commands, quoted, truncates, named = _commands(line)
+            runners = [_runs_a_text(words) for words in commands]
+            run = printed or (named and itself) or any(runners)
+            texts = [_takes_text(words) for words in commands]
             for words, text in zip(commands, texts, strict=True):
-                family = None if text else _command_deletes(words)
+                if text and not run:
+                    continue
+                prints = bool(words) and _plain(words[0]) in _PRINTS
+                family = _command_deletes(words, another=prints)
                 if family is not None:
                     return family
+                if prints and len(words) > 1:
+                    inside.append((" ".join(words[1:]), False, True))
             if truncates:
                 return _REDIRECTION
-            inside.extend(text for at, text, runs in quoted if runs or not texts[at])
+            inside.extend(
+                # A part of it the shell runs (`sh -c "$(…)"`) gives a text that is run in its turn.
+                (text, runs and (runners[at] or not commands[at] or (run and texts[at])), run or not texts[at])
+                for at, text, runs in quoted
+                if runs or run or not texts[at]
+            )
         if not inside:
             return None
         lines = inside

@@ -236,9 +236,13 @@ def test_redacting_a_text_with_nothing_to_redact_costs_little():
 
     text = "x" * 2000
     redact(text, environment={})
-    started = time.perf_counter()
-    for _ in range(200):
-        assert redact(text, environment={}) is text
-    each = (time.perf_counter() - started) / 200
+    taken = []
+    for _ in range(20):
+        started = time.perf_counter()
+        for _ in range(20):
+            assert redact(text, environment={}) is text
+        taken.append((time.perf_counter() - started) / 20)
+    # The best of them: a machine that does something else meanwhile is no slower at this.
+    each = min(taken)
     # About 2 µs on a laptop; every pattern put to it was about 80 µs. The bound is loose for a slow machine.
     assert each < 0.00003, f"{each * 1e6:.0f} µs to read 2 kB with nothing to redact"
