@@ -259,6 +259,21 @@ def test_a_signed_token_is_one_whatever_blanks_come_before_its_json() -> None:
             assert said in [f"a {left}{REDACTED} b" for left in (word, *kept)]
 
 
+def test_the_header_of_a_signed_token_is_found_wherever_it_starts() -> None:
+    def part(said: str) -> str:
+        return base64.urlsafe_b64encode(said.encode()).decode().rstrip("=")
+
+    says = part('{"sub": "1234567890"}')
+    for blank, many in itertools.product(" \t\r\n", (0, 1, 2, 3, 300, 5_000)):
+        for said in (blank * many + '{"alg": "HS256"}', "{" + blank * many + '"alg": "HS256"}'):
+            token = f"{part(said)}.{says}.abcdefghijklmnop"
+            for word in ("", "I", "C", "D", "e", "ey", "IC", "key", "backup-", "x" * 300):
+                redacted_text = redact(f"a {word}{token} b", environment={})
+                # What is before a token may be read with it, never the token without its start.
+                assert redacted_text.endswith(f"{REDACTED} b"), (said[:8], many, word)
+                assert f"a {word}".startswith(redacted_text[: -len(f"{REDACTED} b")])
+
+
 def test_signed_tokens_that_run_over_each_other_are_redacted_as_one() -> None:
     for before, kept in (
         ("keyeyJaaaaaaaaaaa.", "key"),

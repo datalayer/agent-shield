@@ -62,25 +62,43 @@ _API_KEY = (
 #: What may be a signed token: three texts or more with a dot between them. A try starts where a text does, so
 #: that a long one is read once.
 _DOTTED = re.compile(r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{10,}(?:\.[A-Za-z0-9_\-]{10,}){2,}")
-#: Where a JSON object may start in base64: its brace, or a blank before it.
-_MAY_START = re.compile(r"e[yw]|I[ACH]|C[giQSXn]|D[QSX]")
-_STARTS = re.compile(rb"[ \t\r\n]*\{[ \t\r\n]*\"")
-#: How short a token's header may be, and how much of one is decoded to find where it starts in a word.
-_HEADER, _HEADER_READ = 13, 256
+_BLANKS = b" \t\r\n"
+#: A JSON object from its brace to its first name.
+_OBJECT = re.compile(rb"\{[ \t\r\n]*\"")
+#: How short a token's header may be.
+_HEADER = 13
+
+
+def _decoded(text: str, at: int = 0) -> bytes:
+    """What a text in base64 says from a place on."""
+    return urlsafe_b64decode(text[at : len(text) - (len(text) - at) % 4])
 
 
 def _is_json(text: str) -> bool:
     """Whether a text in base64 starts as a JSON object does."""
-    return _STARTS.match(urlsafe_b64decode(text[: len(text) - len(text) % 4])) is not None
+    return _OBJECT.match(_decoded(text).lstrip(_BLANKS)) is not None
 
 
 def _header_in(text: str) -> int | None:
-    """Where a JSON header starts in a text that may have a word before it."""
-    for found in _MAY_START.finditer(text, 0, max(0, len(text) - _HEADER + 2)):
-        at = found.start()
-        if _is_json(text[at : at + _HEADER_READ]):
-            return at
-    return None
+    """Where the first JSON header starts in a text that may have a word before it.
+
+    The text is decoded from each of its first four places, which is all the
+    ways it can be read, and its objects looked for there: one starts at its
+    brace or at a blank before it, where three bytes are four letters.
+    """
+    found: list[int] = []
+    for at in range(4):
+        said = _decoded(text, at)
+        for match in _OBJECT.finditer(said):
+            brace = match.start()
+            first = brace
+            while first and said[first - 1] in _BLANKS:
+                first -= 1
+            start = at + (first + 2) // 3 * 4
+            if (first + 2) // 3 * 3 <= brace and len(text) - start >= _HEADER:
+                found.append(start)
+                break
+    return min(found, default=None)
 
 
 def _signed_in(text: str) -> Iterator[tuple[int, int]]:
