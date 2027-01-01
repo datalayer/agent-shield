@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from agent_shield.vocabulary import CLASS_STRICTNESS, ActionClass
 
@@ -171,6 +172,8 @@ _WRAPS_ANOTHER = frozenset(
 )
 #: The programs that run a text they are given, or that is piped to them, wherever they are named.
 _SHELLS = frozenset("sh bash dash zsh ksh ash fish csh tcsh ssh xargs parallel eval".split())
+#: Those of them that run the text after ``-c``, and nothing else then.
+_READS_C = frozenset("sh bash dash zsh ksh ash".split())
 #: The programs to which every word is a text: they print it, or look for it.
 _TAKES_TEXT = frozenset("echo printf grep egrep fgrep rg jq test [".split())
 #: Those that print the words themselves.
@@ -223,30 +226,64 @@ def _unescaped(text: str) -> str:
     return _ESCAPE.sub(read, text).partition("\0")[0]
 
 
-def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], bool, bool]:  # noqa: C901
+@dataclass
+class _Line:
+    """What a command line runs (:func:`_commands`)."""
+
+    #: The words of each simple command.
+    commands: list[list[str]] = field(default_factory=lambda: [[]])
+    #: The quoted texts that may hold a command, each with its command and whether the shell runs a part of it.
+    quoted: list[tuple[int, str, bool]] = field(default_factory=list)
+    #: The commands of a ``$(…)``, a ``<(…)`` or backquotes: what they print is a word, or a file, of another.
+    within: set[int] = field(default_factory=set)
+    #: The commands whose output goes to a pipe or is added to a file.
+    passed: set[int] = field(default_factory=set)
+    #: Those of them that close a group: what every command before them prints goes there too.
+    closing: set[int] = field(default_factory=set)
+    #: A redirection truncates a file.
+    truncates: bool = False
+    #: What a command prints is the name of another: ``$(…)`` where a command stands.
+    named: bool = False
+    #: It defines a function: what its commands print goes where the function is called.
+    defines: bool = False
+
+    def sent(self) -> set[int]:
+        """The commands whose output may be given to another command of the line."""
+        everything = range(len(self.commands))
+        if self.defines:
+            return set(everything)
+        last = max((at for at in self.passed if at in self.closing or self._closes(at)), default=-1)
+        redirected = any(words[:1] == ["exec"] and at in self.passed for at, words in enumerate(self.commands))
+        return set(everything) if redirected else {*self.within, *self.passed, *range(last + 1)}
+
+    def _closes(self, at: int) -> bool:
+        return self.commands[at][:1] in (["}"], ["done"], ["fi"], ["esac"])
+
+
+def _commands(line: str) -> _Line:  # noqa: C901
     """What a command line runs, as a shell reads it, in one pass.
 
-    The words of each simple command; the quoted texts that may hold a command
-    of their own, and the words made of several (``'r''m x'``), each with the
-    command it is a word of and whether the shell itself runs a part of it
-    (``"$(…)"``); whether a redirection truncates a file; and whether what a
-    command prints is the name of another (``$(…)`` where a command stands). A
+    Among the quoted texts are the words made of several (``'r''m x'``), and
+    each says whether the shell itself runs a part of it (``"$(…)"``). A
     comment is none of it, its quotes neither.
     """
-    commands: list[list[str]] = [[]]
-    quoted: list[tuple[int, str, bool]] = []
+    read = _Line()
+    commands, quoted = read.commands, read.quoted
+    #: The brackets open, each with whether it is one of a substitution.
+    opened: list[bool] = []
+    substituted = 0
     word: list[str] = []
-    started = truncates = target = source = quotes = backquoted = document = named = False
+    started = target = source = quotes = backquoted = document = False
     index, end = 0, len(line)
 
     def close() -> None:
-        nonlocal started, truncates, target, source, quotes
+        nonlocal started, target, source, quotes
         if started:
             text = "".join(word)
             if quotes and len(word) > 1 and _A_COMMAND_INSIDE.search(text):
                 quoted.append((len(commands) - 1, text, False))
             if target:
-                truncates = truncates or text != "/dev/null"
+                read.truncates = read.truncates or text != "/dev/null"
                 target = False
             elif source:
                 # What is read from is no word of the command: `</dev/null rm x`.
@@ -302,14 +339,32 @@ def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], 
             if index < end and line[index] != "\n":
                 word.append(line[index])
                 started = quotes = True
+        elif character == "&" and line.startswith("&>", index):
+            close()  # `&>f` and `&>>f` are redirections.
         elif character in _SEPARATORS:
             printed = (character == "(" and word == ["$"]) or (character == "`" and not backquoted and not started)
-            named = named or (printed and all(_ASSIGNMENT.match(each) for each in commands[-1]))
+            read.named = read.named or (printed and all(_ASSIGNMENT.match(each) for each in commands[-1]))
+            # `a || b` gives b nothing.
+            either = character == "|" and line.startswith("||", index)
+            if character == "|" and not either:
+                read.passed.add(len(commands) - 1)
+            if character == "(":
+                opened.append(source or target or (bool(word) and word[-1].endswith("$")))
+                substituted += opened[-1]
+                read.defines = read.defines or line.startswith("()", index)
+            closes = character == ")" or (character == "`" and backquoted)
+            if character == ")" and opened:
+                substituted -= opened.pop()
             close()
             backquoted = backquoted != (character == "`")
-            truncates = truncates or target  # `>(…)`: what is written to is not read here.
+            read.truncates = read.truncates or target  # `>(…)`: what is written to is not read here.
             target = source = False
             commands.append([])
+            if closes:
+                read.closing.add(len(commands) - 1)
+            if backquoted or substituted:
+                read.within.add(len(commands) - 1)
+            index += either
         elif character == "<":
             redirected()
             source = True
@@ -321,6 +376,7 @@ def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], 
             source = False
             if line.startswith(">>", index):
                 index += 1
+                read.passed.add(len(commands) - 1)
             else:
                 if line.startswith((">|", ">&"), index):
                     index += 1
@@ -339,7 +395,9 @@ def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], 
             continue
         index += 1
     close()
-    return commands, quoted, truncates or target, named
+    read.truncates = read.truncates or target
+    read.defines = read.defines or any(words[:1] == ["function"] for words in commands)
+    return read
 
 
 def _last(words: list[str], wanted: Callable[[str], bool]) -> int:
@@ -415,6 +473,16 @@ def _runs_a_text(words: list[str]) -> bool:
     )
 
 
+def _runs_what_it_is_given(words: list[str]) -> bool:
+    """Whether a command may run what another prints, or wrote: not ``sh -c 'ls'``, whose text is all it runs."""
+    if not _runs_a_text(words):
+        return False
+    given = next((at + 1 for at, word in enumerate(words[:-1]) if re.fullmatch(r"-[a-z]*c", word)), None)
+    if words[0].rpartition("/")[2] not in _READS_C or given is None or re.search(r"[$`]", words[given]):
+        return True
+    return any(_runs_a_text(each) for each in _commands(words[given]).commands)
+
+
 def _plain(program: str) -> str:
     """A program's name without the folder systems keep it in."""
     return program.removeprefix("/usr").removeprefix("/bin/")
@@ -448,12 +516,17 @@ def deleting(command: str) -> str | None:
     for _ in range(_DEEPEST):
         inside: list[tuple[str, bool, bool]] = []
         for line, printed, itself in lines:
-            commands, quoted, truncates, named = _commands(line)
-            runners = [_runs_a_text(words) for words in commands]
-            run = printed or (named and itself) or any(runners)
+            read = _commands(line)
+            commands = read.commands
             texts = [_takes_text(words) for words in commands]
-            for words, text in zip(commands, texts, strict=True):
-                if text and not run:
+            given, sent = any(map(_runs_what_it_is_given, commands)), read.sent()
+            # Whether what each prints is run: it reaches a command that runs what it is given, or names one.
+            run = [
+                printed or (given and at in sent) or (read.named and itself and at in read.within)
+                for at in range(len(commands))
+            ]
+            for at, (words, text) in enumerate(zip(commands, texts, strict=True)):
+                if text and not run[at]:
                     continue
                 prints = bool(words) and _plain(words[0]) in _PRINTS
                 family = _command_deletes(words, another=prints)
@@ -461,13 +534,17 @@ def deleting(command: str) -> str | None:
                     return family
                 if prints and len(words) > 1:
                     inside.append((" ".join(words[1:]), False, True))
-            if truncates:
+            if read.truncates:
                 return _REDIRECTION
             inside.extend(
                 # A part of it the shell runs (`sh -c "$(…)"`) gives a text that is run in its turn.
-                (text, runs and (runners[at] or not commands[at] or (run and texts[at])), run or not texts[at])
-                for at, text, runs in quoted
-                if runs or run or not texts[at]
+                (
+                    text,
+                    runs and (not commands[at] or (run[at] if texts[at] else _runs_a_text(commands[at]))),
+                    run[at] or not texts[at],
+                )
+                for at, text, runs in read.quoted
+                if runs or run[at] or not texts[at]
             )
         if not inside:
             return None
