@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -33,9 +34,9 @@ from agent_shield.policy import (
     UnknownKind,
     class_of,
     command_class,
-    deleting,
     decide,
     default_policy,
+    deleting,
     dump_policy,
     flagged,
     load_policies,
@@ -147,6 +148,30 @@ def test_plain_commands_raise_no_flag(command):
         ("git reset --hard HEAD~1", "git reset --hard"),
         ("git checkout -- app.py", "git checkout --"),
         ("find . -name '*.pyc' -delete", "find -delete"),
+        # However its name is written, and wherever a shell runs it.
+        ("/bin/rm -rf x", "rm"),
+        ("\\rm x", "rm"),
+        ("r'm' x", "rm"),
+        ("$'rm' x", "rm"),
+        ("rm$IFS-rf x", "rm"),
+        ("{rm,-rf,x}", "rm"),
+        ("echo `rm x`", "rm"),
+        ('echo "$(/bin/rm x)"', "rm"),
+        ("bash -lc 'cd x && /bin/rm y'", "rm"),
+        ("xargs -0 /bin/rm", "rm"),
+        ("if true; then /bin/rm x; fi", "rm"),
+        ("FOO=1 /bin/rm x", "rm"),
+        ("unlink f", "unlink"),
+        ("truncate -s0 f", "truncate"),
+        ("shred f", "shred"),
+        ("echo x 1> f", "a truncating redirection"),
+        ("echo x &> f", "a truncating redirection"),
+        ("echo x >| f", "a truncating redirection"),
+        ("echo x >& f", "a truncating redirection"),
+        ("git -C 'a;b' clean -f", "git clean"),
+        ("git -c a.b=c clean -f", "git clean"),
+        ("git --an-option value clean -f", "git clean"),
+        ("git reset --har", "git reset --hard"),
     ],
 )
 def test_deleting_commands_are_classed_delete(command, family):
@@ -168,6 +193,13 @@ def test_deleting_commands_are_classed_delete(command, family):
         "arm x",
         "wc -c hello.txt",
         "cat hello.txt | wc -l",
+        "cmd >/dev/null 2>&1",
+        "cmd >>f 2>&-",
+        "cat rm.txt",
+        "grep truncate src",
+        "git commit -m 'clean up'",
+        "git status && make clean",
+        "bash -lc 'git status && make clean'",
     ],
 )
 def test_commands_that_delete_nothing_stay_execute(command):
@@ -180,13 +212,29 @@ def test_every_deleting_family_is_named_for_the_sentence():
     assert set(DELETING_COMMANDS) == {
         "rm",
         "rmdir",
+        "unlink",
+        "shred",
+        "truncate",
         "mv (it replaces what is at its target)",
         "a truncating redirection",
         "git clean",
         "git reset --hard",
         "git checkout --",
         "find -delete",
+        "a command quoted too many times to be read",
     }
+
+
+@pytest.mark.parametrize(
+    "unit", ["git reset ", "git ", "git -x ", "find ", "\"'", "'\"", "> ", "{rm", "{a,", "\\", "git pus"]
+)
+def test_a_long_command_is_read_in_one_pass(unit):
+    """An agent writes the command: none may hold the thread that decides for every session."""
+    line = unit * (200_000 // len(unit))
+    started = time.perf_counter()
+    deleting(line)
+    flagged(line)
+    assert time.perf_counter() - started < 3
 
 
 def test_the_default_policy_carries_every_flag_as_a_rule():

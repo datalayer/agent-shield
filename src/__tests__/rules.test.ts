@@ -125,7 +125,7 @@ const spec = (changes: Partial<RulesSpec> = {}): RulesSpec => ({
 });
 
 test('the fixture holds the rows this file is held to', () => {
-  assert.equal(CASES.cases.length, 49);
+  assert.equal(CASES.cases.length, 67);
   assert.equal(CASES.tool_behaviours.length, 3);
   assert.equal(CASES.switches.length, 7);
   assert.equal(CASES.patterns.length, 19);
@@ -316,16 +316,16 @@ test('classes are read by reference', () => {
   assert.deepEqual(splitRef('mail:1.2'), [null, 'mail']);
   assert.deepEqual(splitRef('mail:12'), [null, 'mail:12']);
   assert.deepEqual(splitRef('mail:1.2.3.get_a'), ['mail', 'get_a']);
-  assert.deepEqual(splitRef('mail:1..get_a'), [null, 'mail']);
+  assert.deepEqual(splitRef('mail:1..get_a'), ['mail', '.get_a']);
   assert.deepEqual(splitRef('mail:.get_a'), [null, 'mail']);
   assert.deepEqual(splitRef('mail:٣.get_a'), ['mail', 'get_a']);
-  assert.deepEqual(splitRef('mail.9lives'), [null, 'mail.9lives']);
-  assert.deepEqual(splitRef('mail.-x'), [null, 'mail.-x']);
-  assert.deepEqual(splitRef('mail.get_a.b'), [null, 'mail.get_a.b']);
+  assert.deepEqual(splitRef('mail.9lives'), ['mail', '9lives']);
+  assert.deepEqual(splitRef('mail.-x'), ['mail', '-x']);
+  assert.deepEqual(splitRef('mail.get_a.b'), ['mail', 'get_a.b']);
   assert.deepEqual(splitRef('.get_a'), [null, '.get_a']);
   assert.deepEqual(splitRef('mail.'), [null, 'mail.']);
-  assert.deepEqual(splitRef('mail.get_a\n'), ['mail', 'get_a']);
-  assert.deepEqual(splitRef('mail.get_a\n\n'), [null, 'mail.get_a\n\n']);
+  assert.deepEqual(splitRef('mail.get_a\n'), ['mail', 'get_a\n']);
+  assert.deepEqual(splitRef('mail files/read'), [null, 'mail files/read']);
   assert.deepEqual(splitRef(''), [null, '']);
   assert.equal(signsOf('mail.send_message', TABLES), 'body');
   assert.equal(signsOf('mail.search_messages', TABLES), '');

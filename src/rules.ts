@@ -252,21 +252,6 @@ function stripped(text: string): string {
   return from === 0 && to === text.length ? text : text.slice(from, to);
 }
 
-/** A digit of any script, as Python's `\d` takes one. */
-const DIGIT = /^\p{Nd}$/u;
-
-const isDigitAt = (text: string, at: number): boolean => {
-  const code = text.charCodeAt(at);
-  if (code < 128) {
-    return code >= 48 && code <= 57;
-  }
-  return DIGIT.test(String.fromCodePoint(text.codePointAt(at) as number));
-};
-
-/** Letters, digits, `_` and `-`: what a server's id and a tool's name are written with. */
-const isNameCode = (code: number): boolean =>
-  (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code === 95 || code === 45;
-
 /** The id of a reference, `id` or `id:version`. */
 function idOf(ref: string): string {
   const at = ref.lastIndexOf(':');
@@ -274,57 +259,26 @@ function idOf(ref: string): string {
 }
 
 /**
+ * `server.tool`, the server with or without its version. The server ends at
+ * the first dot, or at the one after its version; what follows is the tool,
+ * whatever it is written with.
+ */
+const SERVER_TOOL = /^([A-Za-z0-9_-]+)(?:\.|:\p{Nd}+(?:\.\p{Nd}+)*\.(?!\p{Nd}+(?:\.\p{Nd}+)*$))([^]+)$/u;
+/** A version at the end of a reference. */
+const VERSION = /:\p{Nd}+(?:\.\p{Nd}+)*$/u;
+
+/**
  * A tool reference as [server, tool]: `tavily.tavily_search`, the server with
  * or without its version (`mail:0.0.1.send_message`), or a tool id alone,
  * where the server is null.
  */
 export function splitRef(ref: string): [string | null, string] {
-  // A line break that ends the reference is not part of it, as Python's `$` reads it.
-  const end = ref.charCodeAt(ref.length - 1) === 10 ? ref.length - 1 : ref.length;
-  let at = 0;
-  while (at < end && isNameCode(ref.charCodeAt(at))) {
-    at++;
-  }
-  const server = at;
-  if (server > 0 && at < end) {
-    let read = true;
-    if (ref.charCodeAt(at) === 58) {
-      // The version: digits, then digits after each dot; the dot before the tool's name ends it.
-      at++;
-      let digits = 0;
-      for (;;) {
-        const from = at;
-        while (at < end && isDigitAt(ref, at)) {
-          at += ref.charCodeAt(at) >= 0xd800 && ref.charCodeAt(at) <= 0xdbff ? 2 : 1;
-        }
-        if (at === from) {
-          break;
-        }
-        digits++;
-        if (at < end && ref.charCodeAt(at) === 46 && at + 1 < end && isDigitAt(ref, at + 1)) {
-          at++;
-        } else {
-          break;
-        }
-      }
-      read = digits > 0;
-    }
-    if (read && at < end && ref.charCodeAt(at) === 46) {
-      const tool = at + 1;
-      const first = ref.charCodeAt(tool);
-      if (tool < end && isNameCode(first) && first !== 45 && !(first >= 48 && first <= 57)) {
-        at = tool + 1;
-        while (at < end && isNameCode(ref.charCodeAt(at))) {
-          at++;
-        }
-        if (at === end) {
-          return [ref.slice(0, server), ref.slice(tool, end)];
-        }
-      }
-    }
-  }
-  return [null, idOf(ref)];
+  const read = SERVER_TOOL.exec(ref);
+  return read === null ? [null, idOf(ref)] : [read[1] as string, read[2] as string];
 }
+
+/** Whether a reference that reads as no `server.tool` is written as one: its server cannot be checked. */
+const ofNoServer = (ref: string): boolean => ref.replace(VERSION, '').includes('.');
 
 /** A reference read once: its server (null for a tool id alone), its tool, and the two as they are compared. */
 type Ref = readonly [server: string | null, name: string, wanted: string];
@@ -658,6 +612,43 @@ function says(value: unknown): boolean {
   return stripped(String(value)) !== '';
 }
 
+const AN_ADDRESS = '[^\\s<>,;:"()\\[\\]\\\\@]+@[^\\s<>,;:"()\\[\\]\\\\@]+';
+/** One recipient, up to the next: an address, or a name and its address in angle brackets. */
+const RECIPIENT = new RegExp(
+  `[ \\t\\r\\n]*(?:(?:"[^"\\\\]*"[ \\t\\r\\n]*|[^"@<>,;()\\\\ \\t\\r\\n][^"@<>,;()\\\\]*)?<(${AN_ADDRESS})>|(${AN_ADDRESS}))?[ \\t\\r\\n]*(?:[,;]|$)`,
+  'y'
+);
+
+/**
+ * Whether every recipient an argument holds is of a domain. False for
+ * anything not read for sure: programs read a comment, a bracket left open or
+ * two addresses side by side each their own way.
+ */
+function allInside(value: unknown, domain: string): boolean {
+  if (!says(value)) {
+    return true;
+  }
+  for (const item of Array.isArray(value) ? (value as unknown[]) : [value]) {
+    if (typeof item !== 'string') {
+      return false;
+    }
+    let at = 0;
+    while (at < item.length) {
+      RECIPIENT.lastIndex = at;
+      const read = RECIPIENT.exec(item);
+      if (read === null) {
+        return false;
+      }
+      const address = read[1] ?? read[2];
+      if (address !== undefined && domainOf(address) !== domain) {
+        return false;
+      }
+      at = RECIPIENT.lastIndex;
+    }
+  }
+  return true;
+}
+
 function forwardsOut(forwarding: Forwarding | undefined, args: ToolArguments): boolean {
   if (forwarding === undefined || !says(own(args, forwarding.message))) {
     return false;
@@ -668,10 +659,8 @@ function forwardsOut(forwarding: Forwarding | undefined, args: ToolArguments): b
   }
   const domain = domainOf(home);
   for (const name of forwarding.recipients) {
-    for (const address of addresses(own(args, name))) {
-      if (domainOf(address) !== domain) {
-        return true;
-      }
+    if (!allInside(own(args, name), domain)) {
+      return true;
     }
   }
   return false;
@@ -681,8 +670,8 @@ function forwardsOut(forwarding: Forwarding | undefined, args: ToolArguments): b
  * Whether a call forwards a message to somebody outside the organization.
  *
  * The organization is the domain of the mailbox the call sends from. Fails
- * closed: a forward that does not say its mailbox is outside. A reply is not
- * a forward.
+ * closed: a forward that does not say its mailbox is outside, and so is one
+ * to recipients that cannot be read for sure. A reply is not a forward.
  */
 export function forwardsOutside(server: string, toolName: string, args: ToolArguments, tables: ActionTables): boolean {
   return forwardsOut(own(tables.forwarding, `${server}.${toolName}`), args);
@@ -848,8 +837,8 @@ function names(target: string, wanted: string): boolean {
   if (target === wanted) {
     return true;
   }
-  // Without a version and without a line break at its end, a target is already written as it is compared.
-  if (!target.includes(':') && target.charCodeAt(target.length - 1) !== 10) {
+  // Without a version, a target is already written as it is compared.
+  if (!target.includes(':')) {
     return false;
   }
   return refOf(target)[2] === wanted;
@@ -1081,6 +1070,9 @@ export function decisionFor(spec: RulesSpec, tool: string, tables: ActionTables,
         return new RuleDecision(LEAVE_TO_ME, wanted, acting, READ_ONLY);
       }
     }
+  } else if (ownTool === undefined && own(tables.backend, name) === undefined && ofNoServer(tool)) {
+    // It names a server no connection can be looked for.
+    return new RuleDecision(LEAVE_TO_ME, tool, classes, NOT_CONNECTED);
   }
   const rules = spec.rules;
   let found: number;

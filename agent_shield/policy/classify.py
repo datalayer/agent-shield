@@ -8,7 +8,7 @@ The classes: ``read``, ``search``, ``fetch`` → **read**; ``edit``, ``move`` �
 **write**; ``delete`` → **delete**; ``execute`` → **execute** — unless the command line
 runs a deleting family (``rm``, ``rmdir``, a destructive ``mv``, a truncating
 ``>``, ``git clean``, ``git reset --hard``, ``git checkout --``, ``find
--delete``), which is **delete** (``command_class``); ``think`` and
+-delete``: ``DELETING_COMMANDS``), which is **delete** (``command_class``); ``think`` and
 ``switch_mode`` → none (nothing to decide); ``other`` → **write**, because a
 kind the agent could not name fails closed.
 
@@ -19,6 +19,7 @@ from (``default.py``), so the classifier and the policy cannot drift.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from agent_shield.vocabulary import CLASS_STRICTNESS, ActionClass
 
@@ -64,7 +65,6 @@ PAP_TOOL_CLASSES: dict[str, ActionClass] = {
 }
 
 
-
 def strictest(classes: list[str] | tuple[str, ...]) -> ActionClass | None:
     """The class that asks the most, of several; ``None`` for none."""
     found = [cls for cls in CLASS_STRICTNESS if cls in classes]
@@ -104,7 +104,8 @@ FLAGGED_COMMANDS: dict[str, str] = {
         r"\b(?:pip3?|pipx|uv|npm|pnpm|yarn|bun|apt(?:-get)?|brew|cargo|gem|conda|mamba|go)"
         r"(?:\s+pip)?\s+(?:install|add|i|get)\b"
     ),
-    "git push": r"\bgit\b[^;&|]*\bpush\b",
+    # From the last `git` before it, so that a long line is read once.
+    "git push": r"\bgit\b(?:(?!\bgit\b)[^;&|])*\bpush\b",
 }
 
 _COMPILED = {name: re.compile(pattern) for name, pattern in FLAGGED_COMMANDS.items()}
@@ -120,32 +121,221 @@ def flagged(command: str) -> str | None:
 
 #: The shell commands that delete, by family: a command line that runs one is
 #: classed **delete**, not execute, so an application's rule on deleting holds
-#: it (an ``rm`` run by a harness's own shell tool was classed execute before,
-#: and a *leave it to me* on delete never saw it). Each a name the sentence
-#: uses and a regular expression on a command line — ``mv`` whenever it has a
-#: target (the engine cannot see whether something is there, so a move is taken
-#: as replacing it: fail closed), ``>`` only when it truncates a file (``>>``
+#: it. Each is the name the sentence uses. ``mv`` whenever it has a target (the
+#: engine cannot see whether something is there, so a move is taken as
+#: replacing it: fail closed), ``>`` only when it truncates a file (``>>``
 #: appends, ``2>&1`` and ``/dev/null`` write nothing).
-DELETING_COMMANDS: dict[str, str] = {
-    "rm": r"(?:^|[\s;&|(])rm\b",
-    "rmdir": r"(?:^|[\s;&|(])rmdir\b",
-    "mv (it replaces what is at its target)": r"(?:^|[\s;&|(])mv\s",
-    "a truncating redirection": r"(?<![>&\d])>(?!>)(?!&)\s*(?!/dev/null\b)\S",
-    "git clean": r"\bgit\b[^;&|]*\bclean\b",
-    "git reset --hard": r"\bgit\b[^;&|]*\breset\b[^;&|]*--hard\b",
-    "git checkout --": r"\bgit\b[^;&|]*\bcheckout\b[^;&|]*\s--(?:\s|$)",
-    "find -delete": r"\bfind\b[^;&|]*\s-delete\b",
-}
+DELETING_COMMANDS: tuple[str, ...] = (
+    "rm",
+    "rmdir",
+    "unlink",
+    "shred",
+    "truncate",
+    "mv (it replaces what is at its target)",
+    "a truncating redirection",
+    "git clean",
+    "git reset --hard",
+    "git checkout --",
+    "find -delete",
+    "a command quoted too many times to be read",
+)
+(
+    _RM,
+    _RMDIR,
+    _UNLINK,
+    _SHRED,
+    _TRUNCATE,
+    _MV,
+    _REDIRECTION,
+    _GIT_CLEAN,
+    _GIT_RESET,
+    _GIT_CHECKOUT,
+    _FIND,
+    _TOO_DEEP,
+) = DELETING_COMMANDS
 
-_DELETING = {name: re.compile(pattern) for name, pattern in DELETING_COMMANDS.items()}
+#: Programs that delete wherever their plain name stands: ``sh -c 'rm x'``, ``xargs rm``.
+_ANYWHERE = {"rm": _RM, "rmdir": _RMDIR, "mv": _MV}
+#: And where a command stands only, a path to them read too: ``grep truncate src`` deletes nothing.
+_AS_A_COMMAND = {**_ANYWHERE, "unlink": _UNLINK, "shred": _SHRED, "truncate": _TRUNCATE}
+#: After one of these, any word may be the command that is run.
+_RUNS_ANOTHER = frozenset(
+    "sudo doas su env command exec builtin xargs parallel nohup setsid time timeout nice ionice stdbuf busybox "
+    "watch eval if then else elif while until do ! -exec -execdir -ok -okdir".split()
+)
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+#: The options of ``git`` itself that stand before its command: alone, and with a value after them.
+_GIT_ALONE = frozenset(
+    "-p --paginate -P --no-pager --no-replace-objects --bare --literal-pathspecs --glob-pathspecs "
+    "--noglob-pathspecs --icase-pathspecs --no-optional-locks --no-lazy-fetch --no-advice".split()
+)
+_GIT_VALUED = frozenset("-C -c --git-dir --work-tree --namespace --super-prefix --config-env --attr-source".split())
+
+#: How many times over a command is read inside the quotes of another.
+_DEEPEST = 6
+_SEPARATORS = frozenset(";&|()`\n")
+#: A quoted text with none of these is one word and runs nothing.
+_A_COMMAND_INSIDE = re.compile(r"[\s;&|()<>`]")
+_READ_ALONE = re.compile(r"[\s;&|()`<>'\"\\]")
+
+
+def _commands(line: str) -> tuple[list[list[str]], list[str], bool]:  # noqa: C901
+    """What a command line runs, as a shell reads it, in one pass.
+
+    The words of each simple command; the quoted texts that may hold a command
+    of their own; and whether a redirection truncates a file.
+    """
+    commands: list[list[str]] = [[]]
+    quoted: list[str] = []
+    word: list[str] = []
+    started = truncates = target = False
+    index, end = 0, len(line)
+
+    def close() -> None:
+        nonlocal started, truncates, target
+        if started:
+            text = "".join(word)
+            if target:
+                truncates = truncates or text != "/dev/null"
+                target = False
+            else:
+                commands[-1].append(text)
+        word.clear()
+        started = False
+
+    while index < end:
+        character = line[index]
+        if character in "'\"":
+            if word and word[-1].endswith("$"):
+                # $'…' and $"…" are quotes too.
+                word[-1] = word[-1][:-1]
+            index += 1
+            inside: list[str] = []
+            while index < end and line[index] != character:
+                if character == '"' and line[index] == "\\" and index + 1 < end:
+                    index += 1
+                inside.append(line[index])
+                index += 1
+            text = "".join(inside)
+            if _A_COMMAND_INSIDE.search(text):
+                quoted.append(text)
+            word.append(text)
+            started = True
+        elif character == "\\":
+            index += 1
+            if index < end and line[index] != "\n":
+                word.append(line[index])
+                started = True
+        elif character in _SEPARATORS:
+            close()
+            truncates = truncates or target  # `>(…)`: what is written to is not read here.
+            target = False
+            commands.append([])
+        elif character == "<":
+            close()
+        elif character == ">":
+            close()
+            if line.startswith(">>", index):
+                index += 1
+            else:
+                if line.startswith((">|", ">&"), index):
+                    index += 1
+                    # `>&1` and `>&-` name a stream, not a file.
+                    if line[index] == "&" and index + 1 < end and (line[index + 1].isdigit() or line[index + 1] == "-"):
+                        index += 2
+                        continue
+                target = True
+        elif character.isspace():
+            close()
+        else:
+            # Everything up to the next character one of the cases above reads.
+            start, index = index, (run.start() if (run := _READ_ALONE.search(line, index)) else end)
+            word.append(line[start:index])
+            started = True
+            continue
+        index += 1
+    close()
+    return commands, quoted, truncates or target
+
+
+def _last(words: list[str], wanted: Callable[[str], bool]) -> int:
+    """Where the last word of a kind stands, -1 when none does."""
+    return next((at for at in range(len(words) - 1, -1, -1) if wanted(words[at])), -1)
+
+
+def _git_command(words: list[str], index: int) -> list[int]:
+    """Where the command ``git`` is given may stand, from the word after it."""
+    found: list[int] = []
+    wanted = 1
+    while index < len(words) and len(found) < wanted:
+        option = words[index]
+        if not option.startswith("-"):
+            found.append(index)
+        elif option in _GIT_VALUED:
+            index += 1
+        elif option not in _GIT_ALONE and "=" not in option:
+            # An option not known here may take a value: the command is this word or the next.
+            wanted = 2
+        index += 1
+    return found
+
+
+def _command_deletes(words: list[str]) -> str | None:
+    """The family one simple command is of, or ``None``."""
+    # Looked for once: `git reset git reset …` is read in one pass too.
+    hard = _last(words, lambda word: len(word) > 3 and "--hard".startswith(word))
+    dashes = _last(words, lambda word: word == "--")
+    delete = _last(words, lambda word: word == "-delete")
+    runs, another = True, False
+    for index, written in enumerate(words):
+        braced = written.startswith("{")
+        # `{rm,-rf,x}` is three words, and `rm$IFS` is `rm` and a blank.
+        for word in written.strip("{}").split(",") if braced else (written,):
+            name = word.partition("$")[0]
+            family = _ANYWHERE.get(name) or (_AS_A_COMMAND.get(name.rpartition("/")[2]) if runs else None)
+            if family is not None and (family != _MV or braced or name != word or index + 1 < len(words)):
+                return family
+        program = written.rpartition("/")[2]
+        if program == "git":
+            for at in _git_command(words, index + 1):
+                if words[at] == "clean":
+                    return _GIT_CLEAN
+                if words[at] == "reset" and hard > at:
+                    return _GIT_RESET
+                if words[at] == "checkout" and dashes > at:
+                    return _GIT_CHECKOUT
+        elif program == "find" and delete > index:
+            return _FIND
+        another = another or program in _RUNS_ANOTHER
+        runs = another or (runs and _ASSIGNMENT.match(written) is not None)
+    return None
 
 
 def deleting(command: str) -> str | None:
-    """The name of the first deleting family a command line runs, or ``None``."""
-    for name, pattern in _DELETING.items():
-        if pattern.search(command):
-            return name
-    return None
+    """The name of the first deleting family a command line runs, or ``None``.
+
+    Read as a shell reads it, in time that grows with its length alone: its
+    words, what its quotes hold read again as a command line. What a command
+    only names at run time (a variable, an alias, a script's own text) is not
+    seen here.
+    """
+    lines = [command]
+    for _ in range(_DEEPEST):
+        inside: list[str] = []
+        for line in lines:
+            commands, quoted, truncates = _commands(line)
+            for words in commands:
+                family = _command_deletes(words)
+                if family is not None:
+                    return family
+            if truncates:
+                return _REDIRECTION
+            inside.extend(quoted)
+        if not inside:
+            return None
+        lines = inside
+    return _TOO_DEEP
 
 
 def command_class(command: str | None, default: ActionClass | None = "execute") -> ActionClass | None:

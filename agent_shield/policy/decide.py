@@ -50,6 +50,7 @@ none and a dogwood set needs one).
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Container, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -365,7 +366,7 @@ def _host_allowed(host: str, allowed: Sequence[str]) -> bool:
 
 def _company_of(host: str, companies: Sequence[str]) -> str | None:
     host = host.lower()
-    for company in map(_as_listed, companies):
+    for company in map(_company_listed, companies):
         if company and (host == company or host.endswith("." + company)):
             return company
     return None
@@ -390,7 +391,9 @@ _HOST = re.compile(r"[a-z0-9._-]+|[0-9a-f:.]+")
 #: A last label a browser reads as the end of an IPv4 address, whatever comes before.
 _A_NUMBER = re.compile(r"[0-9]+|0x[0-9a-f]*")
 #: An address of the web, however it is written: it opens a host even where none can be read.
-_OF_THE_WEB = re.compile(r"\s*(?:(?:https?|wss?|ftp):|[\\/]{2})", re.IGNORECASE)
+_OF_THE_WEB = re.compile(r"(?:(?:view-source|blob|filesystem):)*(?:(?:https?|wss?|ftp):|[\\/]{2})", re.IGNORECASE)
+#: What a browser drops of an address before it reads the scheme.
+_DROPPED = re.compile(r"[\x00-\x20\x7f]")
 
 
 def host_of(address: str) -> str | None:
@@ -434,8 +437,23 @@ def _canonical(host: str) -> str | None:
 
 def _as_listed(entry: str) -> str:
     """A host of a list or of the companies, to compare with :func:`host_of`'s."""
-    entry = entry.lower().strip().removesuffix(".")
+    entry = _in_ascii(entry.lower().strip()).removesuffix(".")
     return _canonical(entry.removeprefix("[").removesuffix("]")) or entry
+
+
+def _in_ascii(host: str) -> str:
+    """A host as an address of the web says it: each label outside ASCII in its ``xn--`` form."""
+    if host.isascii():
+        return host
+    labels = unicodedata.normalize("NFKC", host).lower().replace("\u3002", ".").split(".")
+    return ".".join(each if each.isascii() else "xn--" + each.encode("punycode").decode("ascii") for each in labels)
+
+
+def _company_listed(company: str) -> str:
+    """The host of a company, listed by its host or by its address: a company is held whatever its port or page."""
+    host = re.sub(r"^(?:[a-z][a-z0-9+.-]*:)?//", "", company.lower().strip())
+    host = re.split(r"[/?#]", host, maxsplit=1)[0].rpartition("@")[2]
+    return _as_listed(host if host.count(":") > 1 and not host.startswith("[") else re.sub(r":[0-9]*$", "", host))
 
 
 def _address(action: Action) -> tuple[bool, str | None]:
@@ -582,7 +600,7 @@ def _beside_a_company(action: Action, found: Decision | None) -> Decision | None
     if found is not None and found.verdict == "deny":
         return found
     address = action.url or action.opens
-    if address is not None and _OF_THE_WEB.match(address):
+    if address is not None and _OF_THE_WEB.match(_DROPPED.sub("", address)):
         return Decision(
             verdict="deny",
             decided_by="network",

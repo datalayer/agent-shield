@@ -158,8 +158,13 @@ READ = "read"
 #: needs no rule; anything that acts waits for a person: never `do_it`.
 DEFAULT_BEHAVIOURS: dict[str, str] = {item: DO_IT if item == READ else ASK_FIRST for item in ACTION_CLASSES}
 
-#: `server.tool`, the server with or without its version.
-_SERVER_TOOL = re.compile(r"^(?P<server>[A-Za-z0-9_-]+)(?::\d+(?:\.\d+)*)?\.(?P<tool>[A-Za-z_][A-Za-z0-9_-]*)$")
+#: `server.tool`, the server with or without its version. The server ends at the first dot, or at the
+#: one after its version; what follows is the tool, whatever it is written with.
+_SERVER_TOOL = re.compile(
+    r"(?P<server>[A-Za-z0-9_-]+)(?:\.|:\d+(?:\.\d+)*\.(?!\d+(?:\.\d+)*\Z))(?P<tool>.+)", re.DOTALL
+)
+#: A version at the end of a reference.
+_VERSION = re.compile(r":\d+(?:\.\d+)*\Z")
 
 
 def _id_of(ref: str) -> str:
@@ -170,10 +175,15 @@ def _id_of(ref: str) -> str:
 
 def split_ref(ref: str) -> tuple[str | None, str]:
     """A tool reference as (server, tool): `tavily.tavily_search`, or a tool id alone."""
-    matched = _SERVER_TOOL.match(str(ref))
+    matched = _SERVER_TOOL.fullmatch(str(ref))
     if matched is not None:
         return matched.group("server"), matched.group("tool")
     return None, _id_of(str(ref))
+
+
+def _of_no_server(ref: str) -> bool:
+    """Whether a reference that reads as no `server.tool` is written as one: its server cannot be checked."""
+    return "." in _VERSION.sub("", str(ref))
 
 
 def is_pattern(name: str) -> bool:
@@ -290,6 +300,39 @@ def addresses(value: Any) -> list[str]:
     return [address.strip().lower() for _, address in getaddresses(words) if "@" in address]
 
 
+_AN_ADDRESS = r"[^\s<>,;:\"()\[\]\\@]+@[^\s<>,;:\"()\[\]\\@]+"
+#: One recipient, up to the next: an address, or a name and its address in angle brackets.
+_RECIPIENT = re.compile(
+    r"[ \t\r\n]*(?:"
+    rf"(?:\"[^\"\\]*\"[ \t\r\n]*|[^\"@<>,;()\\ \t\r\n][^\"@<>,;()\\]*)?<(?P<named>{_AN_ADDRESS})>"
+    rf"|(?P<alone>{_AN_ADDRESS})"
+    r")?[ \t\r\n]*(?:[,;]|\Z)"
+)
+
+
+def _all_inside(value: Any, home: str) -> bool:
+    """Whether every recipient an argument holds is of the domain `home`.
+
+    False for anything not read for sure: programs read a comment, a bracket
+    left open or two addresses side by side each their own way.
+    """
+    if not value:
+        return True
+    for item in value if isinstance(value, (list, tuple)) else [value]:
+        if not isinstance(item, str):
+            return False
+        at = 0
+        while at < len(item):
+            read = _RECIPIENT.match(item, at)
+            if read is None:
+                return False
+            address = read.group("named") or read.group("alone")
+            if address is not None and domain_of(address) != home:
+                return False
+            at = read.end()
+    return True
+
+
 def domain_of(address: str) -> str:
     """The domain of a mail address, in lower case."""
     return address.rpartition("@")[2].strip().lower()
@@ -299,8 +342,8 @@ def forwards_outside(server: str, tool_name: str, arguments: Mapping[str, Any], 
     """Whether a call forwards a message to somebody outside the organization.
 
     The organization is the domain of the mailbox the call sends from. Fails
-    closed: a forward that does not say its mailbox is outside. A reply is
-    not a forward.
+    closed: a forward that does not say its mailbox is outside, and so is one
+    to recipients that cannot be read for sure. A reply is not a forward.
     """
     forwarding = tables.forwarding.get((server, tool_name))
     if forwarding is None or not str(arguments.get(forwarding.message) or "").strip():
@@ -308,8 +351,8 @@ def forwards_outside(server: str, tool_name: str, arguments: Mapping[str, Any], 
     home = addresses(arguments.get(forwarding.mailbox))
     if not home:
         return True
-    recipients = [address for name in forwarding.recipients for address in addresses(arguments.get(name))]
-    return any(domain_of(address) != domain_of(home[0]) for address in recipients)
+    domain = domain_of(home[0])
+    return not all(_all_inside(arguments.get(name), domain) for name in forwarding.recipients)
 
 
 def classes_of(ref: str, arguments: Mapping[str, Any] | None = None, *, tables: ActionTables) -> list[str]:
@@ -590,6 +633,9 @@ def decision_for(  # noqa: C901
             # A tool nobody classed is taken to write, as `gives` takes it: no rule names it past the ceiling.
             acting = tuple(item for item in possible if item != READ)
             return RuleDecision(LEAVE_TO_ME, wanted, acting, READ_ONLY)
+    elif own_tool is None and name not in tables.backend and _of_no_server(tool):
+        # It names a server no connection can be looked for.
+        return RuleDecision(LEAVE_TO_ME, str(tool), doing, NOT_CONNECTED)
 
     def decided(items: Sequence[str]) -> list[tuple[str, str]]:
         """The behaviour for each class, with the rule that says it."""

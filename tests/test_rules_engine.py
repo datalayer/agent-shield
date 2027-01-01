@@ -157,6 +157,22 @@ def test_classes_are_read_by_reference() -> None:
     assert classes_of("send-mail:0.0.1", tables=TABLES) == ["send"]
     assert split_ref("send-mail") == (None, "send-mail")
     assert split_ref("mail:1.2.send_message") == ("mail", "send_message")
+    # The server ends at the first dot: a tool is named as its server names it.
+    for ref, read in {
+        "mail:1.2": (None, "mail"),
+        "mail:1.2.3.get_a": ("mail", "get_a"),
+        "mail:1..get_a": ("mail", ".get_a"),
+        "mail:.get_a": (None, "mail"),
+        "mail:٣.get_a": ("mail", "get_a"),
+        "mail.9lives": ("mail", "9lives"),
+        "mail.-x": ("mail", "-x"),
+        "mail.get_a.b": ("mail", "get_a.b"),
+        "mail.files/read": ("mail", "files/read"),
+        ".get_a": (None, ".get_a"),
+        "mail.": (None, "mail."),
+        "mail.get_a\n": ("mail", "get_a\n"),
+    }.items():
+        assert split_ref(ref) == read
     assert signs_of("mail.send_message", tables=TABLES) == "body"
     assert signs_of("mail.search_messages", tables=TABLES) == ""
     assert signs_of("current-time", tables=TABLES) == ""

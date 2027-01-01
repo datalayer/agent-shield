@@ -13,7 +13,9 @@
   break. Quotes are read as a shell reads them — what is inside single quotes
   is one word as written, inside double quotes too, where ``$``, a backquote,
   a backslash and ``!`` are refused. An unquoted ``*`` or ``?`` stands only in
-  a path, and never in a name that starts with a dot (``.*`` is also ``..``);
+  a path, never in a name that starts with a dot (``.*`` is also ``..``), nor
+  first in a word of a program with an option that writes or runs
+  (``find ?delete`` is also the file named ``-delete``; ``./*`` is no option);
 - **every option is one the list knows** for that program, with a value of
   the kind it takes. An option that writes a file, runs a program or reads a
   list of files from elsewhere is in no list (``tree -o``, ``find -exec``,
@@ -330,6 +332,9 @@ READING_PROGRAMS: Mapping[str, Reading] = {
     ),
 }
 
+#: The programs of the list with an option that writes, deletes or runs: a file's own name may be one.
+ACTING_BY_OPTION = frozenset({"find", "tree", "file"})
+
 #: What ``find`` is understood to be asked: each with the kind of its value, ``None`` when it takes none.
 #: Nothing that runs, deletes or writes a file is here.
 READING_FIND: Mapping[str, str | None] = {
@@ -387,6 +392,8 @@ def reads_only(command: str | None) -> bool:
     name = words[0]
     if name.quoted or name.wild:
         return False
+    if name.text in ACTING_BY_OPTION and any(0 in word.wild for word in words):
+        return False
     if name.text == "find":
         return _find(words[1:])
     program = READING_PROGRAMS.get(name.text)
@@ -406,6 +413,7 @@ def command_matches(pattern: str, command: str) -> bool:
 
 
 __all__ = [
+    "ACTING_BY_OPTION",
     "NUMBER",
     "PATH",
     "READING_FIND",
