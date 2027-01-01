@@ -59,8 +59,6 @@ def text_of(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-#: Between two names: nothing a check looks for runs over it.
-_BETWEEN_NAMES = " | "
 #: What holds no field, known from its type alone.
 _HOLDS_NO_NAME = frozenset({str, int, float, bool, type(None)})
 
@@ -85,8 +83,7 @@ def texts_of(value: Any) -> tuple[str, ...]:
     """
     if isinstance(value, str):
         return (value,) if value else ()
-    texts = (text_of(value), _BETWEEN_NAMES.join(map(str, _names_in(value, {}))))
-    return tuple(text for text in texts if text)
+    return tuple(text for text in (text_of(value), *map(str, _names_in(value, {}))) if text)
 
 
 def _whole(value: Any) -> str:

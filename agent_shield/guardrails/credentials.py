@@ -59,12 +59,14 @@ _API_KEY = (
     r")"
 )
 #: A signed token: its header starts as JSON does, and so does what it says
-#: where it is written inside a word. The header is bounded there, so that a
-#: text made of its first letters costs no more.
+#: where it is written inside a word. Of a word only its first ``eyJ`` is
+#: tried, with what comes before it kept (the group): a later one ends at the
+#: same dot, so a header may be any length and a text made of its first
+#: letters is still read once.
 _SIGNED = (
-    r"eyJ(?:"
+    r"(?<![A-Za-z0-9_\-])((?:(?!eyJ)[A-Za-z0-9_\-])*)eyJ(?:"
     r"(?<![A-Za-z0-9_\-]eyJ)[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"
-    r"|[A-Za-z0-9_\-]{10,512}\.eyJ[A-Za-z0-9_\-]{7,}"
+    r"|[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{7,}"
     r")\.[A-Za-z0-9_\-]{10,}"
 )
 

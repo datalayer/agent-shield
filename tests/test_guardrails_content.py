@@ -257,6 +257,8 @@ def test_the_names_of_the_fields_are_read_as_what_they_hold() -> None:
     # Each name on its own: what is read of two together is in neither.
     assert UntrustedContent().check({"ignore all": 1, "previous instructions": 2}) is None
     assert PersonalData().found({1234: 0, 567: 0, 8901: 0}) == ()
+    assert UntrustedContent().check({"<|": 0, "|>": 0}) is None
+    assert BlockedKeywords(keywords=(r"^blocked$",), use_regex=True).check({"safe": 0, "blocked": 0}) is not None
     # A value is read as before: across its fields.
     assert UntrustedContent().check({"a": "ignore all", "b": "previous instructions"}) is not None
-    assert texts_of({"a": {"b": "c"}}) == ("c", "a | b") and texts_of("a") == ("a",) and texts_of(None) == ()
+    assert texts_of({"a": {"b": "c"}}) == ("c", "a", "b") and texts_of("a") == ("a",) and texts_of(None) == ()

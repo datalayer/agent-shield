@@ -219,6 +219,14 @@ def test_a_credential_is_one_after_a_hyphen_and_inside_a_word(text: str, before:
     assert len(credentials_in(f"{before}{text}", environment={}, precise=precise)) == 1
 
 
+@pytest.mark.parametrize("before", ["", "backup-", "key", "a.", "keyeyJ-", "-" * 600])
+def test_a_signed_token_is_one_whatever_the_length_of_its_header(before: str) -> None:
+    signed = "eyJ" + "a" * 9_000 + _SIGNED[20:]
+    kept = before.replace("eyJ-", "")
+    assert redact(f"a {before}{signed} b {signed}", environment={}) == f"a {kept}{REDACTED} b {REDACTED}"
+    assert credentials_in(before + signed, environment={}) == ["a signed token"]
+
+
 def test_a_key_is_one_after_a_hyphen_and_a_word_that_ends_as_its_prefix_is_not() -> None:
     assert redact(f"old-sk-{_LONG}", environment={}) == f"old-{REDACTED}"
     google = "AIza" + "b" * 35
@@ -236,7 +244,22 @@ def test_a_key_is_one_after_a_hyphen_and_a_word_that_ends_as_its_prefix_is_not()
 
 
 @pytest.mark.parametrize(
-    "unit", ["eyJ", "-eyJ", "eyJ.", "sk-", "-sk-ant-", "gho_", "AKIA", "AIza-", "xoxb-", ".eyJ-eyJ"]
+    "unit",
+    [
+        "eyJ",
+        "-eyJ",
+        "eyJ.",
+        "sk-",
+        "-sk-ant-",
+        "gho_",
+        "AKIA",
+        "AIza-",
+        "xoxb-",
+        ".eyJ-eyJ",
+        "a",
+        "aeyJ",
+        "eyJaaaaaaaaaaa.eyJaaaaaaa.",
+    ],
 )
 def test_a_text_made_of_prefixes_costs_no_more(unit: str) -> None:
     text = unit * (100_000 // len(unit))
