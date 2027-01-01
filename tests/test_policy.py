@@ -348,6 +348,11 @@ def test_every_deleting_family_is_named_for_the_sentence():
         "{a,",
         "\\",
         "git pus",
+        '"$(echo "a b")" ',
+        "$(",
+        "(",
+        "{ echo a; } | ",
+        "sh -c ls;",
     ],
 )
 def test_a_long_command_is_read_in_one_pass(unit):

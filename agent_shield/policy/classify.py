@@ -519,6 +519,7 @@ def deleting(command: str) -> str | None:
             read = _commands(line)
             commands = read.commands
             texts = [_takes_text(words) for words in commands]
+            runners = [_runs_a_text(words) for words in commands]
             given, sent = any(map(_runs_what_it_is_given, commands)), read.sent()
             # Whether what each prints is run: it reaches a command that runs what it is given, or names one.
             run = [
@@ -540,7 +541,7 @@ def deleting(command: str) -> str | None:
                 # A part of it the shell runs (`sh -c "$(…)"`) gives a text that is run in its turn.
                 (
                     text,
-                    runs and (not commands[at] or (run[at] if texts[at] else _runs_a_text(commands[at]))),
+                    runs and (not commands[at] or (run[at] if texts[at] else runners[at])),
                     run[at] or not texts[at],
                 )
                 for at, text, runs in read.quoted
