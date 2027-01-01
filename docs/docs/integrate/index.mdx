@@ -222,7 +222,7 @@ The engine owns no catalogue: the host passes `ActionTables(servers, backend, fo
 | `agent_shield.rules.advance` | `AdvanceApproval`, `covers`, `covering`, `recipients_of` |
 | `agent_shield.rules.switches` | `ConversationSwitches`, `Offered`, `switched_off`, `must_ask`, `skill_off`, `enabled_tools` |
 
-Of two rules on one class, the **first** written is the one read: by `decision_for`, by `tool_behaviours` and by the policy `rules_policy` builds. A tool nobody classed is left to the person; on a connection that only reads it stays so even when a rule names it.
+Of several rules on one class, or on one tool, the **strictest** is the one read, wherever it is written: by `decision_for`, by `tool_behaviours` and by the policy `rules_policy` builds. Of two as strict, the first. A rule that names a tool still speaks in place of the rule on its class. A tool nobody classed is left to the person; on a connection that only reads it stays so even when a rule names it.
 
 `rules_policy(spec, lent)` reads the rule on reading into commands as well: a command line that **only reads the workspace** is decided as reading is. It does so only when the agent has no rule of its own on `execute`; with one, that rule decides every command. Whether a command only reads is decided by `agent_shield.policy.reading.reads_only(command)`, from its words: one program of a short list, every option one the list knows for that program, every path inside the workspace (not absolute, no `..`, no `~`, quoted or not), nothing a shell would expand, chain or redirect. Anything not understood is not a reading command. The check reads the words alone: it resolves no link.
 

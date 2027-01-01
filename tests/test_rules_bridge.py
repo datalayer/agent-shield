@@ -71,10 +71,21 @@ def test_no_rule_on_a_class_and_nothing_lent_is_no_policy() -> None:
     assert lent is not None and lent.rules == [] and lent.mcp.allow == ["mail"]
 
 
-def test_the_first_rule_on_a_class_is_the_one_read() -> None:
+def test_the_strictest_rule_on_a_class_is_the_one_read() -> None:
     policy = rules_policy(spec(rules=[rule(["send"], "leave_to_me"), rule(["send", "buy"], "do_it")]))
     assert policy is not None
     assert [(r.classes, r.decision) for r in policy.rules] == [(["send"], "deny"), (["buy"], "allow")]
+    # Wherever it is written: one rule a class, in the order of the Rules.
+    last = rules_policy(
+        spec(rules=[rule(["read", "send", "buy"], "do_it"), rule(["send"], "leave_to_me"), rule(["read"], "ask_first")])
+    )
+    assert last is not None
+    assert [(r.classes, r.decision, bool(r.commands)) for r in last.rules] == [
+        (["execute"], "ask", True),
+        (["buy"], "allow", False),
+        (["send"], "deny", False),
+        (["read"], "ask", False),
+    ]
 
 
 def test_a_rule_on_reading_decides_a_command_that_only_reads() -> None:

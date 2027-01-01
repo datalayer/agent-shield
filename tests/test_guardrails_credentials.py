@@ -197,6 +197,54 @@ def test_what_looks_like_a_credential_is_redacted_whole_and_named(text: str, kin
     assert credentials_in({"nested": [text]}) == [kind]
 
 
+_LONG = "0123456789abcdefghijklmnopqrstuvwxyzABCD"
+_SIGNED = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "AKIAIOSFODNN7EXAMPLE",
+        SHAPED,
+        "xoxb-1234567890-abcdefghij",
+        "sk-ant-api03-" + _LONG,
+        "sk-proj-" + _LONG,
+        _SIGNED,
+    ],
+)
+@pytest.mark.parametrize("before", ["backup-", "key_", "key"])
+@pytest.mark.parametrize("precise", [False, True])
+def test_a_credential_is_one_after_a_hyphen_and_inside_a_word(text: str, before: str, precise: bool) -> None:
+    assert redact(f"a {before}{text} b", environment={}, precise=precise) == f"a {before}{REDACTED} b"
+    assert len(credentials_in(f"{before}{text}", environment={}, precise=precise)) == 1
+
+
+def test_a_key_is_one_after_a_hyphen_and_a_word_that_ends_as_its_prefix_is_not() -> None:
+    assert redact(f"old-sk-{_LONG}", environment={}) == f"old-{REDACTED}"
+    google = "AIza" + "b" * 35
+    for text, expected in (
+        (f"{google}-old", f"{REDACTED}-old"),
+        (f"old-{google}", f"old-{REDACTED}"),
+        # Four letters that a picture in base64 holds now and then.
+        (f"x{google}", f"x{google}"),
+        (f"task-{_LONG}", f"task-{_LONG}"),
+        ("task-proj-0123456789abcdefghij", "task-proj-0123456789abcdefghij"),
+        ("op-sk-0123456789abcdefghij", "op-sk-0123456789abcdefghij"),
+        ("highs_of0123456789abcdefgh", "highs_of0123456789abcdefgh"),
+    ):
+        assert redact(text, environment={}) == expected
+
+
+@pytest.mark.parametrize(
+    "unit", ["eyJ", "-eyJ", "eyJ.", "sk-", "-sk-ant-", "gho_", "AKIA", "AIza-", "xoxb-", ".eyJ-eyJ"]
+)
+def test_a_text_made_of_prefixes_costs_no_more(unit: str) -> None:
+    text = unit * (100_000 // len(unit))
+    started = time.perf_counter()
+    redact(text, environment={})
+    assert time.perf_counter() - started < 2
+
+
 def test_a_private_key_cut_short_is_redacted_to_the_end() -> None:
     cut = "before -----BEGIN PRIVATE KEY-----\nMIIEow cut short, and what follows"
     assert redact(cut, environment={}) == f"before {REDACTED}"

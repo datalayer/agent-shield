@@ -29,6 +29,7 @@ from agent_shield.rules import (
     is_pattern,
     is_read_only,
     matches,
+    rule_on_tool,
     signs_of,
     split_ref,
     strictest,
@@ -69,15 +70,25 @@ def test_the_behaviour_is_the_decisions_with_what_a_call_does_besides() -> None:
 
 
 @pytest.mark.parametrize("case", CASES["tool_behaviours"], ids=lambda c: f"{c['spec']}:{c['tool']}")
-def test_a_tool_classed_by_a_pattern_is_reported_by_the_first_rule_on_its_class(case: dict) -> None:
+def test_a_tool_classed_by_a_pattern_is_reported_by_the_strictest_rule_on_its_class(case: dict) -> None:
     assert tool_behaviours(SPECS[case["spec"]], tables=TABLES)[case["tool"]] == case["behaviour"]
 
 
-def test_the_first_rule_on_a_class_is_the_one_read() -> None:
+def test_the_strictest_rule_on_a_class_is_the_one_read() -> None:
     first = spec(rules=[rule(["send"], "leave_to_me"), rule(["send"], "do_it")])
     assert behaviour_for(first, "mail.send_message", tables=TABLES) == "leave_to_me"
     other = spec(rules=[rule(["send"], "do_it"), rule(["send"], "leave_to_me")])
-    assert behaviour_for(other, "mail.send_message", tables=TABLES) == "do_it"
+    assert behaviour_for(other, "mail.send_message", tables=TABLES) == "leave_to_me"
+
+
+def test_the_strictest_rule_that_names_a_tool_is_the_one_read() -> None:
+    send = "mail.send_message"
+    named = spec(rules=[rule([send], "do_it"), rule(["mail:0.0.1.send_message"], "ask_first")])
+    assert behaviour_for(named, send, tables=TABLES) == "ask_first"
+    assert rule_on_tool(named, send) == ("ask_first", named.rules[1].action)
+    # A rule that names the tool still speaks in place of the rule on its class, a stricter one too.
+    both = spec(rules=[rule([send], "do_it"), rule(["send"], "leave_to_me")])
+    assert behaviour_for(both, send, tables=TABLES) == "do_it"
 
 
 def test_a_tool_nobody_classed_is_not_given_nor_called_on_a_connection_that_only_reads() -> None:

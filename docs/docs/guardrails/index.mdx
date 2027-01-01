@@ -21,9 +21,13 @@ redact("curl -H 'Authorization: Bearer abcdefghijkl'")   # "curl -H 'Authorizati
 credentials_in({"note": "ghp_…"})                        # ["a GitHub token"]
 ```
 
+A credential's prefix is read wherever it is written, after a hyphen or inside a word too (`backup-AKIA…`, `keyghp_…`). `sk-` is read there only in the forms and at the lengths keys have: a random id, or a word such as `task-…`, holds it too.
+
 What is written to a log is redacted by every shape. In front of a model, say `redact(text, precise=True)`: the secrets held and the shapes that are a credential's own (a key's prefix, a key block, a signed token), not the two that read what follows a word (`Bearer …`, `token = …`), which source code and documentation say too.
 
 ## Content
+
+The names of a value's fields are read as well as what they hold, each on its own: instructions in a field's name are found as those in its value.
 
 Each check is made once — its patterns are compiled then, and a pattern that cannot be read is refused then, in a sentence — and asked with `check(value)`. It answers `None`, or a `Finding`: the check's name, what was found by name, and a sentence. A finding never repeats a credential or a person's data.
 

@@ -74,6 +74,8 @@ The history also holds a count: its last 10,000 events, about 5,000 calls decide
 
 And it holds a size. A call's arguments and its output are held whole up to 4,096 characters. Above that, each string longer than 256 characters (and each list that holds one) is held as its digest, and arguments still too large as one digest. A predicate that reads a field held as a digest — `input.content` of a large write — cannot be decided: the Shield refuses the call in a sentence that names the field and the earlier call, rather than read the field as absent, which could permit what the whole would forbid. The other fields of that event are read as before, and so is the request being decided, whatever it weighs. The refusals stop once the event is further back than the set reads.
 
+What a predicate reads of a file call is its input. A tool that takes a list of files has the whole list there, as one field: `input.paths` is compared as a set, not file by file. Files an agent names only beside the input (the locations and the diffs of an ACP message) are not in the history. They are in the decision itself: a call is decided on every file it names, and the strictest answer is the one it gets.
+
 An enforced deny wins over any rule. In `log_only` mode, the decision's `temporal` field records what the set would have refused, and the rules decide as usual.
 
 ### The grammar the Shield reads

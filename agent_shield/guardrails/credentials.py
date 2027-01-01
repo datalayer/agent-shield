@@ -42,10 +42,31 @@ HELD = "a stored secret"
 #: them would redact every word that matches.
 MIN_SECRET_LENGTH = 8
 
-#: A credential's prefix starts a token, never the middle of an identifier: a
-#: random id such as a PAP operation's (``…-sk-…``) is not a key, and redacting
-#: it lost the operation from the record now and then.
-_START = r"(?<![A-Za-z0-9_\-])"
+#: Most prefixes are a credential's own wherever they are written: after a
+#: hyphen (``backup-AKIA…``), or inside a word (``keyAKIA…``). ``sk-`` is not:
+#: a random id such as a PAP operation's (``…-sk-…``) or a ``task-…`` holds it,
+#: and redacting it lost the operation from the record now and then. There, and
+#: for a token shorter than its service makes, the prefix has to start a token.
+#:
+#: An API key: starting one, any length a test key has; after a hyphen or an
+#: underscore, the length keys have; inside a word, what only a key holds.
+_API_KEY = (
+    r"sk-(?:"
+    r"(?<![A-Za-z0-9_\-]sk-)(?:ant-[A-Za-z0-9_\-]{8,}|[A-Za-z0-9_\-]{16,})"
+    r"|(?<![A-Za-z0-9]sk-)(?:(?:ant|proj)-[A-Za-z0-9_\-]{20,}|[A-Za-z0-9_\-]{32,})"
+    r"|ant-[a-z]{3,8}[0-9]{2}-[A-Za-z0-9_\-]{20,}"
+    r"|proj-[A-Za-z0-9_\-]{40,}"
+    r")"
+)
+#: A signed token: its header starts as JSON does, and so does what it says
+#: where it is written inside a word. The header is bounded there, so that a
+#: text made of its first letters costs no more.
+_SIGNED = (
+    r"eyJ(?:"
+    r"(?<![A-Za-z0-9_\-]eyJ)[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"
+    r"|[A-Za-z0-9_\-]{10,512}\.eyJ[A-Za-z0-9_\-]{7,}"
+    r")\.[A-Za-z0-9_\-]{10,}"
+)
 
 
 class Shape(NamedTuple):
@@ -73,21 +94,17 @@ SHAPES: tuple[Shape, ...] = (
         ),
         ("PRIVATE KEY-----",),
     ),
-    Shape("an API key", re.compile(_START + r"sk-ant-[A-Za-z0-9_\-]{8,}"), ("sk-ant-",)),
-    Shape("an API key", re.compile(_START + r"sk-[A-Za-z0-9_\-]{16,}"), ("sk-",)),
-    Shape("an AWS access key", re.compile(_START + r"(?:AKIA|ASIA)[0-9A-Z]{16}\b"), ("AKIA", "ASIA")),
+    Shape("an API key", re.compile(_API_KEY), ("sk-",)),
+    Shape("an AWS access key", re.compile(r"A(?:KI|SI)A[0-9A-Z]{16}"), ("AKIA", "ASIA")),
     Shape(
         "a GitHub token",
-        re.compile(_START + r"gh[pousr]_[A-Za-z0-9]{16,}\b"),
+        re.compile(r"gh[pousr]_(?:[A-Za-z0-9]{36,}|(?<![A-Za-z0-9_\-]gh[pousr]_)[A-Za-z0-9]{16,}\b)"),
         ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
     ),
-    Shape("a Slack token", re.compile(_START + r"xox[abposr]-[A-Za-z0-9\-]{10,}"), ("xox",)),
-    Shape("a Google API key", re.compile(_START + r"AIza[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_\-])"), ("AIza",)),
-    Shape(
-        "a signed token",
-        re.compile(_START + r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
-        ("eyJ",),
-    ),
+    Shape("a Slack token", re.compile(r"xox[abposr]-[A-Za-z0-9\-]{10,}"), ("xox",)),
+    # Not inside a word: four letters that a picture in base64 holds now and then.
+    Shape("a Google API key", re.compile(r"AIza(?<![A-Za-z0-9_]AIza)[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_])"), ("AIza",)),
+    Shape("a signed token", re.compile(_SIGNED), ("eyJ",)),
     Shape("a bearer token", re.compile(r"(?i)(bearer\s+)[A-Za-z0-9_\-\.=]{8,}"), (), ("bearer",), False),
     Shape(
         "a secret said by its name",

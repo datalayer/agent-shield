@@ -22,7 +22,7 @@ The decision, in order:
    class: *label a message: do it* does not become *trash it: do it*;
 4. a tool nobody classed is left to the person;
 5. otherwise each of its classes is decided by the rule on that class — the
-   first written, of several — or, with no rule, reading is done and anything
+   strictest, of several — or, with no rule, reading is done and anything
    that acts waits for a person — and the most restricted wins;
 6. a tool of the host's own that its catalogue marks to ask first
    (:attr:`ActionTables.asks_first`) asks first where step 5 would do it:
@@ -151,6 +151,8 @@ LEAVE_TO_ME = "leave_to_me"
 
 #: The four behaviours, from the freest to the most restricted.
 BEHAVIOURS: tuple[str, ...] = (DO_IT, IF_ASKED, ASK_FIRST, LEAVE_TO_ME)
+#: How strict each is.
+_RANK = {behaviour: rank for rank, behaviour in enumerate(BEHAVIOURS)}
 
 READ = "read"
 
@@ -561,23 +563,48 @@ _SAYS = {
 }
 
 
-def _ruled(spec: RulesSpec) -> dict[str, tuple[str, str]]:
-    """The behaviour each class is ruled to, with the rule's own words; every rule read first.
+def ruling_rules(rules: Sequence[RuleSpec]) -> dict[str, int]:
+    """The rule read for each class the rules name, by its place among them; every rule read first.
 
-    Of two rules on one class the **first** is the one read, here as in the
-    policy the Rules are read into (``rules_policy``): a rule written later
-    never overrules one written before it.
+    Of several rules on one class the **strictest** is the one read, wherever
+    it is written, here as in the policy the Rules are read into
+    (``rules_policy``); of two as strict, the first.
+
+    Raises
+    ------
+    RuleError
+        A rule whose behaviour is not one of the four.
     """
-    ruled: dict[str, tuple[str, str]] = {}
-    for rule in spec.rules:
-        if rule.behaviour not in BEHAVIOURS:
+    ruling: dict[str, int] = {}
+    for place, rule in enumerate(rules):
+        rank = _RANK.get(rule.behaviour)
+        if rank is None:
             raise RuleError(
                 f"The rule “{rule.action}” says {rule.behaviour!r}, which is not one of {', '.join(BEHAVIOURS)}."
             )
         for target in rule.applies_to:
             if target in DEFAULT_BEHAVIOURS:
-                ruled.setdefault(target, (rule.behaviour, rule.action))
-    return ruled
+                before = ruling.get(target)
+                if before is None or rank > _RANK[rules[before].behaviour]:
+                    ruling[target] = place
+    return ruling
+
+
+def _ruled(spec: RulesSpec) -> dict[str, tuple[str, str]]:
+    """The behaviour each class is ruled to, with the rule's own words (:func:`ruling_rules`)."""
+    rules = spec.rules
+    return {item: (rules[at].behaviour, rules[at].action) for item, at in ruling_rules(rules).items()}
+
+
+def _rule_naming(spec: RulesSpec, wanted: str) -> RuleSpec | None:
+    """The rule read for a tool, of those that name it: the strictest, and of two as strict the first."""
+    found: RuleSpec | None = None
+    for rule in spec.rules:
+        if found is not None and _RANK.get(rule.behaviour, -1) <= _RANK.get(found.behaviour, -1):
+            continue
+        if any(target not in DEFAULT_BEHAVIOURS and _normal(target) == wanted for target in rule.applies_to):
+            found = rule
+    return found
 
 
 def _weight(pair: tuple[str, str]) -> tuple[int, bool]:
@@ -652,16 +679,13 @@ def decision_for(  # noqa: C901
         """The behaviour for each class, with the rule that says it."""
         return [ruled.get(item, (DEFAULT_BEHAVIOURS[item], "")) for item in items]
 
-    for rule in spec.rules:
-        tools = [target for target in rule.applies_to if target not in DEFAULT_BEHAVIOURS]
-        if any(_normal(named) == wanted for named in tools):
-            stricter = [
-                pair for pair in decided(besides) if BEHAVIOURS.index(pair[0]) > BEHAVIOURS.index(rule.behaviour)
-            ]
-            if stricter:
-                behaviour, by = max(stricter, key=_weight)
-                return RuleDecision(behaviour, wanted, doing, RULE_ON_CLASS if by else BY_DEFAULT, by)
-            return RuleDecision(rule.behaviour, wanted, doing, RULE_ON_TOOL, rule.action)
+    rule = _rule_naming(spec, wanted)
+    if rule is not None:
+        stricter = [pair for pair in decided(besides) if _RANK[pair[0]] > _RANK[rule.behaviour]]
+        if stricter:
+            behaviour, by = max(stricter, key=_weight)
+            return RuleDecision(behaviour, wanted, doing, RULE_ON_CLASS if by else BY_DEFAULT, by)
+        return RuleDecision(rule.behaviour, wanted, doing, RULE_ON_TOOL, rule.action)
     if not doing:
         return RuleDecision(LEAVE_TO_ME, wanted, (), UNCLASSED)
     behaviour, by = max(decided(doing), key=_weight)
@@ -671,16 +695,12 @@ def decision_for(  # noqa: C901
 
 
 def rule_on_tool(spec: RulesSpec, tool: str) -> tuple[str, str] | None:
-    """The behaviour of the first rule that names a tool, with the rule's own words; ``None`` when none names it.
+    """The behaviour of the strictest rule that names a tool, with the rule's own words; ``None`` when none does.
 
     `tool` is `server.tool` or a tool id, whatever the version said with the server.
     """
-    wanted = _normal(tool)
-    for rule in spec.rules:
-        for target in rule.applies_to:
-            if target not in DEFAULT_BEHAVIOURS and _normal(target) == wanted:
-                return rule.behaviour, rule.action
-    return None
+    rule = _rule_naming(spec, _normal(tool))
+    return None if rule is None else (rule.behaviour, rule.action)
 
 
 def behaviour_for(
