@@ -14,13 +14,16 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from acp import tool_diff_content
 from acp.exceptions import RequestError
 from acp.schema import ToolCallLocation, ToolCallUpdate
 
 from agent_shield.aarm.context import SessionContext
-from agent_shield.acp.proxy import UnreadableCall, action_of_tool_call
+from agent_shield.aarm.mediator import PATHS_AUTHORIZED
+from agent_shield.acp.proxy import PATHS_NAMED, UnreadableCall, action_of_tool_call
 from agent_shield.acp.workspace import Workspace
 from agent_shield.guardrails.session_use import SessionUse, counted_by
+from agent_shield.policy.authorize import Authorization
 from agent_shield.policy.reading import READS_THE_WORKSPACE
 
 from .test_calls_that_waited import NO_RM, Session, rule
@@ -82,6 +85,29 @@ async def test_a_call_of_several_files_is_decided_on_the_one_a_rule_refuses(tmp_
     assert "secrets" in session.state.failed
 
 
+@pytest.mark.parametrize(
+    ("kind", "names"),
+    (
+        ("move", ("source", "destination")),
+        ("move", ("from", "to")),
+        ("other", ("source_path", "destination_path")),
+        ("edit", ("old_path", "new_path")),
+    ),
+)
+async def test_both_ends_of_a_move_are_read(tmp_path, kind, names):
+    session = Session(tmp_path, rule("secrets", "deny", paths=["secrets/*"]), rule("x", "allow"))
+    ends = iter(range(1, 9))
+    for first, second, answer in (("a", "b", "allow"), ("secrets/k", "b", "reject"), ("a", "secrets/k", "reject")):
+        given = dict(zip(names, (first, second), strict=True))
+        assert await session.permitted(str(next(ends)), kind, raw_input=given) == answer
+    assert read_as(tmp_path, kind, **{names[0]: "a", names[1]: "/etc/passwd"}).inside is False
+
+
+def test_the_plain_words_are_a_path_of_a_move_only(tmp_path):
+    """A message is sent ``to`` somebody, and a ``source`` may be any tool's word."""
+    assert read_as(tmp_path, "other", to="ana@example.com", source="https://a.example/").path is None
+
+
 async def test_a_call_that_says_two_things_is_refused_wherever_it_says_them(tmp_path):
     two = {"path": "a.txt", "file_path": "/etc/passwd"}
     session = Session(tmp_path, rule("x", "allow"))
@@ -93,6 +119,134 @@ async def test_a_call_that_says_two_things_is_refused_wherever_it_says_them(tmp_
     session.state.failed = None
     await session.said("3", "read", raw_input=two)
     assert "two paths" in session.state.failed
+
+
+def at(*paths: str) -> list[ToolCallLocation]:
+    return [ToolCallLocation(path=path) for path in paths]
+
+
+@pytest.mark.parametrize(("other", "verdict"), (("b.txt", "ask"), ("b.txt", "deny"), ("b.txt", "allow"), (None, "ask")))
+async def test_allow_always_for_a_file_says_nothing_of_another_of_the_same_call(tmp_path, other, verdict):
+    session = Session(tmp_path, rule("a", "ask", paths=["a.txt"]), rule("rest", verdict), answer="always")
+    session.proxy.own = session.state.own = session.state.policies[0]
+    assert await session.permitted("1", "edit", raw_input={"path": "a.txt"}) == "always"
+    session.person.answer = "reject"
+    both = at("a.txt", *([other] if other else []))
+    answer = await session.permitted("2", "edit", locations=both)
+    asked = other is not None and verdict == "ask"
+    assert answer == ("allow" if other is None or verdict == "allow" else "reject")
+    assert len(session.person.asked) == (2 if asked else 1)
+
+
+class Authorizer:
+    """Refuses the paths it is given, and keeps what it was asked."""
+
+    def __init__(self, *refused: str) -> None:
+        self.refused, self.asked = refused, []
+
+    def __call__(self, request: Any) -> Any:
+        path = request.context.get("path")
+        self.asked.append(path)
+        return Authorization("deny" if path in self.refused else "allow", "said so", "test")
+
+
+@pytest.mark.parametrize("refused", ("/etc/b", "src/b", None))
+async def test_an_authorizer_is_asked_about_every_file_of_a_call(tmp_path, refused):
+    session = Session(tmp_path, rule("x", "allow"), authorize=["read"])
+    session.state.authorize = authorizer = Authorizer(*([refused] if refused else []))
+    found = at("src/a", "src/b", "/etc/a", "/etc/b")
+    assert await session.permitted("1", "read", locations=found) == ("reject" if refused else "allow")
+    assert {"src/a", "src/b", "/etc/a", "/etc/b"} == set(authorizer.asked)
+
+
+async def test_more_files_than_are_read_apart_are_refused(tmp_path):
+    session = Session(tmp_path, rule("x", "allow"), authorize=["read"])
+    session.state.authorize = authorizer = Authorizer()
+    most = [f"src/{number}" for number in range(PATHS_AUTHORIZED + 1)]
+    assert await session.permitted("1", "read", locations=at(*most[1:])) == "allow"
+    authorizer.asked.clear()
+    with pytest.raises(RequestError, match="files"):
+        await session.permitted("2", "read", locations=at(*most))
+    assert authorizer.asked == []
+    # Where nobody is asked, as many files as one call may name are one reading.
+    session.documents(rule("x", "allow"))
+    assert await session.permitted("3", "read", locations=at(*most)) == "allow"
+    with pytest.raises(RequestError, match="files"):
+        await session.permitted("4", "read", locations=at(*(str(number) for number in range(PATHS_NAMED + 1))))
+
+
+@pytest.mark.parametrize("order", (1, -1))
+@pytest.mark.parametrize("when", ("said", "asked", "updated", "permitted", "ended"))
+@pytest.mark.parametrize("verdict", ("allow", "ask"))
+@pytest.mark.parametrize(("secret", "labelled"), (("z/.env", True), ("z/env", False)))
+async def test_every_file_of_a_call_labels_the_session(tmp_path, order, when, verdict, secret, labelled):
+    session = Session(tmp_path, rule("x", verdict))
+    files = {"locations": at(*["a.txt", secret][::order])}
+    labels = session.state.mediator.context.labels
+    await session.said("1", "read", raw_input={}, **(files if when == "said" else {}))
+    if when == "updated":
+        await session.updated("1", **files)
+    assert ("sensitive" in labels) == (labelled and verdict == "allow" and when in ("said", "updated"))
+    assert await session.permitted("1", "read", **(files if when == "asked" else {})) == "allow"
+    if when == "permitted":
+        await session.updated("1", **files, status="in_progress")
+    await session.updated("1", **(files if when == "ended" else {}), status="completed")
+    assert ("sensitive" in labels) == labelled and session.state.failed is None
+    assert len(session.person.asked) == (verdict == "ask") and session.state.state.tool_calls == 1
+
+
+async def test_a_call_waiting_on_several_files_is_read_again_on_each(tmp_path):
+    for now, answer in ((["b.txt"], "reject"), (["c.txt"], "allow")):
+        folder = tmp_path / answer
+        folder.mkdir()
+        session = Session(folder, rule("x", "ask"))
+        session.person.meanwhile = lambda s=session, n=now: s.documents(rule("n", "deny", paths=n), rule("x", "ask"))
+        assert await session.permitted("1", "edit", locations=at("a.txt", "b.txt")) == answer
+
+
+@pytest.mark.parametrize("name", ("path", "file", "paths", "files"))
+@pytest.mark.parametrize(("other", "answer"), (("secrets/k", "reject"), ("b.txt", "allow")))
+async def test_a_list_of_files_is_read_whole(tmp_path, name, other, answer):
+    session = Session(tmp_path, rule("secrets", "deny", paths=["secrets/*"]), rule("x", "allow"))
+    assert await session.permitted("1", "read", raw_input={name: ["a.txt", other]}) == answer
+
+
+@pytest.mark.parametrize(("file", "fails"), (("a.txt", False), ("b.txt", True)))
+async def test_a_file_a_diff_names_is_one_of_the_calls(tmp_path, file, fails):
+    session = Session(tmp_path, rule("x", "ask"))
+    assert await session.permitted("1", "edit", raw_input={"path": "a.txt"}) == "allow"
+    await session.updated("1", content=[tool_diff_content(file, "x", None)], status="completed")
+    assert bool(session.state.failed) == fails
+
+
+@pytest.mark.parametrize(
+    ("now", "asked"),
+    (
+        ({"amount": 5}, 1),
+        ({"amount": 5000}, 2),
+        ({"amount": 5, "to": "someone"}, 2),
+        ({}, 1),
+    ),
+)
+async def test_an_argument_changed_or_added_is_decided(tmp_path, now, asked):
+    session = Session(tmp_path, rule("x", "ask"))
+    await session.said("1", "other", raw_input={"amount": 5})
+    assert await session.permitted("1", "other", raw_input={"amount": 5}) == "allow"
+    assert await session.permitted("1", "other", raw_input=now) == "allow"
+    assert len(session.person.asked) == asked
+    await session.updated("1", raw_input={"amount": 6}, status="in_progress")
+    assert session.state.failed
+
+
+async def test_a_command_or_a_path_written_another_way_is_not_decided_again(tmp_path):
+    session = Session(tmp_path, rule("x", "ask"))
+    assert await session.permitted("1", command="ls") == "allow"
+    await session.updated("1", raw_input={"cmd": ["bash", "-lc", "ls"], "description": "List"}, status="in_progress")
+    assert await session.permitted("2", "read", raw_input={"path": "a.txt"}) == "allow"
+    await session.updated("2", raw_input={"file_path": f"{session.root}/a.txt"}, status="in_progress")
+    assert session.state.failed is None and len(session.person.asked) == 2
+    await session.updated("2", raw_input={"file_path": f"{session.root}/a.txt", "limit": 9}, status="in_progress")
+    assert session.state.failed
 
 
 # --- commands and classes --------------------------------------------------------------------
@@ -188,7 +342,9 @@ async def test_allow_always_is_for_what_was_asked_and_no_more(tmp_path):
         ("6", "execute", {"raw_input": {"command": "a.b"}}, 4),
         ("7", "execute", {"raw_input": {"command": "axb"}}, 5),
     ):
-        assert await session.permitted(call_id, kind, **fields) == "always" or questions == len(session.person.asked)
+        # Asked, the person says always; not asked, the rule they made answers a plain allow.
+        said = "always" if questions > len(session.person.asked) else "allow"
+        assert await session.permitted(call_id, kind, **fields) == said, call_id
         assert len(session.person.asked) == questions, call_id
 
 
@@ -223,3 +379,12 @@ async def test_the_refusal_of_a_command_holds_for_its_other_readings(tmp_path):
     session = Session(tmp_path, NO_RM, rule("x", "allow"))
     assert not await terminal(session, "/bin/sh", ["-c", "rm a"])
     assert await terminal(session, "/bin/sh", ["-c", "true"])
+
+
+async def test_a_line_allowed_always_is_still_refused_by_a_rule_on_its_words(tmp_path):
+    session = Session(tmp_path, rule("starts", "ask", commands=["^true a b$"]), rule("x", "ask"), answer="always")
+    session.proxy.own = session.state.own = session.state.policies[0]
+    assert await session.permitted("1", command="true 'a b'") == "always"
+    assert await terminal(session, "true", ["a b"]) and len(session.person.asked) == 1
+    session.documents(rule("starts", "deny", commands=["^true a b$"]), rule("x", "allow"))
+    assert not await terminal(session, "true", ["a b"])

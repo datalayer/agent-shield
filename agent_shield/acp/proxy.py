@@ -38,7 +38,6 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from fnmatch import fnmatchcase
 from glob import escape
 from pathlib import Path
 from typing import Any
@@ -85,7 +84,7 @@ from agent_shield.aarm import (
     action_digest,
     wait_for,
 )
-from agent_shield.aarm.context import names_secrets
+from agent_shield.aarm.mediator import TooManyPaths, labels_on, paths_told_apart
 from agent_shield.aarm.receipts import shield_home
 from agent_shield.audit import AuditLog, diff_summary
 from agent_shield.guardrails.session_use import SessionUse
@@ -108,6 +107,7 @@ from agent_shield.policy import (
     class_of,
     command_class,
     decide_budget,
+    hard_limit_reached,
     hook_for,
     pap_tool_class,
     request_for,
@@ -158,6 +158,9 @@ NO_ASK_MODE = re.compile(r"(?i)bypass|dont[-_ ]?ask|yolo|full[-_ ]?auto|accept[-
 #: The calls a session holds the decisions of: past it the oldest is let go, and said again it is decided afresh.
 CALLS_HELD = 1024
 
+#: The paths one call may name, and those kept of it once it ended.
+PATHS_NAMED, PATHS_KEPT = 4096, 64
+
 #: The statuses of a call the harness runs, or ran.
 _RUNS = ("in_progress", "completed")
 
@@ -198,8 +201,9 @@ class Call:
     ended: bool = False
     #: The harness asked for it and was answered that it may run.
     permitted: bool = False
-    #: Every path it names, when it names several: it was decided on one of them.
-    paths: frozenset[str] = frozenset()
+    #: Every path its messages named, each with whether it is inside the workspace. It is decided on
+    #: the one the documents are the strictest about, and labels the session by all of them.
+    paths: dict[str, bool | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -359,6 +363,11 @@ class SessionState:
         """The id the harness gave the call ``key`` is; a call of the Shield's own is named by its key."""
         return key.partition(":")[2] or key
 
+    def paths_of(self, key: str | None) -> Mapping[str, bool | None]:
+        """Every path the call ``key`` names, each with whether it is inside the workspace."""
+        call = self.calls.get(self.harness_id(key)) if key is not None else None
+        return call.paths if call is not None and call.key == key else {}
+
     def call_for(self, tool_call_id: str, tool_call: Any, action: Action | None) -> Call:
         """The call a notification or a permission request is about: the running one, when it is the same.
 
@@ -384,6 +393,11 @@ def _raw(value: Any, *names: str) -> str | None:
 
 #: The names harnesses give a call's path, its command, and the tool it is of.
 _PATHS = ("path", "file_path", "filePath", "file")
+#: Those of several files at once; a list under a name of one is read the same.
+_LISTS = (*_PATHS, "paths", "files", "file_paths")
+#: The two ends of a move: each is a path of its own. The plain words are any tool's, so they are read of a move only.
+_ENDS = ("old_path", "new_path", "oldPath", "newPath", "source_path", "destination_path", "target_path")
+_ENDS_OF_A_MOVE = ("source", "destination", "target", "from", "to")
 _COMMANDS = ("command", "cmd")
 _TOOLS = ("name", "tool", "toolName", "tool_name")
 
@@ -414,19 +428,32 @@ def _command_named(raw_input: Any) -> str | None:
     return next(iter(said.values()), None)
 
 
-def _paths_named(tool_call: Any, workspace: Workspace) -> list[Placed]:
-    """Every path a call names, in its input then in its locations, each once; an input that names two is refused."""
+def _diffs(message: Any) -> list[Any]:
+    """The ``diff`` contents of a tool call, as the harness sent it or as :func:`normalize` gives it."""
+    content = getattr(message, "content", None) or getattr(message, "displays", None) or []
+    return [item for item in content if "diff" in (getattr(item, "type", None), getattr(item, "display", None))]
+
+
+def _paths_named(tool_call: Any, workspace: Workspace) -> dict[str, bool | None]:
+    """Every path a call names, in its input, its locations and its diffs; an input that names two is refused."""
     raw_input = _raw_input(tool_call)
     said = {name: workspace.place(path) for name in _PATHS if (path := _raw(raw_input, name)) is not None}
     if len({placed.shown for placed in said.values()}) > 1:
         shown = " and ".join(f"`{name}` ({placed.given})" for name, placed in said.items())
         raise UnreadableCall(f"the tool call names two paths, {shown}, so it cannot be decided")
-    found = {placed.shown: placed for placed in said.values()}
-    given = {path for location in getattr(tool_call, "locations", None) or [] if (path := location.path)}
-    for path in sorted(given) if len(given) > 1 else given:
+    found: dict[str, bool | None] = {placed.shown: placed.inside for placed in said.values()}
+    others = [*(getattr(tool_call, "locations", None) or []), *_diffs(tool_call)]
+    listed = [raw_input.get(name) for name in _LISTS] if isinstance(raw_input, Mapping) else []
+    given = [path for paths in listed if isinstance(paths, (list, tuple)) for path in paths if isinstance(path, str)]
+    ends = (*_ENDS, *(_ENDS_OF_A_MOVE if getattr(tool_call, "kind", None) == "move" else ()))
+    given.extend(path for name in ends if (path := _raw(raw_input, name)) is not None)
+    given = list(dict.fromkeys(path for path in [*given, *(other.path for other in others)] if path))
+    if len(given) > PATHS_NAMED:
+        raise UnreadableCall(f"the tool call names {len(given)} files, more than the {PATHS_NAMED} one call may")
+    for path in given:
         placed = workspace.place(path)
-        found.setdefault(placed.shown, placed)
-    return list(found.values())
+        found.setdefault(placed.shown, placed.inside)
+    return found
 
 
 #: What a host says of a lent tool: the class of the tool as
@@ -471,7 +498,7 @@ def action_of_tool_call(
     workspace: Workspace,
     *,
     tool_class: ToolClass | None = None,
-    among: Callable[[Sequence[Action]], Action] | None = None,
+    among: Callable[[Action, Mapping[str, bool | None]], Action] | None = None,
 ) -> tuple[Action | None, str | None]:
     """An ``Action`` from a tool call (a ``ToolCallSaid`` event or a ``ToolCallUpdate``), or none to decide.
 
@@ -533,12 +560,16 @@ def action_of_tool_call(
     if resource is not None and by_title:
         return action, None
     paths = _paths_named(tool_call, workspace)
+    if earlier := getattr(tool_call, "earlier", None):
+        new = {path: inside for path, inside in paths.items() if path not in earlier}
+        # Of two as strict, a file read later is found by the same reading; any other is another thing done.
+        paths = {**earlier, **new} if action_class == "read" else {**new, **earlier}
     if not paths:
         return action, None
-    on = [action.model_copy(update={"path": each.shown, "inside": each.inside}) for each in paths]
-    if len(on) > 1 and among is not None:
-        return among(on), None
-    return next((each for each in on if not each.inside), on[0]), None
+    if len(paths) > 1 and among is not None:
+        return among(action, paths), None
+    path, inside = next((each for each in paths.items() if not each[1]), next(iter(paths.items())))
+    return action.model_copy(update={"path": path, "inside": inside}), None
 
 
 def _select(options: Sequence[PermissionOption], *kinds: str) -> PermissionOption | None:
@@ -1049,7 +1080,7 @@ class ShieldProxy:
         context = session.context
         earlier = session.outcomes.get(key) if key is not None else None
         if earlier is None or key is None or session.mediator is None:
-            outcome = self._outcome(session, action, context, key)
+            outcome = self._on_every_path(session, key, self._outcome(session, action, context, key))
         else:
             same = action_digest(earlier.original) == action_digest(action)
             if same and earlier.goes_on and self.stopped(session, key, earlier) is not None:
@@ -1058,7 +1089,7 @@ class ShieldProxy:
             if not same:
                 context = _beside(context, session, key, earlier)
             with session.mediator.context.beside(None if same else earlier.id):
-                outcome = self._outcome(session, action, context, key)
+                outcome = self._on_every_path(session, key, self._outcome(session, action, context, key))
         decision = _decision_of(outcome)
         if key is not None and action.action_class is not None:
             session.history.decided(
@@ -1068,6 +1099,17 @@ class ShieldProxy:
                 at=context.now or datetime.now(timezone.utc),
             )
         return decision
+
+    def _on_every_path(self, session: SessionState, key: str | None, outcome: Outcome) -> Outcome:
+        """A call's outcome over every path it names: what each labels the session with, and what has to stand."""
+        paths = tuple(session.paths_of(key).items())
+        if key is None or outcome.action.path is None or len(paths) < 2 or paths == outcome.paths:
+            return outcome
+        outcome = replace(outcome, labels=outcome.labels | labels_on(outcome.action, paths), paths=paths)
+        session.outcomes[key] = outcome
+        if session.mediator is not None and (outcome.goes_on or key in session.counted):
+            session.mediator.context.carry(outcome.labels, outcome.id)
+        return outcome
 
     def stopped(self, session: SessionState, key: str, outcome: Outcome | None) -> Decision | None:
         """Why a call decided as ``outcome`` does not go on now, or ``None``: what was decided then still stands.
@@ -1101,19 +1143,28 @@ class ShieldProxy:
         )
 
     def strictest_of(self, session: SessionState, actions: Sequence[Action]) -> Action:
-        """The one the documents answer the most strictly, of several readings of a call; the first of equals."""
+        """The one the documents answer the most strictly, of several things a call does; the first of equals."""
         if len(actions) == 1 or session.mediator is None:
             return actions[0]
         context, policies = session.context, session.policies_in_force()
-        always = {rule.name for rule in session.session_rules}
-        answers = [session.mediator.would(action, context, policies) for action in actions]
-        if answers[0].answer == "allow" and answers[0].rule in always:
-            # Allowed as it is by a rule of this session: another reading is only looked at for a refusal.
-            return next(
-                (action for action, would in zip(actions, answers, strict=True) if would.answer == "deny"), actions[0]
-            )
-        at = max(range(len(actions)), key=lambda index: _ANSWERS.index(answers[index].answer))
-        return actions[at]
+        answers = [session.mediator.would(action, context, policies).answer for action in actions]
+        return actions[max(range(len(actions)), key=lambda index: _ANSWERS.index(answers[index]))]
+
+    def strictest_reading(self, session: SessionState, readings: Sequence[Action]) -> Action:
+        """The same over the ways one terminal's line reads, the first being the line as it runs.
+
+        Allowed as it runs by an *allow always* of this session, another
+        reading of it is only looked at for a refusal.
+        """
+        if len(readings) > 1 and session.mediator is not None:
+            context, policies = session.context, session.policies_in_force()
+            as_run = session.mediator.would(readings[0], context, policies)
+            if as_run.answer == "allow" and as_run.rule in {rule.name for rule in session.session_rules}:
+                refused = (
+                    each for each in readings[1:] if session.mediator.would(each, context, policies).answer == "deny"
+                )
+                return next(refused, readings[0])
+        return self.strictest_of(session, readings)
 
     def _outcome(self, session: SessionState, action: Action, context: Context, key: str | None) -> Outcome:
         """AARM's decision for the action: one receipt per call, decided again only when the call changed.
@@ -1507,33 +1558,37 @@ class _Said:
     kind: str | None
     title: str | None
     input: Any
-    locations: Sequence[Any]
+    locations: Sequence[Any] = ()
+    #: Its contents; its diffs name files too.
+    content: Sequence[Any] = ()
+    #: The paths its earlier messages named.
+    earlier: Mapping[str, bool | None] = field(default_factory=dict)
 
 
-def _together(prior: Action | None, message: Any) -> _Said:
+def _together(prior: Action | None, message: Any, earlier: Mapping[str, bool | None] | None = None) -> _Said:
     """A call as a later message completes it: what the message does not say is as it was decided."""
     given = _raw_input(message)
     title, kind = getattr(message, "title", None), getattr(message, "kind", None)
     locations = list(getattr(message, "locations", None) or [])
     if prior is None:
-        return _Said(kind, title, given, locations)
+        return _Said(kind, title, given, locations, _diffs(message))
     if isinstance(given, Mapping):
         # The message's own name for the path or the command takes the place of the earlier one's.
         over = {name for names in (_PATHS, _COMMANDS) if any(given.get(each) for each in names) for name in names}
         given = {**{name: value for name, value in (prior.input or {}).items() if name not in over}, **given}
     else:
         given = prior.input
-    if not locations and prior.path is not None:
-        locations = [ToolCallLocation(path=prior.path)]
+    if prior.path is not None:
+        earlier = {prior.path: prior.inside, **(earlier or {})}
     if title is None:
         title = prior.title if prior.command else (_command_named(given) or prior.title)
-    return _Said(kind or prior.kind, title, given, locations)
+    return _Said(kind or prior.kind, title, given, locations, _diffs(message), earlier or {})
 
 
 def _names_something(message: Any) -> bool:
     given = _raw_input(message)
-    named = (*_PATHS, *_COMMANDS, *_TOOLS, "url")
-    return bool(getattr(message, "locations", None)) or (
+    named = (*_LISTS, *_ENDS, *_COMMANDS, *_TOOLS, "url")
+    return bool(getattr(message, "locations", None) or _diffs(message)) or (
         isinstance(given, Mapping) and any(given.get(name) for name in named)
     )
 
@@ -1555,8 +1610,20 @@ def _plain_command(command: str | None) -> str | None:
     return command.strip()
 
 
+def _arguments(action: Action) -> dict[str, Any]:
+    """A call's arguments but those read on their own, however they are named; what a command is for is no argument."""
+    apart = {*_COMMANDS, *(("description",) if action.command else ())}
+    return {
+        name: value
+        for name, value in (action.input or {}).items()
+        if name not in apart and not (name in (*_PATHS, "url") and isinstance(value, str))
+    }
+
+
 def _differs(prior: Action, action: Action) -> bool:
-    """Whether a call says something else than what it was decided on: what it is, what it runs or what it is of."""
+    """Whether a call says something else than what it was decided on: what it is, runs or is of, or an argument."""
+    if _arguments(prior) != _arguments(action):
+        return True
     return _plain_command(prior.command) != _plain_command(action.command) or any(
         getattr(prior, name) != getattr(action, name)
         for name in ("kind", "action_class", "tool", "resource", "path", "inside", "url")
@@ -1570,7 +1637,7 @@ def _found_by_reading(prior: Action, action: Action) -> bool:
     )
 
 
-def _same_call(prior: Action | None, tool_call: Any, action: Action | None, paths: frozenset[str]) -> bool:
+def _same_call(prior: Action | None, tool_call: Any, action: Action | None, paths: Mapping[str, Any]) -> bool:
     """Whether a message under a running call's id is about that call: it contradicts nothing it was decided on.
 
     Its kind, its tool, its path (one of ``paths``, when it named several),
@@ -1602,22 +1669,9 @@ def _same_call(prior: Action | None, tool_call: Any, action: Action | None, path
     return True
 
 
-def _adds_nothing(prior: Action, tool_call: Any, action: Action | None) -> bool:
-    """Whether a permission request carries no argument its call was not decided with: only then its decision holds."""
-    given = action.input if action is not None else _input_of(tool_call)
-    if not given:
-        return True
-    known = prior.input or {}
-    return all(key in known and known[key] == value for key, value in given.items())
-
-
-def _diff_bytes(content: Sequence[Any] | None) -> int | None:
-    """The size of the new text every ``diff`` of a tool call's content carries, or ``None``."""
-    sizes = [
-        len((getattr(item, "new_text", None) or "").encode("utf-8"))
-        for item in content or []
-        if getattr(item, "type", getattr(item, "display", None)) == "diff"
-    ]
+def _diff_bytes(message: Any) -> int | None:
+    """The size of the new text every ``diff`` of a tool call carries, or ``None``."""
+    sizes = [len((item.new_text or "").encode("utf-8")) for item in _diffs(message)]
     return sum(sizes) if sizes else None
 
 
@@ -1689,7 +1743,9 @@ class _InnerClient:
                 and event.tool_call_id in session.decisions
             ):
                 # The call is over: a later message under its id is another call.
-                ending.ended, ending.paths = True, frozenset()
+                ending.ended = True
+                if len(ending.paths) > PATHS_KEPT:
+                    ending.paths = {}
                 session.write_bytes.pop(event.tool_call_id, None)
                 decision = session.decisions[event.tool_call_id]
                 if decision.verdict != "deny":
@@ -1716,24 +1772,19 @@ class _InnerClient:
             tool_call,
             session.workspace,
             tool_class=self.proxy.tool_class,
-            among=lambda actions: self._on_strictest_path(session, actions),
+            among=lambda action, paths: self._on_strictest_path(session, action, paths),
         )
 
-    def _on_strictest_path(self, session: SessionState, actions: Sequence[Action]) -> Action:
-        """One action a path: those no document tells apart are one, so a search's hundred files are not a hundred."""
-        policies = session.policies_in_force()
-        told = any(policy.dogwood is not None for policy in policies)
-        globs = list(dict.fromkeys(glob for policy in policies for rule in policy.rules for glob in rule.paths))
-        kinds: dict[Any, Action] = {}
-        for action in sorted(actions, key=lambda each: bool(each.inside)):
-            path = action.path or ""
-            alike = path if told else tuple(fnmatchcase(path, glob) for glob in globs)
-            kinds.setdefault((action.inside, names_secrets(path), alike), action)
-        return self.proxy.strictest_of(session, list(kinds.values()))
+    def _on_strictest_path(self, session: SessionState, action: Action, paths: Mapping[str, bool | None]) -> Action:
+        try:
+            on = paths_told_apart(action, paths.items(), session.policies_in_force())
+        except TooManyPaths as error:
+            raise UnreadableCall(f"{action.title}: leave it to me — {error}") from None
+        return self.proxy.strictest_of(session, on)
 
-    def _completed_by(self, session: SessionState, prior: Action, message: Any) -> Action:
+    def _completed_by(self, session: SessionState, call: Call | None, prior: Action, message: Any) -> Action:
         """A decided call with what a later message about it adds; ``prior`` itself when it says nothing else."""
-        action, problem = self._action_of(session, _together(prior, message))
+        action, problem = self._action_of(session, _together(prior, message, call.paths if call is not None else None))
         if problem or action is None:
             return prior
         update: dict[str, Any] = {"bytes": prior.bytes}
@@ -1743,13 +1794,19 @@ class _InnerClient:
         classes = [each for each in (prior.action_class, action.action_class) if each is not None]
         update["action_class"] = _strictest_class(classes)
         action = action.model_copy(update=update)
-        brings_input = action.tool is not None and not prior.input and bool(action.input)
-        return action if brings_input or _differs(prior, action) else prior
+        return action if _differs(prior, action) else prior
 
     def _noted(self, session: SessionState, call: Call, message: Any) -> None:
-        """Every path a call names, when it names several: a permission for one of them is that call's."""
-        if getattr(message, "locations", None):
-            call.paths |= {placed.shown for placed in _paths_named(message, session.workspace)}
+        """Every path a message names is the call's from now on, and labels the session if the call went on already."""
+        named = _paths_named(message, session.workspace)
+        if named.keys() <= call.paths.keys():
+            return
+        if len(call.paths.keys() | named.keys()) > PATHS_NAMED:
+            raise UnreadableCall(f"the tool call names more than the {PATHS_NAMED} files one call may")
+        call.paths = {**call.paths, **named}
+        outcome = session.outcomes.get(call.key)
+        if outcome is not None:
+            self.proxy._on_every_path(session, call.key, outcome)
 
     async def _said(self, session: SessionState, event: ToolCallSaid) -> bool:
         """Decide a tool call the harness said; ``False`` once the turn is failed."""
@@ -1763,12 +1820,12 @@ class _InnerClient:
             call = session.call_for(event.tool_call_id, event, action)
             prior = session.actions.get(event.tool_call_id)
             if prior is not None:
-                action = self._completed_by(session, prior, event)
+                action = self._completed_by(session, call, prior, event)
             self._noted(session, call, event)
         except UnknownKind as exc:
             await self.proxy.fail_turn(session, str(exc))
             return False
-        size = _diff_bytes(event.displays)
+        size = _diff_bytes(event)
         if size is not None:
             session.write_bytes[event.tool_call_id] = size
             if action.action_class == "write":
@@ -1790,7 +1847,7 @@ class _InnerClient:
         try:
             action: Action | None
             if prior is not None:
-                action = self._completed_by(session, prior, event)
+                action = self._completed_by(session, call, prior, event)
                 if action is prior:
                     action = None
                 elif call is not None and call.ended:
@@ -1802,21 +1859,51 @@ class _InnerClient:
             else:
                 action = None
             if action is not None and (call is None or call.ended or call.turn != session.turn):
+                # Gone on with in a later turn, it is of the files it was of.
+                paths = call.paths if call is not None and not call.ended else {}
                 call = session.open_call(call_id)
+                call.paths = dict(paths)
             if call is not None and not call.ended:
                 self._noted(session, call, event)
         except UnknownKind as exc:
             await proxy.fail_turn(session, str(exc))
             return False
-        size = _diff_bytes(event.displays)
+        size = _diff_bytes(event)
         if call is None or call.ended:
             return True
         if size is not None:
             session.write_bytes[call_id] = size
+            of = action or session.actions.get(call_id)
+            if of is not None and of.action_class == "write" and of.bytes != size:
+                resized = of.model_copy(update={"bytes": size})
+                if action is None and call.permitted:
+                    return await self._resized(session, call, resized, event.status)
+                action = resized
+        return await self._held_to(session, call, prior, action, event.status)
+
+    async def _resized(self, session: SessionState, call: Call, action: Action, status: str | None) -> bool:
+        """A write that was permitted, whose size is known only now: counted, and over a hard limit the turn ends."""
+        proxy, key = self.proxy, call.key
+        call_id, outcome = session.harness_id(key), session.outcomes.get(key)
+        session.actions[call_id] = action
+        if outcome is not None:
+            session.outcomes[key] = replace(outcome, action=action, original=action)
+        proxy.count(session, action, session.decisions[call_id], key)
+        reached = hard_limit_reached(action, session.taken().state, session.policies_in_force(), counted=True)
+        if reached is not None:
+            await proxy.fail_turn(session, reached.sentence)
+            return False
+        return await self._held_to(session, call, action, None, status)
+
+    async def _held_to(
+        self, session: SessionState, call: Call, prior: Action | None, action: Action | None, status: str | None
+    ) -> bool:
+        """Decide what an update changed of a call (``action``), then count it if it runs."""
+        proxy, call_id = self.proxy, session.harness_id(call.key)
         if action is not None:
             found = prior is not None and _found_by_reading(prior, action)
             permitted, call.permitted = call.permitted, call.permitted and found
-            decided = await self._decide_said(session, action, call_id, call.key, event.status)
+            decided = await self._decide_said(session, action, call_id, call.key, status)
             if decided is None:
                 return False
             if permitted and not found and decided.verdict != "allow":
@@ -1825,16 +1912,16 @@ class _InnerClient:
         decision, done = session.decisions.get(call_id), session.actions.get(call_id)
         if decision is None or done is None or decision.verdict == "deny":
             return True
-        if event.status in _RUNS:
+        if status in _RUNS:
             refused = session.refused.get(call.key)
             if refused is not None:
                 # It is counted and labels the session like any other that ran.
                 if session.failed is None:
                     await proxy.fail_turn(session, f"{refused.sentence}. The agent ran it all the same")
-            if event.status == "completed" or call.key not in session.asking:
+            if status == "completed" or call.key not in session.asking:
                 self._runs(session, done, decision, call.key)
-        if size is not None and done.action_class == "write" and call.key in session.counted:
-            proxy.count(session, done.model_copy(update={"bytes": size}), decision, call.key)
+        if done.bytes is not None and call.key in session.counted:
+            proxy.count(session, done, decision, call.key)
         return True
 
     def _runs(self, session: SessionState, action: Action, decision: Decision, key: str) -> None:
@@ -1912,11 +1999,7 @@ class _InnerClient:
             prior = session.actions.get(call_id)
             if prior is not None:
                 # What the request does not carry is as the call was decided; an argument it adds is decided.
-                whole = self._completed_by(session, prior, tool_call)
-                if whole is prior and action is not None and not _adds_nothing(prior, tool_call, action):
-                    given = _together(prior, tool_call)
-                    whole = prior.model_copy(update={"input": given.input, "title": given.title or prior.title})
-                action = whole
+                action = self._completed_by(session, call, prior, tool_call)
             elif action is None:
                 raise RequestError(REFUSED, problem or f"{tool_call.title}: nothing to decide, so nothing to permit")
             self._noted(session, call, tool_call)
@@ -1924,7 +2007,7 @@ class _InnerClient:
             raise RequestError(REFUSED, str(exc)) from None
         key = call.key
         if action.action_class == "write":
-            carried = _diff_bytes(tool_call.content)
+            carried = _diff_bytes(tool_call)
             if carried is None:
                 carried = session.write_bytes.get(call_id)
             if carried is not None and carried != action.bytes:
@@ -2280,7 +2363,7 @@ class _InnerClient:
         given = {item.name: item.value for item in env or []}
         readings = _terminal_actions(command, args or [], given)
         shown = readings[0].command
-        action = self.proxy.strictest_of(session, readings)
+        action = self.proxy.strictest_reading(session, readings)
         _, call_id = await self._decide_own(session, action)
         try:
             run = await session.terminals.create(command, args, cwd, given, output_byte_limit)

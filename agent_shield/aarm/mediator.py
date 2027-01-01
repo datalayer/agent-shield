@@ -51,9 +51,10 @@ from __future__ import annotations
 
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
+from fnmatch import fnmatchcase
 from typing import Any
 
 from agent_shield.guardrails.credentials import redact
@@ -81,6 +82,7 @@ from .context import (
     drift_of,
     labels_of,
     lexical_distance,
+    names_secrets,
     result_labels,
     tool_of,
 )
@@ -179,6 +181,9 @@ class Outcome:
     classes: tuple[str, ...] = ()
     #: Who let it go on once it waited: how (``step_up`` or ``deferral``) and who; ``None`` when nobody was asked.
     allowed_by: tuple[str, str] | None = None
+    #: Every path the call names, each with whether it is inside the workspace, when it names several:
+    #: it was decided on one of them, and stands while the documents still let it on each.
+    paths: tuple[tuple[str, bool | None], ...] = ()
 
     @property
     def goes_on(self) -> bool:
@@ -347,6 +352,49 @@ def _sent_elsewhere(action: Action, changed: Action) -> tuple[tuple[Action, bool
 
 #: An address that names no host, which no list holds.
 _NOWHERE = "nowhere:"
+
+
+#: How many paths of one call are read apart where each may have an answer of its own: by a dogwood
+#: set, and by an authorizer, which may be a service asked for each.
+PATHS_READ, PATHS_AUTHORIZED = 256, 32
+
+
+class TooManyPaths(ValueError):
+    """A call of more paths than are read apart: it is refused, and none of them is skipped."""
+
+
+def paths_told_apart(
+    action: Action, paths: Iterable[tuple[str, bool | None]], policies: Sequence[Policy]
+) -> list[Action]:
+    """The action on each of its paths the documents may answer differently about, in the order they are named.
+
+    Two paths every glob matches alike are one, so a search's hundred files
+    are not decided a hundred times. Where a dogwood set or an authorizer is
+    asked, which are told the path itself, each path is its own: past the
+    number read, :class:`TooManyPaths`.
+    """
+    asked = any(action.action_class in policy.authorize for policy in policies)
+    each = asked or any(policy.dogwood is not None for policy in policies)
+    globs = list(dict.fromkeys(glob for policy in policies for rule in policy.rules for glob in rule.paths))
+    found: dict[Any, Action] = {}
+    for path, inside in paths:
+        key = (inside, path if each else tuple(fnmatchcase(path, glob) for glob in globs))
+        if key not in found:
+            found[key] = action.model_copy(update={"path": path, "inside": inside})
+    most = PATHS_AUTHORIZED if asked else PATHS_READ
+    if len(found) > most:
+        raise TooManyPaths(
+            f"it names {len(found)} files the policies may answer differently about, and {most} are read: "
+            "ask about fewer at once"
+        )
+    return list(found.values())
+
+
+def labels_on(action: Action, paths: Iterable[tuple[str, bool | None]]) -> frozenset[str]:
+    """What a call gives its session by every path it names."""
+    alike = {(names_secrets(path), inside): (path, inside) for path, inside in paths}
+    labels = [labels_of(action.model_copy(update={"path": path, "inside": inside})) for path, inside in alike.values()]
+    return frozenset().union(*labels)
 
 
 @dataclass
@@ -548,9 +596,15 @@ class Mediator:
     def _answered_everywhere(
         self, outcome: Outcome, context: Context, policies: Sequence[Policy], sections: Sequence[Any]
     ) -> _Answer:
-        """The strictest answer for a decided action at every address a modification gave it, where it goes or not."""
+        """The strictest answer for a decided action on every path it names, and at every address it was given."""
         found = self._answered(_variants(outcome.action, outcome.classes), context, policies, sections)
-        for moved, _ in _sent_elsewhere(outcome.original, outcome.action):
+        others = [moved for moved, _ in _sent_elsewhere(outcome.original, outcome.action)]
+        try:
+            others.extend(paths_told_apart(outcome.action, outcome.paths, policies))
+        except TooManyPaths as error:
+            sentence = f"{outcome.original.title}: leave it to me — {error}"
+            return replace(found, answer="deny", sentence=sentence, context_rule=None)
+        for moved in others:
             if moved == outcome.action:
                 continue
             again = self._answered(_variants(moved, outcome.classes), context, policies, sections)

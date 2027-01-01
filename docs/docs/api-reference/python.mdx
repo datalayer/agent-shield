@@ -109,6 +109,9 @@ The mediator: one action in, one of AARM's five decisions out, with its receipt.
 - `policies_context` — The policies in force as a receipt names them: each by scope, version and hash, and one hash of all.
 - `Would` — What the documents would answer (:meth:`Mediator.would`): ``allow``, ``step_up``, ``defer`` or ``deny``.
 - `modified` — The action with every modification applied, in order.
+- `TooManyPaths` — A call of more paths than are read apart: it is refused, and none of them is skipped.
+- `paths_told_apart` — The action on each of its paths the documents may answer differently about, in the order they are named.
+- `labels_on` — What a call gives its session by every path it names.
 - `Mediator` — A session's mediator: its context, its agent's key, its receipts.
 
 ## `agent_shield.aarm.receipts`

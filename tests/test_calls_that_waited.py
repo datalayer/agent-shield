@@ -399,6 +399,44 @@ async def test_the_bytes_of_a_write_are_counted_once_whenever_they_are_known(tmp
         assert await session.permitted("2", **edit, content=diffs) == "reject", at
 
 
+@pytest.mark.parametrize(("size", "over"), ((60, False), (200, True)))
+@pytest.mark.parametrize("verdict", ("allow", "ask"))
+async def test_a_size_known_from_a_diff_alone_is_held_to_the_limit(tmp_path, verdict, size, over):
+    limits = Limits(bytes_written=Threshold(soft=100, hard=100))
+    edit = {"kind": "edit", "raw_input": {"file_path": "a.txt"}}
+    diff = [tool_diff_content("a.txt", "x" * size, None)]
+    for when in ("before", "after", "ended"):
+        folder = tmp_path / when
+        folder.mkdir()
+        session = Session(folder, rule("w", verdict), limits=limits)
+        await session.said("1", **edit)
+        if when == "before":
+            await session.updated("1", content=diff)
+            assert await session.permitted("1", **edit) == ("reject" if over else "allow")
+        else:
+            assert await session.permitted("1", **edit) == "allow"
+            await session.updated("1", content=diff, status="completed" if when == "ended" else "in_progress")
+        assert bool(session.state.failed) == over, when
+        assert len(session.person.asked) == (0 if verdict == "allow" or (over and when == "before") else 1), when
+        assert session.state.state.bytes_written == (size if when != "before" or not over else 0), when
+
+
+@pytest.mark.parametrize(("size", "answer"), ((200, "reject"), (None, "allow")))
+async def test_a_size_said_while_a_person_is_asked_is_what_their_yes_is_held_to(tmp_path, size, answer):
+    session = Session(tmp_path, rule("w", "ask"), limits=Limits(bytes_written=Threshold(soft=100, hard=100)))
+    edit = {"kind": "edit", "raw_input": {"file_path": "a.txt"}}
+    ask = session.person.request_permission
+
+    async def asked(*args: Any, **fields: Any) -> Any:
+        if size is not None:
+            await session.updated("1", content=[tool_diff_content("a.txt", "x" * size, None)])
+        return await ask(*args, **fields)
+
+    session.person.request_permission = asked
+    assert await session.permitted("1", **edit) == answer
+    assert session.state.state.bytes_written == 0 and bool(session.state.failed) == (size is not None)
+
+
 async def test_what_a_failed_call_gave_back_labels_the_session(tmp_path):
     for output, labels in (({"stderr": "AKIAIOSFODNN7EXAMPLE"}, True), ({"stderr": "no such file"}, False)):
         folder = tmp_path / str(labels)
