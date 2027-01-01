@@ -361,7 +361,10 @@ def _address(action: Action) -> tuple[bool, str | None]:
     address = action.url or action.opens
     if address is None:
         return action.kind == "fetch", None
-    return True, urlsplit(address).hostname
+    try:
+        return True, urlsplit(address).hostname
+    except ValueError:
+        return True, None
 
 
 def _off_the_list(subject: str, host: str, policy: Policy) -> Decision:
@@ -398,8 +401,9 @@ def _said_by(
     action: Action, policies: Sequence[Policy], opens: bool, host: str | None, silent: Container[int]
 ) -> tuple[bool, Decision | None]:
     """Whether any of these documents says something of the action by its rules, its hosts or its servers, and
-    the strictest of what each says alone. Of a document in ``silent`` the rules are not read. An action that
-    names no host yet, where no rule speaks and a document lists hosts, is said nothing of, and asks."""
+    the strictest of what each says alone. Of a document in ``silent`` the rules are not read. Where a document
+    lists hosts, an action that says no address yet, and no rule speaks of, is said nothing of, and asks; an
+    address said that names no host is off every list."""
     strict, ruling = -1, None
     for policy in policies:
         if id(policy) in silent:
@@ -423,6 +427,17 @@ def _said_by(
             if host is not None and not _host_allowed(host, policy.network.fetch):
                 return True, _off_the_list(_subject(action), host, policy)
             listing = listing or policy
+    if listing is not None and host is None and (action.url or action.opens):
+        return True, Decision(
+            verdict="deny",
+            decided_by="network",
+            scope=listing.scope,
+            rule="network.fetch",
+            sentence=(
+                f"{_subject(action)}: leave it to me — its address names no host, and the {listing.scope} policy "
+                "lists the hosts a fetch may reach"
+            ),
+        )
     if listing is not None and host is None and strict <= 0:
         # It says what it is before it says where it goes: nothing is fetched until the host is known.
         return ruling is not None, Decision(
@@ -510,7 +525,7 @@ def levels_said(
     if not said and (not spoken or any(id(policy) in spoken for policy in beneath)):
         # The default is read, its hosts and its servers even where its context rules speak for its rules.
         under, below = _said_by(action, beneath, opens, host, spoken)
-        nowhere = action.url is None and action.opens is None and (found or below) is not None
+        nowhere = not (action.url or action.opens) and (found or below) is not None
         if not under and not spoken and not nowhere:
             # A fetch that names no address yet, where a document lists hosts, keeps its question.
             below = _unsaid(action, host)

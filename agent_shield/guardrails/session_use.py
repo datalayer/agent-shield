@@ -132,11 +132,11 @@ class SessionUse:
 
     def _take_spend(self, credits: int, usd: float) -> None:
         """Take a spend carried, its credits and its dollars toward the next, read as one sum."""
-        carried = credits + usd * CREDITS_PER_USD
-        if carried > self.limits.spend + self.model.usd_pending * CREDITS_PER_USD:
-            # A hair above, as where a response is counted (``BudgetState.spent``).
-            self.limits.spend = int(carried + 1e-9)
-            self.model.usd_pending = max(0.0, (carried - self.limits.spend) / CREDITS_PER_USD)
+        # A hair above, as where a response is counted (``BudgetState.spent``); the credits stay whole numbers.
+        whole = int(usd * CREDITS_PER_USD + 1e-9)
+        carried = (credits + whole, max(0.0, usd - whole / CREDITS_PER_USD))
+        if carried > (self.limits.spend, self.model.usd_pending):
+            self.limits.spend, self.model.usd_pending = carried
 
 
 #: What a name that would read as another is carried behind (:func:`_carried_as`).

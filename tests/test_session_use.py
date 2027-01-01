@@ -252,3 +252,11 @@ def test_dollars_of_two_agents_that_are_one_are_added_and_make_whole_credits() -
         assert use.limits.spend == 3 and use.model.usd_pending == pytest.approx(0.002)
     use.take({"spend": 2, "usd_pending": 0.009})
     assert use.limits.spend == 3 and use.model.usd_pending == pytest.approx(0.002)
+
+
+@pytest.mark.parametrize("credits", (2**53 + 1, 10**400))
+def test_credits_a_session_carried_stay_whole_however_many(credits: int) -> None:
+    uses = SessionUses()
+    uses.restore("s", "a", counted_by({"": {"spend": credits, "usd_pending": 0.014}}))
+    use = uses.of("s", "a")
+    assert use.limits.spend == credits + 1 and use.model.usd_pending == pytest.approx(0.004)

@@ -51,7 +51,7 @@ from __future__ import annotations
 
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence, Set
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -289,6 +289,45 @@ def modified(action: Action, modifications: Sequence[Modify]) -> Action:
         if change.set:
             arguments = {**(arguments or {}), **change.set}
     return action.model_copy(update={"command": command, "input": arguments})
+
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for each in value.values():
+            yield from _strings(each)
+    elif isinstance(value, (list, tuple)):
+        for each in value:
+            yield from _strings(each)
+
+
+def _sent_elsewhere(action: Action, changed: Action) -> tuple[Action, ...]:
+    """The modified action once for each address its modifications may send it to; none where they move it nowhere.
+
+    Of an action that opens an address: the argument that held it, changed
+    or taken away (an address that names no host then), and any other
+    address written in an argument that changed.
+    """
+    address = action.url or action.opens
+    if address is None and action.kind != "fetch":
+        return ()
+    held = "url" if action.url is not None or action.kind == "fetch" else "opens"
+    before, after = action.input or {}, changed.input or {}
+    found: dict[str, None] = {}
+    for name in dict.fromkeys((*before, *after)):
+        was, now = before.get(name), after.get(name)
+        if was == now:
+            continue
+        if address is not None and was == address:
+            found[now if isinstance(now, str) and now else _NOWHERE] = None
+        else:
+            found.update((each, None) for each in _strings(now) if "://" in each and each != address)
+    return tuple(changed.model_copy(update={held: each}) for each in found)
+
+
+#: An address that names no host, which no list holds.
+_NOWHERE = "nowhere:"
 
 
 @dataclass
@@ -616,6 +655,16 @@ class Mediator:
                     if can_modify:
                         proposed_action = changed
                         modifications = names
+                        for moved in _sent_elsewhere(action, changed):
+                            # Where it goes once modified is held to what the documents say of an address.
+                            again = self._answered(_variants(moved, classes), context, policies, sections)
+                            proposed_action = moved
+                            if _STRICTNESS[again.answer] > _STRICTNESS[answer]:
+                                base, answer, reason = again.base, again.answer, again.reason
+                                context_rule = again.context_rule
+                                sentence = f"{again.sentence} (modified: {said})"
+                            if answer == "deny":
+                                break
                         if answer == "allow":
                             sentence = f"{action.title}: do it, modified — {said}"
                     else:

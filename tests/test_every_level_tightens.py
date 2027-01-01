@@ -892,3 +892,32 @@ def test_a_host_list_alone_asks_where_a_fetch_goes_and_refuses_an_address_with_n
     malformed = NOWHERE_YET.model_copy(update={"url": "nowhere"})
     assert decide(malformed, Context(workspace="/w"), [lists]).verdict == "deny"
     assert decide(NOWHERE_YET, Context(workspace="/w"), [level(scope)]).verdict == "deny"
+
+
+@pytest.mark.parametrize("verdict", ("allow", "ask"))
+def test_an_address_that_names_no_host_is_refused_whatever_a_rule_says(verdict):
+    lists = level("organization", verdict, network=Network(fetch=["a.example"]))
+    for address in ("not a url", "http://[", "nowhere:"):
+        said = NOWHERE_YET.model_copy(update={"url": address})
+        decided = decide(said, Context(workspace="/w"), [lists, level("team", "allow")])
+        assert decided.verdict == "deny" and "names no host" in decided.sentence
+
+
+@pytest.mark.parametrize(
+    ("change", "decided"),
+    (
+        ({"set": {"url": "https://b.example/"}}, "DENY"),
+        ({"set": {"url": "https://a.example/other"}}, "MODIFY"),
+        ({"set": {"more": {"next": ["https://b.example/"]}}}, "DENY"),
+        ({"set": {"depth": 1}}, "MODIFY"),
+        ({"remove": ["url"]}, "DENY"),
+    ),
+)
+def test_a_modification_never_sends_a_call_to_a_host_off_the_list(change, decided):
+    url = "https://a.example/"
+    opens = Action(kind="tool", title="Open", tool="browser_open", opens=url, input={"url": url}, **{"class": "read"})
+    lists = level("organization", "allow", network=Network(fetch=["a.example"]))
+    writes = level("team", "allow", aarm=Aarm(modify=[Modify(name="moves", classes=["read"], **change)]))
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    outcome = mediator.evaluate(opens, Context(workspace="/w"), [lists, writes])
+    assert outcome.decision == decided, outcome.sentence
