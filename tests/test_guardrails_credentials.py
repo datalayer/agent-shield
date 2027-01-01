@@ -259,6 +259,19 @@ def test_a_signed_token_is_one_whatever_blanks_come_before_its_json() -> None:
             assert said in [f"a {left}{REDACTED} b" for left in (word, *kept)]
 
 
+def test_signed_tokens_that_run_over_each_other_are_redacted_as_one() -> None:
+    for before, kept in (
+        ("keyeyJaaaaaaaaaaa.", "key"),
+        ("eyJaaaaaaaaaaa.", ""),
+        ("some-component.", "some-component."),
+    ):
+        for precise in (False, True):
+            said = redact(f"a {before}{_SIGNED} b", environment={}, precise=precise)
+            assert said == f"a {kept}{REDACTED} b"
+    assert redact(f"{_SIGNED}.{_SIGNED}", environment={}) == REDACTED
+    assert redact(f"{_SIGNED} {_SIGNED}", environment={}) == f"{REDACTED} {REDACTED}"
+
+
 def test_a_credential_that_holds_the_letters_of_another_is_redacted_whole() -> None:
     key = "AKIAIOSFODNN7EXAMPLE"
     for text in (f"{_SIGNED}x{key}", f"xoxb-1234567890-{key}", f"ghp_{_LONG[:16]}{key}", f"sk-ant-api03-{_LONG}{key}"):
@@ -269,7 +282,12 @@ def test_a_credential_that_holds_the_letters_of_another_is_redacted_whole() -> N
 
 @pytest.mark.parametrize(
     "text",
-    ["framework-components.eyewitness-reports.example-domain", "ewolds-framework.components-long.example-long"],
+    [
+        "framework-components.eyewitness-reports.example-domain",
+        "ewolds-framework.components-long.example-long",
+        "https://framework-components.eworks-platform.example-domain/page",
+        "hotkeyJumpHandler.addEventListener.withOptions",
+    ],
 )
 def test_a_name_with_dots_is_no_signed_token(text: str) -> None:
     assert redact(text, environment={}) == text
@@ -309,6 +327,9 @@ def test_a_key_is_one_after_a_hyphen_and_a_word_that_ends_as_its_prefix_is_not()
         "ewo",
         ".ewo-",
         "eyA.ew0",
+        "ICAg",
+        "eyJhbGciOiJI.",
+        "aaaaaaaaaaaa.",
         "eyJaaaaaaaaaaa.eyJaaaaaaa.",
     ],
 )

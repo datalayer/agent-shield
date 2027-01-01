@@ -170,12 +170,11 @@ def test_a_diff_is_kept_as_hash_and_size_never_text():
 
 
 def _every_pattern(text: str) -> str:
-    """What redaction is: every pattern put to the whole text, one after another."""
+    """What redaction is: every shape put to the whole text, one after another."""
     from agent_shield.guardrails.credentials import SHAPES
 
     for shape in SHAPES:
-        pattern = shape.pattern
-        text = pattern.sub((lambda m: m.group(1) + REDACTED) if pattern.groups else REDACTED, text)
+        text = shape.redacted_in(text)
     return text
 
 
