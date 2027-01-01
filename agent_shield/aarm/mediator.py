@@ -262,8 +262,7 @@ class Would:
 
 def _variants(action: Action, classes: Sequence[str] | None) -> list[Action]:
     """The action once per class it does, its own class first."""
-    others = [item for item in dict.fromkeys([*(classes or ()), *action.also]) if item != action.action_class]
-    return [action, *(action.model_copy(update={"action_class": item, "also": ()}) for item in others)]
+    return action.model_copy(update={"also": (*(classes or ()), *action.also)}).by_class()
 
 
 def _matches(row: ContextRule | Modify, action: Action) -> bool:

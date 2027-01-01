@@ -365,8 +365,8 @@ class Action(_Strict):
     also: tuple[ActionClass, ...] = Field(
         default=(),
         description=(
-            "The other classes the action does, when it does more than its own (an edit that runs a command): the "
-            "mediator puts each to the documents, and the strictest answer stands."
+            "The other classes the action does, when it does more than its own (an edit that runs a command): each "
+            "is put to the documents, and the strictest answer stands."
         ),
     )
     title: str
@@ -412,6 +412,11 @@ class Action(_Strict):
     def does(self, action_class: str) -> bool:
         """Whether the action is of a class, its own or another it does too."""
         return action_class == self.action_class or action_class in self.also
+
+    def by_class(self) -> list[Action]:
+        """The action once per class it does, its own first."""
+        classes = dict.fromkeys((self.action_class, *self.also))
+        return [self.model_copy(update={"action_class": each, "also": ()}) for each in classes]
 
 
 class SoftLimit(_Strict):

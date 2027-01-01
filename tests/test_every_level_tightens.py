@@ -897,6 +897,26 @@ def test_code_nobody_sees_is_not_run_where_a_level_reads_its_commands(rules, sai
     assert found is None if said is None else said in (found or "")
 
 
+def test_a_tool_nobody_sees_is_offered_only_where_every_class_it_does_may_be():
+    context = Context(workspace="/w")
+    limited = level("team", limits=Limits(bytes_written=Threshold(soft=1, hard=2)))
+    no_send = Policy(
+        scope="team",
+        rules=[Rule(name="no", decision="deny", classes=["send"]), Rule(name="yes", decision="allow")],
+    )
+    for also, documents, offered in (
+        ((), [no_send], True),
+        (("write",), [no_send], True),
+        (("send",), [no_send], False),
+        ((), [level("organization", "allow"), limited], True),
+        (("write",), [level("organization", "allow"), limited], False),
+    ):
+        runs = Action(kind="other", title="`tool`", also=also, **{"class": "execute"})
+        assert (unseen_refusal(runs, context, documents) is None) == offered, also
+        if limited not in documents:
+            assert (decide(runs, context, documents).verdict == "allow") == offered, also
+
+
 def test_a_write_nobody_sees_is_not_offered_where_the_bytes_written_are_limited():
     limited = level("team", limits=Limits(bytes_written=Threshold(soft=1, hard=2)))
     draws = Action(kind="other", title="`image_generation`", **{"class": "write"})

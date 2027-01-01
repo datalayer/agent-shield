@@ -217,6 +217,9 @@ def test_plain_commands_raise_no_flag(command):
         ("<<<a unlink x", "unlink"),
         ("0<&3 unlink x", "unlink"),
         ("flock lock /bin/rm x", "rm"),
+        ("flock lock unlink x", "unlink"),
+        ("/usr/bin/flock -n lock shred x", "shred"),
+        ("taskset 1 truncate -s0 x", "truncate"),
     ],
 )
 def test_deleting_commands_are_classed_delete(command, family):

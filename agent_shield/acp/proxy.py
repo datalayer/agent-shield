@@ -1983,12 +1983,12 @@ class _InnerClient:
 
     def _runs(self, session: SessionState, action: Action, decision: Decision, key: str) -> None:
         """A call the harness runs: counted, and what it touches labels the session, asked about or not."""
-        if key in session.counted:
-            return
-        if decision.verdict == "deny":
-            # It ran all the same: a refusal is counted nothing, what runs is.
-            decision = decision.model_copy(update={"verdict": "ask", "counted": True})
-        self.proxy.count(session, action, decision, key)
+        if key not in session.counted:
+            if decision.verdict == "deny":
+                # It ran all the same: a refusal is counted nothing, what runs is.
+                decision = decision.model_copy(update={"verdict": "ask", "counted": True})
+            self.proxy.count(session, action, decision, key)
+        # Counted already, it may have become another thing since.
         outcome = session.outcomes.get(key)
         if outcome is not None and session.mediator is not None:
             session.mediator.context.carry(outcome.labels, outcome.id)

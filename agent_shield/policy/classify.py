@@ -163,6 +163,12 @@ _RUNS_ANOTHER = frozenset(
     "sudo doas su env command exec builtin xargs parallel nohup setsid time timeout nice ionice stdbuf busybox "
     "watch eval coproc if then else elif while until do ! { -exec -execdir -ok -okdir".split()
 )
+#: And after one of these, which run a program and nothing else.
+_WRAPS_ANOTHER = frozenset(
+    "flock chroot unshare nsenter taskset chrt setarch linux32 linux64 prlimit numactl strace ltrace valgrind "
+    "runuser pkexec systemd-run systemd-inhibit firejail bwrap fakeroot faketime dbus-run-session catchsegv "
+    "setpriv capsh runcon gosu su-exec tini dumb-init entr noglob nocorrect repeat".split()
+)
 #: The programs that run a text they are given, or that is piped to them, wherever they are named.
 _SHELLS = frozenset("sh bash dash zsh ksh ash fish csh tcsh ssh xargs parallel eval".split())
 #: The programs to which every word is a text: they print it, or look for it.
@@ -390,7 +396,7 @@ def _command_deletes(words: list[str]) -> str | None:  # noqa: C901
                     return _GIT_CHECKOUT
         elif program == "find" and delete > index:
             return _FIND
-        another = another or program in _RUNS_ANOTHER
+        another = another or program in _RUNS_ANOTHER or program in _WRAPS_ANOTHER
         runs = another or (runs and _ASSIGNMENT.match(written) is not None)
     return None
 

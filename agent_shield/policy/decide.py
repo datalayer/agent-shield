@@ -842,7 +842,19 @@ def _with_authorization(decision: Decision, allowed: Decision | None, temporal: 
 
 
 def decide(action: Action, context: Context, policies: Sequence[Policy]) -> Decision:
-    """Decide one action against the policies in force (see the module)."""
+    """Decide one action against the policies in force (see the module).
+
+    One that does more than its own class (``Action.also``) is decided in
+    each: the strictest answer stands, and a question names every soft limit.
+    """
+    if action.also:
+        answers = [decide(each, context, policies) for each in action.by_class()]
+        strictest = max(answers, key=lambda said: _STRICTNESS[said.verdict])
+        crossed = {each.key: each for said in answers for each in said.soft_limits}
+        if strictest.verdict != "ask" or len(crossed) == len(strictest.soft_limits):
+            return strictest
+        sentence = told_of_limits(strictest.sentence, crossed.values())
+        return strictest.model_copy(update={"sentence": sentence, "soft_limits": tuple(crossed.values())})
     if action.action_class is None:
         raise ValueError(f"{action.title}: an action with no class has nothing to decide")
     ordered = sorted(policies, key=_rank)

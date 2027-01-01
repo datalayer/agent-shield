@@ -360,7 +360,13 @@ def unseen_refusal(  # noqa: C901
     Of the platform's default the rules and the lists are not read: the host
     answers for what it offers. What of it always holds does here too: its
     limits, its authorizer's classes, its Dogwood set.
+
+    One that does more than its own class (``Action.also``) is offered only
+    where each may be.
     """
+    if action.also:
+        refusals = (unseen_refusal(each, context, policies) for each in action.by_class())
+        return next((refusal for refusal in refusals if refusal is not None), None)
     from agent_shield.aarm.context import labels_of  # here: the mediator reads the policy, not the policy the mediator
 
     ordered = sorted(policies, key=_rank)

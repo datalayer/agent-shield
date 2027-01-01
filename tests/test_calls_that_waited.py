@@ -391,6 +391,15 @@ async def test_a_call_allowed_then_refused_counts_only_if_it_ran(tmp_path, now, 
     assert session.state.failed and session.state.state.tool_calls == 1
 
 
+@pytest.mark.parametrize("status", ("pending", "completed"))
+async def test_a_call_counted_then_refused_as_another_thing_labels_the_session(tmp_path, status):
+    session = Session(tmp_path, rule("no", "deny", classes=["delete"]), rule("x", "allow"))
+    await session.said("1", command="ls")
+    await session.updated("1", command="rm a", status=status)
+    assert session.state.failed and session.state.state.tool_calls == 1
+    assert ("destructive" in session.state.mediator.context.labels) == (status == "completed")
+
+
 @pytest.mark.parametrize("by", ("a rule", "a limit", "an update"))
 @pytest.mark.parametrize("status", ("pending", "in_progress", "completed"))
 async def test_a_call_refused_when_it_runs_already_is_counted_and_labels_the_session(tmp_path, status, by):
