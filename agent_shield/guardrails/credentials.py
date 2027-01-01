@@ -58,15 +58,17 @@ _API_KEY = (
     r"|proj-[A-Za-z0-9_\-]{40,}"
     r")"
 )
-#: A signed token: its header starts as JSON does, and so does what it says
-#: where it is written inside a word. Of a word only its first ``eyJ`` is
-#: tried, with what comes before it kept (the group): a later one ends at the
-#: same dot, so a header may be any length and a text made of its first
-#: letters is still read once.
+#: How a JSON object starts in base64: ``{`` then a name, a space or the end of a line.
+_JSON = r"e(?:y[AI-L]|w[0ko])"
+#: A signed token: its header starts as JSON does (``eyJ``), and so does what it
+#: says where it is written inside a word, or where its header starts otherwise.
+#: Of a word only the first such start is tried, with what comes before it kept
+#: (the group): a later one ends at the same dot, so a header may be any length
+#: and a text made of its first letters is still read once.
 _SIGNED = (
-    r"(?<![A-Za-z0-9_\-])((?:(?!eyJ)[A-Za-z0-9_\-])*)eyJ(?:"
-    r"(?<![A-Za-z0-9_\-]eyJ)[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"
-    r"|[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{7,}"
+    rf"(?<![A-Za-z0-9_\-])((?:(?!{_JSON})[A-Za-z0-9_\-])*)(?:"
+    r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"
+    rf"|{_JSON}[A-Za-z0-9_\-]{{10,}}\.{_JSON}[A-Za-z0-9_\-]{{7,}}"
     r")\.[A-Za-z0-9_\-]{10,}"
 )
 
@@ -106,7 +108,7 @@ SHAPES: tuple[Shape, ...] = (
     Shape("a Slack token", re.compile(r"xox[abposr]-[A-Za-z0-9\-]{10,}"), ("xox",)),
     # Not inside a word: four letters that a picture in base64 holds now and then.
     Shape("a Google API key", re.compile(r"AIza(?<![A-Za-z0-9_]AIza)[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_])"), ("AIza",)),
-    Shape("a signed token", re.compile(_SIGNED), ("eyJ",)),
+    Shape("a signed token", re.compile(_SIGNED), ("eyJ", ".ey", ".ew")),
     Shape("a bearer token", re.compile(r"(?i)(bearer\s+)[A-Za-z0-9_\-\.=]{8,}"), (), ("bearer",), False),
     Shape(
         "a secret said by its name",
@@ -118,6 +120,12 @@ SHAPES: tuple[Shape, ...] = (
         False,
     ),
 )
+
+#: The order a text is redacted in, which is not the one the kinds are said in: what holds another goes
+#: first. A key's letters may be anywhere in a signature, and redacted alone they would leave the rest of
+#: the token to be read.
+_RANK = {"a private key": 0, "a signed token": 1, "an AWS access key": 3}
+_TO_REDACT = tuple(sorted(SHAPES, key=lambda shape: _RANK.get(shape.kind, 2) if shape.precise else 4))
 
 #: The words of a variable's name that make it a secret, as a part of the name
 #: (``EARTHDATA_TOKEN``, ``DATALAYER_AGENT_USER_SECRET_<UID>``, ``GH_PAT``)…
@@ -364,7 +372,7 @@ def redact(text: str, *, environment: Mapping[str, Any] | None = None, precise: 
         if value in text:
             text = text.replace(value, REDACTED)
     lowered: str | None = None
-    for shape in SHAPES:
+    for shape in _TO_REDACT:
         if precise and not shape.precise:
             continue
         if lowered is None and shape.any_case:

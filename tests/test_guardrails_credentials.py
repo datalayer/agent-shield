@@ -11,6 +11,7 @@ its shape when it looks like one.
 
 from __future__ import annotations
 
+import base64
 import os
 import time
 import uuid
@@ -227,6 +228,36 @@ def test_a_signed_token_is_one_whatever_the_length_of_its_header(before: str) ->
     assert credentials_in(before + signed, environment={}) == ["a signed token"]
 
 
+@pytest.mark.parametrize("space", ["", " ", "\n", "\r\n", "\t", "\n  "])
+@pytest.mark.parametrize("name", ["sub", "1", "é"])
+@pytest.mark.parametrize("before", ["", "backup-", "key"])
+def test_a_signed_token_is_one_however_its_json_is_spaced(space: str, name: str, before: str) -> None:
+    def part(said: str) -> str:
+        return base64.urlsafe_b64encode(said.encode()).decode().rstrip("=")
+
+    says = part(f'{{{space}"{name}": "1234567890"}}')
+    for header in (part('{"alg": "HS256"}'), part(f'{{{space}"alg": "HS256"}}')):
+        signed = f"{header}.{says}.abcdefghijklmnop"
+        assert redact(f"a {before}{signed} b", environment={}) == f"a {before}{REDACTED} b"
+        assert credentials_in(before + signed, environment={}) == ["a signed token"]
+
+
+def test_a_credential_that_holds_the_letters_of_another_is_redacted_whole() -> None:
+    key = "AKIAIOSFODNN7EXAMPLE"
+    for text in (f"{_SIGNED}x{key}", f"xoxb-1234567890-{key}", f"ghp_{_LONG[:16]}{key}", f"sk-ant-api03-{_LONG}{key}"):
+        assert redact(f"a {text} b", environment={}) == f"a {REDACTED} b"
+    # The kinds are said in the order they were.
+    assert credentials_in(f"{_SIGNED}x{key}", environment={}) == ["an AWS access key", "a signed token"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["framework-components.eyewitness-reports.example-domain", "ewolds-framework.components-long.example-long"],
+)
+def test_a_name_with_dots_is_no_signed_token(text: str) -> None:
+    assert redact(text, environment={}) == text
+
+
 def test_a_key_is_one_after_a_hyphen_and_a_word_that_ends_as_its_prefix_is_not() -> None:
     assert redact(f"old-sk-{_LONG}", environment={}) == f"old-{REDACTED}"
     google = "AIza" + "b" * 35
@@ -258,6 +289,9 @@ def test_a_key_is_one_after_a_hyphen_and_a_word_that_ends_as_its_prefix_is_not()
         ".eyJ-eyJ",
         "a",
         "aeyJ",
+        "ewo",
+        ".ewo-",
+        "eyA.ew0",
         "eyJaaaaaaaaaaa.eyJaaaaaaa.",
     ],
 )

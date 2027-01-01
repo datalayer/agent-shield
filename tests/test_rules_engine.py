@@ -304,3 +304,9 @@ def test_the_engine_imports_no_policy_document() -> None:
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_what_says_which_rule_is_read_is_the_packages_own() -> None:
+    from agent_shield import rules
+
+    assert rules.ruling_rules([]) == {}

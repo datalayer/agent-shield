@@ -810,6 +810,7 @@ __all__ = [
     "is_read_only",
     "matches",
     "rule_on_tool",
+    "ruling_rules",
     "signs_of",
     "split_ref",
     "strictest",
