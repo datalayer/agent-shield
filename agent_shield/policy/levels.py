@@ -23,12 +23,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence, Set
 from fnmatch import fnmatchcase
-from urllib.parse import urlsplit
 
 from .aarm import names_call
 from .cedar import action_uid
 from .classify import KIND_CLASS
-from .decide import Context, _host_allowed, _matches, _needs_authorizer, _off_the_list, _rank, decide, lends
+from .decide import Context, _host_allowed, _matches, _needs_authorizer, _off_the_list, _rank, decide, host_of, lends
 from .default import PlatformDefault
 from .model import (
     LIMIT_NAMES,
@@ -265,7 +264,7 @@ def host_refusal(title: str, url: str | None, policies: Sequence[Policy]) -> str
     """
     if not url:
         return None
-    host = urlsplit(url).hostname
+    host = host_of(url)
     listing = [policy for policy in sorted(policies, key=_rank) if policy.network.fetch]
     for policy in [policy for policy in listing if not isinstance(policy, PlatformDefault)] or listing:
         if host is None:

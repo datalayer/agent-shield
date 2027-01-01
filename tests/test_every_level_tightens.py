@@ -47,6 +47,7 @@ from agent_shield.policy import (
     decide,
     default_policy,
     hard_limit_reached,
+    host_of,
     host_refusal,
     servers_lent,
     unseen_refusal,
@@ -953,6 +954,55 @@ def test_an_address_added_beside_the_one_opened_is_held_to_the_lists_however_it_
     writes = level("team", "allow", aarm=Aarm(modify=[Modify(name="adds", classes=["read"], set={"next": address})]))
     mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
     assert mediator.evaluate(opens, Context(workspace="/w"), [lists, writes]).decision == "DENY"
+
+
+@pytest.mark.parametrize(
+    ("address", "host"),
+    (
+        ("https://a.example/page?q=x\\y#z\\w", "a.example"),
+        (" https://A.example.:8443/", "a.example"),
+        ("https://someone@a.example/", "a.example"),
+        ("https://xn--bcher-kva.example/", "xn--bcher-kva.example"),
+        ("http://[::1]:80/", "::1"),
+        ("https://b.example\\@a.example/page", None),
+        ("https:\\\\b.example/@a.example", None),
+        ("https://b.exam\tple/", None),
+        ("https://%62.example/", None),
+        ("https://b\u3002example/", None),
+        ("https://b.ex\u00adample/", None),
+        ("https:/a.example/", None),
+        ("nowhere:", None),
+    ),
+)
+def test_a_host_is_read_only_where_every_program_reads_the_same(address, host):
+    assert host_of(address) == host
+
+
+TWO_WAYS = (
+    "https://b.example\\@a.example/page",
+    "https://%62.example/",
+    "https:/b.example/",
+    "//b.example\\@a.example/",
+)
+
+
+@pytest.mark.parametrize("address", TWO_WAYS)
+@pytest.mark.parametrize("held", ("url", "opens"))
+def test_an_address_read_two_ways_is_refused_by_a_list_and_beside_a_pap_company(address, held):
+    action = Action(kind="tool", title="Open", tool="browser_open", **{"class": "read", held: address})
+    listed = [level("organization", "allow", network=Network(fetch=["a.example"]))]
+    assert decide(action, Context(workspace="/w"), listed).verdict == "deny"
+    assert host_refusal("A page", address, listed)
+    beside = decide(action, Context(workspace="/w", companies=("b.example",)), [level("organization", "allow")])
+    assert (beside.verdict, beside.rule) == ("deny", "pap")
+
+
+def test_a_last_dot_hides_no_pap_company():
+    action = Action(kind="fetch", title="Fetch", url="https://b.example./", **{"class": "read"})
+    assert (
+        decide(action, Context(workspace="/w", companies=("b.example",)), [level("organization", "allow")]).verdict
+        == "deny"
+    )
 
 
 NESTED = {"request": {"url": "https://a.example/", "depth": 1}, "also": ["https://a.example/"]}

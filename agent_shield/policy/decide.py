@@ -49,6 +49,7 @@ none and a dogwood set needs one).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Container, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -381,15 +382,40 @@ def _is_fetch(action: Action) -> bool:
     return action.kind == "fetch" or action.url is not None
 
 
+#: What programs read each their own way in an address: a browser takes a backslash for a slash,
+#: and drops a tab or a line end.
+_READ_TWO_WAYS = re.compile(r"[\\\x00-\x1f\x7f]")
+_HOST = re.compile(r"[a-z0-9._-]+|[0-9a-f:.]+")
+#: An address of the web, however it is written: it opens a host even where none can be read.
+_OF_THE_WEB = re.compile(r"\s*(?:(?:https?|wss?|ftp):|[\\/]{2})", re.IGNORECASE)
+
+
+def host_of(address: str) -> str | None:
+    """The host an address opens, lower case, when every program reads the same one; else ``None``.
+
+    ``https://blocked.example\\@allowed.example/`` is ``allowed.example`` to Python and
+    ``blocked.example`` to a browser. Such an address names no host, nor does one whose host is
+    percent-encoded or outside ASCII (its ``xn--`` form is read): a list of hosts refuses it.
+    """
+    address = address.strip()
+    before_the_query = re.split(r"[?#]", address, maxsplit=1)[0]
+    if _READ_TWO_WAYS.search(before_the_query):
+        return None
+    try:
+        host = (urlsplit(address).hostname or "").lower()
+    except ValueError:
+        return None
+    # A last dot is the same host.
+    host = host.removesuffix(".")
+    return host if _HOST.fullmatch(host) else None
+
+
 def _address(action: Action) -> tuple[bool, str | None]:
     """Whether the action opens an address the hosts are read for, and its host when it is known."""
     address = action.url or action.opens
     if address is None:
         return action.kind == "fetch", None
-    try:
-        return True, urlsplit(address).hostname
-    except ValueError:
-        return True, None
+    return True, host_of(address)
 
 
 def _off_the_list(subject: str, host: str, policy: Policy) -> Decision:
@@ -523,6 +549,35 @@ def levels_say(
     return levels_said(action, context, policies, spoken=spoken)[1]
 
 
+def _beside_a_company(action: Action, found: Decision | None) -> Decision | None:
+    """What is decided of a fetch whose host is not known, where the application connects companies through PAP."""
+    if found is not None and found.verdict == "deny":
+        return found
+    address = action.url or action.opens
+    if address is not None and _OF_THE_WEB.match(address):
+        return Decision(
+            verdict="deny",
+            decided_by="network",
+            rule="pap",
+            sentence=(
+                f"{_subject(action)}: leave it to me — the host of {address} cannot be read for sure, and a company "
+                "the application connects through PAP is never reached by a fetch"
+            ),
+        )
+    if found is not None and found.verdict != "allow":
+        return found
+    return Decision(
+        verdict="ask",
+        decided_by="network",
+        rule="pap",
+        counted=True,
+        sentence=(
+            f"{_subject(action)}: ask me first — it names no host yet, and a company the application connects "
+            "through PAP is never reached by a fetch"
+        ),
+    )
+
+
 def levels_said(
     action: Action, context: Context, policies: Sequence[Policy], *, spoken: Container[int] = ()
 ) -> tuple[bool, Decision | None]:
@@ -556,17 +611,8 @@ def levels_said(
             below = _unsaid(action, host)
         if found is None or (below is not None and _STRICTNESS[below.verdict] >= _STRICTNESS[found.verdict]):
             found = below
-    if opens and host is None and context.companies and (found is None or found.verdict == "allow"):
-        found = Decision(
-            verdict="ask",
-            decided_by="network",
-            rule="pap",
-            counted=True,
-            sentence=(
-                f"{_subject(action)}: ask me first — it names no host yet, and a company the application connects "
-                "through PAP is never reached by a fetch"
-            ),
-        )
+    if opens and host is None and context.companies:
+        found = _beside_a_company(action, found)
     if limit is not None and (found is None or found.verdict != "deny"):
         return said, limit
     return said, found
@@ -598,7 +644,7 @@ def request_for(action: Action, context: Context) -> EvaluationRequest:
             id=context.workspace.strip("/") if action.inside else action.path.strip("/"),
         )
     elif action.url:
-        host = urlsplit(action.url).hostname or "-"
+        host = host_of(action.url) or "-"
         resource = Resource(type="host", id=host)
     elif action.command is not None or action.action_class in WORKSPACE_CLASSES:
         # A command, or a file action whose path the request does not carry
