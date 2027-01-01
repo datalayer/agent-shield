@@ -396,6 +396,11 @@ _OF_THE_WEB = re.compile(r"(?:(?:view-source|blob|filesystem):)*(?:(?:https?|wss
 _DROPPED = re.compile(r"[\x00-\x20\x7f]")
 
 
+def of_the_web(address: str) -> bool:
+    """Whether a browser opens a host of the web for an address, even one :func:`host_of` reads none in."""
+    return _OF_THE_WEB.match(_DROPPED.sub("", address)) is not None
+
+
 def host_of(address: str) -> str | None:
     """The host an address opens, lower case, when every program reads the same one; else ``None``.
 
@@ -600,7 +605,7 @@ def _beside_a_company(action: Action, found: Decision | None) -> Decision | None
     if found is not None and found.verdict == "deny":
         return found
     address = action.url or action.opens
-    if address is not None and _OF_THE_WEB.match(_DROPPED.sub("", address)):
+    if address is not None and of_the_web(address):
         return Decision(
             verdict="deny",
             decided_by="network",
