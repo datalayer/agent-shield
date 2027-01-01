@@ -147,6 +147,7 @@ CHANGES = {
     "a hard limit is reached": lambda s: setattr(s.state.state, "tool_calls", 9),
     "nothing": lambda s: None,
 }
+ASKS = "a document asks"
 AFTER_A_SECRET = Aarm(
     context=[ContextRule(name="after a secret", decision="deny", after=["sensitive"], classes=["execute", "write"])]
 )
@@ -392,13 +393,13 @@ async def test_a_call_allowed_then_refused_counts_only_if_it_ran(tmp_path, now, 
 
 @pytest.mark.parametrize("permitted", (False, True))
 @pytest.mark.parametrize("status", ("in_progress", "completed", "failed"))
-@pytest.mark.parametrize("change", [each for each in CHANGES if each != "a hard limit is reached"])
+@pytest.mark.parametrize("change", [*(each for each in CHANGES if each != "a hard limit is reached"), ASKS])
 async def test_a_call_allowed_is_read_again_when_it_runs(tmp_path, change, status, permitted):
     session = Session(tmp_path, rule("x", "allow"), **FIELDS)
     await session.said("1", command="ls")
     if permitted:
         assert await session.permitted("1", command="ls") == "allow"
-    CHANGES[change](session)
+    CHANGES.get(change, lambda s: s.documents(rule("x", "ask")))(session)
     await session.updated("1", status=status)
     # What the session did since holds a call that starts, not one that may have run before it.
     label = change == "the session did what it is refused after"

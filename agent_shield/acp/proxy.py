@@ -1954,9 +1954,9 @@ class _InnerClient:
         return True
 
     def _refused_running(self, session: SessionState, call: Call, status: str) -> Decision | None:
-        """Why a call that went on is refused now that the harness says it runs, or ``None``.
+        """Why a call that went on is refused, or asked about, now that the harness says it runs, or ``None``.
 
-        Read whole when it starts. Once it runs, only when the documents
+        Nobody is left to ask of a call that runs: either ends the turn. Read whole when it starts. Once it runs, only when the documents
         changed: what other calls did since is none of its doing.
         """
         proxy, documents = self.proxy, session.policies_in_force()
@@ -1966,8 +1966,7 @@ class _InnerClient:
             if outcome is None or not outcome.goes_on or not (starts or documents != call.under):
                 return None
         call.under = documents
-        stop = proxy.stopped(session, call.key, outcome, running=True)
-        return stop if stop is not None and stop.verdict == "deny" else None
+        return proxy.stopped(session, call.key, outcome, running=True)
 
     def _runs(self, session: SessionState, action: Action, decision: Decision, key: str) -> None:
         """A call the harness runs: counted, and what it touches labels the session, asked about or not."""

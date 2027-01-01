@@ -161,7 +161,7 @@ _AS_A_COMMAND = {**_ANYWHERE, "unlink": _UNLINK, "shred": _SHRED, "truncate": _T
 #: After one of these, any word may be the command that is run.
 _RUNS_ANOTHER = frozenset(
     "sudo doas su env command exec builtin xargs parallel nohup setsid time timeout nice ionice stdbuf busybox "
-    "watch eval if then else elif while until do ! -exec -execdir -ok -okdir".split()
+    "watch eval coproc if then else elif while until do ! { -exec -execdir -ok -okdir".split()
 )
 #: The programs that run a text they are given, or that is piped to them, wherever they are named.
 _SHELLS = frozenset("sh bash dash zsh ksh ash fish csh tcsh ssh xargs parallel eval".split())
@@ -169,7 +169,11 @@ _SHELLS = frozenset("sh bash dash zsh ksh ash fish csh tcsh ssh xargs parallel e
 _TAKES_TEXT = frozenset("echo printf grep egrep fgrep rg jq test [".split())
 #: And what ``git`` is asked where a message is a text.
 _GIT_TAKES_TEXT = frozenset({"commit", "log", "tag"})
-_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+#: A path to a program as systems keep them: it is one wherever it stands, whatever runs it (``flock f /bin/rm x``).
+_IN_A_BIN = re.compile(r"(?:^|/)s?bin/+[^/]+$")
+#: The stream a redirection names before it: ``2>f``, ``{fd}<f``.
+_A_STREAM = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 #: The options of ``git`` itself that stand before its command: alone, and with a value after them.
 _GIT_ALONE = frozenset(
@@ -223,11 +227,11 @@ def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], 
     commands: list[list[str]] = [[]]
     quoted: list[tuple[int, str, bool]] = []
     word: list[str] = []
-    started = truncates = target = quotes = backquoted = document = False
+    started = truncates = target = source = quotes = backquoted = document = False
     index, end = 0, len(line)
 
     def close() -> None:
-        nonlocal started, truncates, target, quotes
+        nonlocal started, truncates, target, source, quotes
         if started:
             text = "".join(word)
             if quotes and len(word) > 1 and _A_COMMAND_INSIDE.search(text):
@@ -235,10 +239,20 @@ def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], 
             if target:
                 truncates = truncates or text != "/dev/null"
                 target = False
+            elif source:
+                # What is read from is no word of the command: `</dev/null rm x`.
+                source = False
             else:
                 commands[-1].append(text)
         word.clear()
         started = quotes = False
+
+    def redirected() -> None:
+        nonlocal started
+        if started and not quotes and _A_STREAM.fullmatch("".join(word)):
+            word.clear()
+            started = False
+        close()
 
     while index < end:
         character = line[index]
@@ -283,13 +297,17 @@ def _commands(line: str) -> tuple[list[list[str]], list[tuple[int, str, bool]], 
             close()
             backquoted = backquoted != (character == "`")
             truncates = truncates or target  # `>(…)`: what is written to is not read here.
-            target = False
+            target = source = False
             commands.append([])
         elif character == "<":
-            close()
+            redirected()
+            source = True
             document = document or line.startswith("<<", index)
+            if line.startswith("<&", index):
+                index += 1
         elif character == ">":
-            close()
+            redirected()
+            source = False
             if line.startswith(">>", index):
                 index += 1
             else:
@@ -353,7 +371,8 @@ def _command_deletes(words: list[str]) -> str | None:  # noqa: C901
         for word in written.strip("{}").split(",") if braced else (written,):
             # A `!` before it is how an alias of git names a program.
             name = word.partition("$")[0].removeprefix("!")
-            family = _ANYWHERE.get(name) or (_AS_A_COMMAND.get(name.rpartition("/")[2]) if runs else None)
+            stands = runs or _IN_A_BIN.search(name) is not None
+            family = _ANYWHERE.get(name) or (_AS_A_COMMAND.get(name.rpartition("/")[2]) if stands else None)
             if family is not None and (family != _MV or braced or name != word or index + 1 < len(words)):
                 return family
         program = written.rpartition("/")[2]
