@@ -22,6 +22,8 @@
 - **A person's rules for a session** are a level of their own. An *always allow* answers for the person's own file (`LoadedPolicy.own`) and for the default; it lifts nothing an organization, a team or an agent's owner asks. `add_session_rule` is checked against every level, not the organization's alone.
 - **Removed:** the context rule `agent_document` added, and the `credentials` argument of `HarnessPermissions.documents`: neither is needed now.
 - `allowedProviders` is described as what it holds: the providers a sandbox may be launched on.
+- **PAP:** the company role and the `pap` extra take the SDK 1.x (`personal-agent-protocol>=1.0.4,<2`), which was 0.32.
+- **Calls nobody sees:** a tool the model's provider runs is not offered where a level's context rule holds such a call, or a modification changes it. A decision is bound to the server and the address of its action, a yes lifts no hard limit of any class the call does, and a rule added to a session is held to the session document of the agent's owner.
 
 ## 0.2.43
 

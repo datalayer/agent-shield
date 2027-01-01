@@ -2,7 +2,7 @@
 #
 # BSD 3-Clause License
 
-"""The Shield as a PAP company, standing in front of any agent, on PAP draft 0.4 (Operations v2).
+"""The Shield as a PAP company, standing in front of any agent, on PAP 1.0.
 
 A company puts *any* agent behind the Personal Agent Protocol by running it
 behind the Shield in the company role: the PAP SDK's company service does
@@ -11,7 +11,7 @@ SDK's two points where the agent is asked — ``pap.company.agent`` (a turn
 of a conversation) and ``pap.company.operationExecutor`` (an operation the
 person confirmed) — and **decides each incoming operation as an action of
 the company's policy** before the agent sees it. The SDK is the one of PAP
-draft 0.4 (personal-agent-protocol 0.32), Operations v2: an action that needs
+1.0 (personal-agent-protocol 1.0.4 and later): an action that needs
 the person's approval is refused with ``403 approval_required`` and the
 operation, and the same request with the person's approval performs it:
 

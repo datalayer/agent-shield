@@ -67,8 +67,8 @@ otel = ["opentelemetry-sdk>=1.26", "opentelemetry-exporter-otlp-proto-http>=1.26
 # the catalogue's sandbox stack behind them.
 register = ["agentspecs>=0.0.107"]
 # The company role of PAP: the Shield in front of any agent, on the PAP SDK's company service.
-# The role is on draft 0.4 (Operations v2): the SDK 0.32.
-pap = ["personal-agent-protocol>=0.32.0,<0.33"]
+# The role is on PAP 1.0, as published, and takes the SDK that follows its next draft.
+pap = ["personal-agent-protocol>=1.0.4,<2"]
 # Cedar 4 in process: the `cedar` authorizer and the policy document's `dogwood` set.
 cedar = ["cedarpy>=4.12,<5"]
 # Dogwood's reference interpreter (bindings/dogwood-python): what `agent-shield dogwood`
@@ -87,8 +87,8 @@ openhands = ["datalayer-agent-shield[register]"]
 all = ["datalayer-agent-shield[websocket,serve,otel,register,pap,cedar]"]
 test = [
   "agentspecs>=0.0.107",
-  # 0.32: PAP draft 0.4 (Operations v2), which the PAP tests use.
-  "personal-agent-protocol>=0.32.0,<0.33",
+  # PAP 1.0, which the PAP tests use.
+  "personal-agent-protocol>=1.0.4,<2",
   # tests/test_cli.py reads pyproject.toml; tomllib is 3.11+.
   "tomli>=2; python_version < '3.11'",
   "pytest>=7.0",
