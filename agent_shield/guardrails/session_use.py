@@ -35,7 +35,7 @@ from datetime import datetime
 from typing import Any
 
 from agent_shield.aarm.context import BUILT_IN_LABELS, SessionContext
-from agent_shield.guardrails.budget import BudgetState
+from agent_shield.guardrails.budget import CREDITS_PER_USD, BudgetState
 from agent_shield.policy.decide import LimitState
 from agent_shield.policy.temporal import EventLog
 
@@ -111,20 +111,32 @@ class SessionUse:
     def take(self, value: Mapping[str, Any]) -> None:
         """Take what a session carried: never less than what is known of it here."""
         for name in _COUNTERS:
-            known = getattr(self.limits, name)
-            setattr(self.limits, name, max(known, int(value.get(name) or 0)))
+            if name != "spend":
+                setattr(self.limits, name, max(getattr(self.limits, name), int(value.get(name) or 0)))
+        self._take_spend(int(value.get("spend") or 0), float(value.get("usd_pending") or 0.0))
         self.limits.soft_asked.update((str(document), str(name)) for document, name in value.get("asked") or ())
         self.labels.update(str(label) for label in value.get("labels") or ())
         self.claimed.update(str(label) for label in value.get("claimed") or ())
         model = self.model
         model.last_tokens = max(model.last_tokens, int(value.get("last_tokens") or 0))
         model.last_credits = max(model.last_credits, int(value.get("last_credits") or 0))
-        model.usd_pending = max(model.usd_pending, float(value.get("usd_pending") or 0.0))
         model.unpriced = model.unpriced or str(value.get("unpriced") or "")
         if value.get("until"):
             until, known = datetime.fromisoformat(str(value["until"])), self.until()
             if known is None or known < until:
                 self.let_events_go(until)
+            elif all(each.at != until for each in self.history.events):
+                # What it did up to then is not held here, whatever it did since.
+                lost = self.history.lost
+                self.history.lost = until if lost is None else max(lost, until)
+
+    def _take_spend(self, credits: int, usd: float) -> None:
+        """Take a spend carried, its credits and its dollars toward the next, read as one sum."""
+        carried = credits + usd * CREDITS_PER_USD
+        if carried > self.limits.spend + self.model.usd_pending * CREDITS_PER_USD:
+            # A hair above, as where a response is counted (``BudgetState.spent``).
+            self.limits.spend = int(carried + 1e-9)
+            self.model.usd_pending = max(0.0, (carried - self.limits.spend) / CREDITS_PER_USD)
 
 
 #: What a name that would read as another is carried behind (:func:`_carried_as`).
@@ -214,12 +226,13 @@ class SessionUses:
         Two that are one agent here (the session's own, and another of the
         name its own now has) are counted together, not the larger of the two.
         """
-        together: dict[str, dict[str, int]] = {}
+        together: dict[str, dict[str, Any]] = {}
         for key, value in carried.items():
             name = _carried_by(key, agent)
-            counted = together.setdefault(name, dict.fromkeys(_COUNTERS, 0))
+            counted = together.setdefault(name, {**dict.fromkeys(_COUNTERS, 0), "usd_pending": 0.0})
             for counter in _COUNTERS:
                 counted[counter] += int(value.get(counter) or 0)
+            counted["usd_pending"] += float(value.get("usd_pending") or 0.0)
             self.of(session, name).take({**value, **counted})
 
 

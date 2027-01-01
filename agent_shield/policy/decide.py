@@ -510,7 +510,9 @@ def levels_said(
     if not said and (not spoken or any(id(policy) in spoken for policy in beneath)):
         # The default is read, its hosts and its servers even where its context rules speak for its rules.
         under, below = _said_by(action, beneath, opens, host, spoken)
-        if not under and not spoken:
+        nowhere = action.url is None and action.opens is None and (found or below) is not None
+        if not under and not spoken and not nowhere:
+            # A fetch that names no address yet, where a document lists hosts, keeps its question.
             below = _unsaid(action, host)
         if found is None or (below is not None and _STRICTNESS[below.verdict] >= _STRICTNESS[found.verdict]):
             found = below

@@ -337,7 +337,7 @@ class EventLog:
         cut = event.at - self.horizon
         while len(events) > self.limit or events[0].at < cut:
             gone = events.popleft()
-            self.lost = gone.at
+            self.lost = gone.at if self.lost is None else max(self.lost, gone.at)
             decisions = self._decisions.get(gone.key)
             if decisions is not None:
                 kept = [each for each in decisions if each is not gone]

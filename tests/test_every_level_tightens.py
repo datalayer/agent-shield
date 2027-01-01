@@ -865,3 +865,30 @@ when temporal {{ formerly within 1h {action}::response{{ eventResource: resource
         if decision.goes_on:
             desk.shield.completed(decision, {"ok": True})
     assert found == ["allow", "allow", "deny", "allow"]
+
+
+def test_a_label_only_claimed_does_not_turn_a_refusal_into_a_question():
+    section = Aarm(
+        context=[
+            ContextRule(name="no", after=["sensitive"], decision="deny", classes=["read"]),
+            ContextRule(name="yes", after=["did:send"], decision="allow", classes=["read"]),
+        ]
+    )
+    documents = [level("team", "allow", aarm=section)]
+    reads = Action(kind="read", title="Read", **{"class": "read"})
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    mediator.context.claimed.update({"sensitive", "did:send"})
+    assert mediator.evaluate(reads, Context(workspace="/w"), documents).decision == "DENY"
+    # One really done counts: the two disagree, and a person looks at it.
+    mediator.carry("did:send")
+    assert mediator.evaluate(reads, Context(workspace="/w"), documents).decision == "DEFER"
+
+
+@pytest.mark.parametrize("scope", SCOPES)
+def test_a_host_list_alone_asks_where_a_fetch_goes_and_refuses_an_address_with_no_host(scope):
+    lists = level(scope, network=Network(fetch=["a.example"]))
+    asked = decide(NOWHERE_YET, Context(workspace="/w"), [lists])
+    assert asked.verdict == "ask" and "names no host yet" in asked.sentence
+    malformed = NOWHERE_YET.model_copy(update={"url": "nowhere"})
+    assert decide(malformed, Context(workspace="/w"), [lists]).verdict == "deny"
+    assert decide(NOWHERE_YET, Context(workspace="/w"), [level(scope)]).verdict == "deny"

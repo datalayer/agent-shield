@@ -170,7 +170,9 @@ def test_no_import_brings_a_yes() -> None:
     assert use.limits.tool_calls == 7 and use.history.lost == NOW
     assert use.limits.soft_asked == set() and use.labels == set()
     # What it says it did is carried on as said, through a pause and another import.
-    assert use.claimed == set(did) and use.model.usd_pending == 0.4
+    assert use.claimed == set(did)
+    # Its dollars make whole credits: 3, and the 40 of 0.4.
+    assert use.limits.spend == 43 and use.model.usd_pending == 0.0
     use.labels.add("sensitive")
     paused = uses.carried("s", "a")
     assert paused[""]["claimed"] == [label for label in did if label != "sensitive"]
@@ -212,3 +214,41 @@ def test_sessions_nothing_tells_the_end_of_are_forgotten_the_longest_unused_firs
     assert uses.of("a") is first
     uses.of("c")
     assert "b" not in uses and "a" in uses and "c" in uses and len(uses) == 2
+
+
+def test_what_an_older_pause_did_is_missing_even_after_newer_events() -> None:
+    use = SessionUse()
+    assert made(use, calls(50, 90), minute=10) == "allow"
+    held = len(use.history.events)
+    use.take({"until": (NOW + timedelta(minutes=5)).isoformat()})
+    assert len(use.history.events) == held and use.history.lost == NOW + timedelta(minutes=5)
+    # The search of five past nine is not here: within its hour, another is refused.
+    fresh = SessionUse()
+    fresh.history.lost = NOW + timedelta(minutes=5)
+    for each in (use, fresh):
+        assert "leave it to me" in made(each, ONCE_AN_HOUR, minute=20)
+    # Its own pause, taken again while its events are held, loses nothing.
+    own = SessionUse()
+    made(own, calls(50, 90))
+    own.take(own.as_value())
+    assert own.history.lost is None and own.history.events
+
+
+def test_an_event_that_leaves_later_does_not_move_what_is_missing_back() -> None:
+    use = SessionUse()
+    use.history.limit = 2
+    made(use, calls(50, 90), minute=10)
+    use.history.lost = NOW + timedelta(minutes=30)
+    made(use, calls(50, 90), minute=40)
+    assert use.history.lost == NOW + timedelta(minutes=30)
+
+
+def test_dollars_of_two_agents_that_are_one_are_added_and_make_whole_credits() -> None:
+    uses = SessionUses()
+    carried = {"": {"usd_pending": 0.006}, "other": {"spend": 2, "usd_pending": 0.006}}
+    for _ in range(2):  # Taken twice, it is counted once.
+        uses.restore("s", "other", carried)
+        use = uses.of("s", "other")
+        assert use.limits.spend == 3 and use.model.usd_pending == pytest.approx(0.002)
+    use.take({"spend": 2, "usd_pending": 0.009})
+    assert use.limits.spend == 3 and use.model.usd_pending == pytest.approx(0.002)

@@ -440,10 +440,19 @@ class Mediator:
     def _contexts(
         self, action: Action, sections: Sequence[tuple[Policy, Aarm]], labels: Set[str]
     ) -> list[_ContextSays]:
-        """What the context rules that match say after these labels, one answer a document; disagreeing, they defer."""
+        """What the context rules that match say after these labels, one answer a document; disagreeing, they defer.
+
+        A rule that allows is read after the labels done alone: with one only
+        claimed it would turn a refusal into a question.
+        """
+        done = self.context.labels
         found: list[_ContextSays] = []
         for policy, section in sections:
-            matching = [rule for rule in section.context if labels.issuperset(rule.after) and _matches(rule, action)]
+            matching = [
+                rule
+                for rule in section.context
+                if (done if rule.decision == "allow" else labels).issuperset(rule.after) and _matches(rule, action)
+            ]
             if not matching:
                 continue
             names = ", ".join(repr(rule.name) for rule in matching)
