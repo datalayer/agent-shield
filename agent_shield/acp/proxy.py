@@ -551,6 +551,7 @@ class ShieldProxy:
         check_tightens(
             Policy(scope="session", rules=[rule]),
             [policy for policy in session.policies if policy is not session.own],
+            beside=True,
         )
         session.session_rules = [*(r for r in session.session_rules if r.name != rule.name), rule]
         session.session_rules.sort(key=lambda r: 0 if r.decision != "allow" else 1)

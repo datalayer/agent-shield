@@ -25,6 +25,7 @@ from collections.abc import Sequence
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit
 
+from .aarm import names_call
 from .classify import KIND_CLASS
 from .decide import Context, _host_allowed, _off_the_list, _rank, decide, lends
 from .default import PlatformDefault
@@ -197,11 +198,19 @@ def widening(lower: Policy, above: Policy) -> list[str]:
     return [*_rule_widening(lower, above), *_limit_widening(lower, above), *_list_widening(lower, above)]
 
 
-def check_tightens(lower: Policy, above: Sequence[Policy]) -> None:
-    """Refuse ``lower`` with :class:`PolicyWidens` when it loosens any document above it."""
+def check_tightens(lower: Policy, above: Sequence[Policy], *, beside: bool = False) -> None:
+    """Refuse ``lower`` with :class:`PolicyWidens` when it loosens any document above it.
+
+    ``beside`` holds it to the documents of its own scope too: a rule added
+    to a session, which the session document of the agent's owner also
+    decides. The platform's default holds nothing: every level may loosen it.
+    """
+    lowest = SCOPES_STRICTEST_FIRST.index(lower.scope) + (1 if beside else 0)
     sentences: list[str] = []
     for ceiling in above:
-        if SCOPES_STRICTEST_FIRST.index(ceiling.scope) < SCOPES_STRICTEST_FIRST.index(lower.scope):
+        if isinstance(ceiling, PlatformDefault):
+            continue
+        if SCOPES_STRICTEST_FIRST.index(ceiling.scope) < lowest:
             sentences.extend(widening(lower, ceiling))
     if sentences:
         raise PolicyWidens(sentences)
@@ -269,7 +278,10 @@ def unseen_refusal(action: Action, context: Context, policies: Sequence[Policy])
     A tool the model's provider runs itself: nobody can be asked about a call
     of it, its calls are not counted, and where it goes is not read. So it is
     offered only when no level refuses it, asks about it, limits how many
-    calls a session makes, or — for a fetch — lists the hosts one may reach.
+    calls a session makes, holds one after something the session did, changes
+    what one is given, or — for a fetch — lists the hosts one may reach. A
+    context rule refuses it from the start: once offered, nothing would stop
+    it when the session comes to carry what the rule waits for.
     The platform's default is not read: the host answers for what it offers.
     """
     levels = [policy for policy in sorted(policies, key=_rank) if not isinstance(policy, PlatformDefault)]
@@ -286,6 +298,22 @@ def unseen_refusal(action: Action, context: Context, policies: Sequence[Policy])
             f"{action.title}: the {counting.scope} policy limits the calls of a session, "
             "and nothing here counts this one"
         )
+    tool = action.tool or f"shield___{action.kind}"
+    for policy in levels:
+        if policy.aarm is None:
+            continue
+        for rule in policy.aarm.context:
+            if rule.decision != "allow" and names_call(rule, action.action_class, tool):
+                return (
+                    f"{action.title}: the {policy.scope} policy's rule {rule.name!r} holds such a call "
+                    f"after {' and '.join(rule.after)}, and nothing here sees this one"
+                )
+        for change in policy.aarm.modify:
+            if names_call(change, action.action_class, tool):
+                return (
+                    f"{action.title}: the {policy.scope} policy's {change.name!r} changes what such a call is given, "
+                    "and nothing here sees this one"
+                )
     said = decide(action, context, levels)
     return said.sentence if said.verdict == "deny" or (said.verdict == "ask" and said.decided_by != "default") else None
 

@@ -864,7 +864,7 @@ class Shield:
             at=held.context.now or self._clock(),
         )
         if decision.verdict == ALLOW:
-            state.limits.went_on(action)
+            state.limits.went_on(action, held.outcome.classes)
 
     @staticmethod
     def _said(principal: Any, run_as: Any, agent: Any, session: Any, call: Any) -> dict[str, Any]:
@@ -1270,7 +1270,7 @@ class Shield:
             return
         held.settled = True
         if goes_on:
-            held.state.limits.went_on(outcome.action)
+            held.state.limits.went_on(outcome.action, outcome.classes)
             if outcome.soft_limits and decision.verdict == ASK:
                 # A person's yes to the call is a yes to the soft limits the question named.
                 held.state.limits.said_yes(outcome.soft_limits)

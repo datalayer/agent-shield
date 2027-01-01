@@ -54,11 +54,10 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from fnmatch import fnmatchcase
 from typing import Any
 
 from agent_shield.guardrails.credentials import redact
-from agent_shield.policy.aarm import Aarm, ContextRule, Intent, Modify, Timeouts
+from agent_shield.policy.aarm import Aarm, ContextRule, Intent, Modify, Timeouts, names_call
 from agent_shield.policy.authorize import Subject
 from agent_shield.policy.decide import (
     LOCAL_SUBJECT,
@@ -171,6 +170,8 @@ class Outcome:
     classification: str | None = None
     #: The soft limits a call that waits crosses: a yes to it is a yes to them (``LimitState.said_yes``).
     soft_limits: tuple[SoftLimit, ...] = ()
+    #: Every class the action does: the hard limits are read again for each once it stopped waiting.
+    classes: tuple[str, ...] = ()
 
     @property
     def goes_on(self) -> bool:
@@ -254,9 +255,7 @@ def _variants(action: Action, classes: Sequence[str] | None) -> list[Action]:
 
 
 def _matches(row: ContextRule | Modify, action: Action) -> bool:
-    if row.classes and action.action_class not in row.classes:
-        return False
-    return not row.tools or any(fnmatchcase(tool_of(action), pattern) for pattern in row.tools)
+    return names_call(row, action.action_class, tool_of(action))
 
 
 def _sections(policies: Sequence[Policy]) -> list[tuple[Policy, Aarm]]:
@@ -699,6 +698,7 @@ class Mediator:
             timeout_seconds=timeout,
             classification=classification,
             soft_limits=found.soft_limits if decision in (STEP_UP, DEFER) else (),
+            classes=tuple(str(variant.action_class) for variant in variants if variant.action_class),
         )
 
     # -- resolving -----------------------------------------------------------
@@ -805,7 +805,14 @@ class Mediator:
     ) -> Outcome:
         over = None
         if resolution["outcome"] == "allow":
-            over = hard_limit_reached(outcome.action, context.state, policies, counted=counted)
+            over = next(
+                (
+                    reached
+                    for variant in _variants(outcome.action, outcome.classes)
+                    if (reached := hard_limit_reached(variant, context.state, policies, counted=counted)) is not None
+                ),
+                None,
+            )
             if over is not None:
                 said_yes = {"outcome": "deny", "by": "shield", "method": "limit", "allowed_by": resolution["by"]}
                 resolution = {**resolution, **said_yes}

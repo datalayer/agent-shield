@@ -130,6 +130,8 @@ def action_digest(action: Action) -> str:
             "path": action.path,
             "command": action.command,
             "url": action.url,
+            "server": action.server,
+            "opens": action.opens,
             "bytes": action.bytes,
             "input": action.input,
         }

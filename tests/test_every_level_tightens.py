@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 from acp.schema import AllowedOutcome, PermissionOption, RequestPermissionResponse, ToolCallUpdate
 
-from agent_shield.aarm import AgentIdentity, LocalSigner, Mediator, MemoryDeferrals, ReceiptLog
+from agent_shield.aarm import AgentIdentity, LocalSigner, Mediator, MemoryDeferrals, ReceiptLog, action_digest
 from agent_shield.acp.proxy import RequestError, ShieldProxy, lend_mcp_servers
 from agent_shield.acp.workspace import Workspace
 from agent_shield.approvals import Answer, definition_hash
@@ -51,7 +51,7 @@ from agent_shield.policy import (
     servers_lent,
     unseen_refusal,
 )
-from agent_shield.policy.aarm import Aarm, ContextRule, Drift, Intent, Timeouts
+from agent_shield.policy.aarm import Aarm, ContextRule, Drift, Intent, Modify, Timeouts
 from agent_shield.rules import ActionTables, PlainConnection, PlainRule, PlainSpec
 
 from .fixtures.approvals_fixture import ANA
@@ -303,6 +303,29 @@ def test_a_hard_limit_is_read_with_the_counters_of_now():
     assert hard_limit_reached(READS, LimitState(tool_calls=2), policies, counted=True) is not None
 
 
+def test_a_yes_lifts_no_hard_limit_of_a_class_the_call_does_second():
+    full = Limits(bytes_written=Threshold(soft=5, hard=10))
+    policies = [level("team", "ask", limits=full)]
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    state = LimitState()
+    context = Context(workspace="/w", state=state)
+    runs = Action(kind="execute", title="make", command="make", bytes=8, **{"class": "execute"})
+    asked = mediator.evaluate(runs, context, policies, classes=["execute", "write"])
+    assert asked.waits and asked.classes == ("execute", "write")
+    state.went_on(runs, asked.classes)
+    assert state.bytes_written == 8
+    settled = mediator.step_up_resolved(asked, True, by="ana", context=context, policies=policies)
+    assert settled.decision == "DENY" and "over the hard limit of 10" in settled.sentence
+
+
+@pytest.mark.parametrize("changed", [{"server": "other"}, {"opens": "https://b.example/"}])
+def test_a_decision_is_bound_to_the_server_and_the_address_of_its_action(changed):
+    action = Action(
+        kind="mcp", title="open", tool="open", server="one", opens="https://a.example/", **{"class": "read"}
+    )
+    assert action_digest(action) != action_digest(action.model_copy(update=changed))
+
+
 @pytest.mark.parametrize("rules", ("allow", "ask"))
 async def test_two_calls_approved_together_do_not_both_take_the_last_place(tmp_path, rules):
     desk = Desk(tmp_path, rules, level("organization", limits=calls(0, 1)))
@@ -552,6 +575,16 @@ def test_a_rule_added_to_a_session_loosens_no_level(tmp_path):
     assert proxy.decide(proxy.sessions["s1"], runs).verdict == "deny"
 
 
+def test_a_rule_added_to_a_session_is_held_to_its_owner_s_document_and_not_to_the_person_s(tmp_path):
+    go = Rule(name="go", decision="allow", classes=["execute"])
+    owners = proxied(tmp_path, Person(), anything("session", "ask"), default_policy())
+    with pytest.raises(PolicyWidens):
+        owners.add_session_rule("s1", go)
+    (tmp_path / "theirs").mkdir()
+    persons = proxied(tmp_path / "theirs", Person(), LoadedPolicy(anything("session", "ask"), "my file", own=True))
+    assert persons.add_session_rule("s1", go) == [go]
+
+
 # --- its servers, its hosts, the authorizer, its rules in time ------------------------------
 
 
@@ -595,6 +628,10 @@ async def test_a_page_is_opened_only_on_the_hosts_every_level_lists(tmp_path):
     assert host_refusal("A page", "https://b.test/", [level("team"), default_policy()]) is None
 
 
+def held(decision: str, **names: Any) -> Aarm:
+    return Aarm(context=[ContextRule(name="hold", decision=decision, after=["sensitive"], **names)])
+
+
 @pytest.mark.parametrize(
     ("documents", "search", "fetch"),
     [
@@ -609,6 +646,16 @@ async def test_a_page_is_opened_only_on_the_hosts_every_level_lists(tmp_path):
             "lists the hosts",
         ),
         ([level("organization", "allow", authorize=["read"])], "no authorizer", "no authorizer"),
+        ([level("organization", "allow"), level("team", aarm=held("step_up"))], "rule 'hold' holds", "rule 'hold'"),
+        ([level("organization", "allow"), level("team", aarm=held("deny", classes=["read"]))], "after sensitive", "a"),
+        ([level("organization", "allow"), level("team", aarm=held("deny", tools=["*fetch"]))], None, "rule 'hold'"),
+        ([level("organization", "allow"), level("team", aarm=held("deny", classes=["send"]))], None, None),
+        ([level("organization", "allow"), level("team", aarm=held("allow"))], None, None),
+        (
+            [level("organization", "allow"), level("team", aarm=Aarm(modify=[Modify(name="clean", redact=True)]))],
+            "'clean' changes",
+            "'clean' changes",
+        ),
     ],
 )
 def test_a_tool_whose_calls_nobody_sees_is_offered_only_where_no_level_holds_it(documents, search, fetch):

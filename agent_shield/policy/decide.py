@@ -97,8 +97,8 @@ class LimitState:
         if decision.verdict != "deny" and decision.counted:
             self.went_on(action)
 
-    def went_on(self, action: Action) -> None:
-        """Count an action that runs, whatever any one document said of it."""
+    def went_on(self, action: Action, classes: Sequence[str] = ()) -> None:
+        """Count an action that runs, whatever any one document said of it; ``classes`` is every class it does."""
         if action.kind == MODEL_KIND:
             self.model_tokens += action.tokens or 0
             self.spend += action.credits or 0
@@ -106,7 +106,7 @@ class LimitState:
         self.tool_calls += 1
         if action.kind == "terminal":
             self.terminals_open += 1
-        if action.bytes and action.action_class == "write":
+        if action.bytes and (action.action_class == "write" or "write" in classes):
             self.bytes_written += action.bytes
 
     def said_yes(self, soft_limits: Iterable[SoftLimit]) -> None:
