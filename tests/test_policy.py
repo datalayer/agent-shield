@@ -226,7 +226,8 @@ def test_every_deleting_family_is_named_for_the_sentence():
 
 
 @pytest.mark.parametrize(
-    "unit", ["git reset ", "git ", "git -x ", "find ", "\"'", "'\"", "> ", "{rm", "{a,", "\\", "git pus"]
+    "unit",
+    ["git reset ", "git ", "git -x ", "git -c ", "git -p ", "find ", "\"'", "'\"", "> ", "{rm", "{a,", "\\", "git pus"],
 )
 def test_a_long_command_is_read_in_one_pass(unit):
     """An agent writes the command: none may hold the thread that decides for every session."""

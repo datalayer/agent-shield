@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -171,8 +172,20 @@ def test_classes_are_read_by_reference() -> None:
         ".get_a": (None, ".get_a"),
         "mail.": (None, "mail."),
         "mail.get_a\n": ("mail", "get_a\n"),
+        "mail:1.2.3x": ("mail", "3x"),
+        "mail:1x.y": (None, "mail"),
     }.items():
         assert split_ref(ref) == read
+
+
+def test_what_a_host_or_an_agent_writes_is_read_in_one_pass() -> None:
+    started = time.perf_counter()
+    assert split_ref("mail:" + "1." * 100_000 + "1") == (None, "mail")
+    assert split_ref("mail:" + "1." * 100_000 + "x") == ("mail", "x")
+    said = {"forward_message_id": "m", "from": "ana@example.com"}
+    for to in (" " * 200_000 + ")", "a" * 200_000, '"' * 200_001, "a <" * 60_000, "a@example.com," * 15_000 + "("):
+        assert forwards_outside("mail", "send_message", {**said, "to": to}, tables=TABLES)
+    assert time.perf_counter() - started < 3
     assert signs_of("mail.send_message", tables=TABLES) == "body"
     assert signs_of("mail.search_messages", tables=TABLES) == ""
     assert signs_of("current-time", tables=TABLES) == ""

@@ -158,11 +158,9 @@ READ = "read"
 #: needs no rule; anything that acts waits for a person: never `do_it`.
 DEFAULT_BEHAVIOURS: dict[str, str] = {item: DO_IT if item == READ else ASK_FIRST for item in ACTION_CLASSES}
 
-#: `server.tool`, the server with or without its version. The server ends at the first dot, or at the
-#: one after its version; what follows is the tool, whatever it is written with.
-_SERVER_TOOL = re.compile(
-    r"(?P<server>[A-Za-z0-9_-]+)(?:\.|:\d+(?:\.\d+)*\.(?!\d+(?:\.\d+)*\Z))(?P<tool>.+)", re.DOTALL
-)
+_SERVER = re.compile(r"[A-Za-z0-9_-]+")
+#: What stands between a server's id and the dot before its tool, after the `:`.
+_NUMBERS = re.compile(r"\d+(?:\.\d+)*")
 #: A version at the end of a reference.
 _VERSION = re.compile(r":\d+(?:\.\d+)*\Z")
 
@@ -174,10 +172,23 @@ def _id_of(ref: str) -> str:
 
 
 def split_ref(ref: str) -> tuple[str | None, str]:
-    """A tool reference as (server, tool): `tavily.tavily_search`, or a tool id alone."""
-    matched = _SERVER_TOOL.fullmatch(str(ref))
-    if matched is not None:
-        return matched.group("server"), matched.group("tool")
+    """A tool reference as (server, tool): `tavily.tavily_search`, or a tool id alone.
+
+    The server, with or without its version, ends at the first dot, or at the
+    one after its version; what follows is the tool, whatever it is written with.
+    """
+    text = str(ref)
+    server = _SERVER.match(text)
+    if server is not None:
+        dot = server.end()
+        version = _NUMBERS.match(text, dot + 1) if text.startswith(":", dot) else None
+        if version is not None:
+            dot = version.end()
+            if dot < len(text) and text[dot] != ".":
+                # `mail:1.2.3x`: the last number is the start of the tool's name.
+                dot = text.rfind(".", version.start(), dot)
+        if 0 <= dot < len(text) - 1 and text[dot] == ".":
+            return server.group(), text[dot + 1 :]
     return None, _id_of(str(ref))
 
 
@@ -303,10 +314,10 @@ def addresses(value: Any) -> list[str]:
 _AN_ADDRESS = r"[^\s<>,;:\"()\[\]\\@]+@[^\s<>,;:\"()\[\]\\@]+"
 #: One recipient, up to the next: an address, or a name and its address in angle brackets.
 _RECIPIENT = re.compile(
-    r"[ \t\r\n]*(?:"
+    r"[ \t\r\n]*(?:(?:"
     rf"(?:\"[^\"\\]*\"[ \t\r\n]*|[^\"@<>,;()\\ \t\r\n][^\"@<>,;()\\]*)?<(?P<named>{_AN_ADDRESS})>"
-    rf"|(?P<alone>{_AN_ADDRESS})"
-    r")?[ \t\r\n]*(?:[,;]|\Z)"
+    rf"|(?P<alone>{_AN_ADDRESS}))"
+    r"[ \t\r\n]*)?(?:[,;]|\Z)"
 )
 
 

@@ -327,6 +327,17 @@ test('classes are read by reference', () => {
   assert.deepEqual(splitRef('mail.get_a\n'), ['mail', 'get_a\n']);
   assert.deepEqual(splitRef('mail files/read'), [null, 'mail files/read']);
   assert.deepEqual(splitRef(''), [null, '']);
+  assert.deepEqual(splitRef('mail:1.2.3x'), ['mail', '3x']);
+  assert.deepEqual(splitRef('mail:1x.y'), [null, 'mail']);
+  // What a host or an agent writes is read in one pass.
+  const started = Date.now();
+  assert.deepEqual(splitRef(`mail:${'1.'.repeat(100_000)}1`), [null, 'mail']);
+  assert.deepEqual(splitRef(`mail:${'1.'.repeat(100_000)}x`), ['mail', 'x']);
+  const said = { forward_message_id: 'm', from: 'ana@example.com' };
+  for (const to of [`${' '.repeat(200_000)})`, 'a'.repeat(200_000), 'a <'.repeat(60_000)]) {
+    assert.ok(forwardsOutside('mail', 'send_message', { ...said, to }, TABLES));
+  }
+  assert.ok(Date.now() - started < 3000);
   assert.equal(signsOf('mail.send_message', TABLES), 'body');
   assert.equal(signsOf('mail.search_messages', TABLES), '');
   assert.equal(signsOf('current-time', TABLES), '');

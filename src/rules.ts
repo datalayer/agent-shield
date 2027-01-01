@@ -258,23 +258,37 @@ function idOf(ref: string): string {
   return at > 0 && ref.indexOf('.', at + 1) >= 0 ? ref.slice(0, at) : ref;
 }
 
-/**
- * `server.tool`, the server with or without its version. The server ends at
- * the first dot, or at the one after its version; what follows is the tool,
- * whatever it is written with.
- */
-const SERVER_TOOL = /^([A-Za-z0-9_-]+)(?:\.|:\p{Nd}+(?:\.\p{Nd}+)*\.(?!\p{Nd}+(?:\.\p{Nd}+)*$))([^]+)$/u;
+const SERVER = /^[A-Za-z0-9_-]+/;
+/** What stands between a server's id and the dot before its tool, after the `:`. */
+const NUMBERS = /\p{Nd}+(?:\.\p{Nd}+)*/uy;
 /** A version at the end of a reference. */
 const VERSION = /:\p{Nd}+(?:\.\p{Nd}+)*$/u;
 
 /**
  * A tool reference as [server, tool]: `tavily.tavily_search`, the server with
  * or without its version (`mail:0.0.1.send_message`), or a tool id alone,
- * where the server is null.
+ * where the server is null. The server ends at the first dot, or at the one
+ * after its version; what follows is the tool, whatever it is written with.
  */
 export function splitRef(ref: string): [string | null, string] {
-  const read = SERVER_TOOL.exec(ref);
-  return read === null ? [null, idOf(ref)] : [read[1] as string, read[2] as string];
+  const server = SERVER.exec(ref)?.[0];
+  if (server !== undefined) {
+    let dot = server.length;
+    if (ref.charAt(dot) === ':') {
+      NUMBERS.lastIndex = dot + 1;
+      if (NUMBERS.test(ref)) {
+        dot = NUMBERS.lastIndex;
+        if (dot < ref.length && ref.charAt(dot) !== '.') {
+          // `mail:1.2.3x`: the last number is the start of the tool's name.
+          dot = ref.lastIndexOf('.', dot);
+        }
+      }
+    }
+    if (dot >= 0 && dot < ref.length - 1 && ref.charAt(dot) === '.') {
+      return [server, ref.slice(dot + 1)];
+    }
+  }
+  return [null, idOf(ref)];
 }
 
 /** Whether a reference that reads as no `server.tool` is written as one: its server cannot be checked. */
@@ -615,7 +629,7 @@ function says(value: unknown): boolean {
 const AN_ADDRESS = '[^\\s<>,;:"()\\[\\]\\\\@]+@[^\\s<>,;:"()\\[\\]\\\\@]+';
 /** One recipient, up to the next: an address, or a name and its address in angle brackets. */
 const RECIPIENT = new RegExp(
-  `[ \\t\\r\\n]*(?:(?:"[^"\\\\]*"[ \\t\\r\\n]*|[^"@<>,;()\\\\ \\t\\r\\n][^"@<>,;()\\\\]*)?<(${AN_ADDRESS})>|(${AN_ADDRESS}))?[ \\t\\r\\n]*(?:[,;]|$)`,
+  `[ \\t\\r\\n]*(?:(?:(?:"[^"\\\\]*"[ \\t\\r\\n]*|[^"@<>,;()\\\\ \\t\\r\\n][^"@<>,;()\\\\]*)?<(${AN_ADDRESS})>|(${AN_ADDRESS}))[ \\t\\r\\n]*)?(?:[,;]|$)`,
   'y'
 );
 

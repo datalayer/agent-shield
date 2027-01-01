@@ -264,29 +264,34 @@ def _last(words: list[str], wanted: Callable[[str], bool]) -> int:
     return next((at for at in range(len(words) - 1, -1, -1) if wanted(words[at])), -1)
 
 
-def _git_command(words: list[str], index: int) -> list[int]:
-    """Where the command ``git`` is given may stand, from the word after it."""
-    found: list[int] = []
-    wanted = 1
-    while index < len(words) and len(found) < wanted:
+def _git_commands(words: list[str]) -> list[tuple[int, bool]]:
+    """Of ``git``'s options read from each word on: where its command stands, and whether that may be the word after.
+
+    Read once, from the last word back, however many times ``git`` is named.
+    """
+    end = len(words)
+    found = [(end, False)] * (end + 2)
+    for index in range(end - 1, -1, -1):
         option = words[index]
         if not option.startswith("-"):
-            found.append(index)
+            found[index] = (index, False)
         elif option in _GIT_VALUED:
-            index += 1
-        elif option not in _GIT_ALONE and "=" not in option:
-            # An option not known here may take a value: the command is this word or the next.
-            wanted = 2
-        index += 1
+            found[index] = found[index + 2]
+        elif option in _GIT_ALONE or "=" in option:
+            found[index] = found[index + 1]
+        else:
+            # An option not known here may take a value: the command is the word found or the next.
+            found[index] = (found[index + 1][0], True)
     return found
 
 
-def _command_deletes(words: list[str]) -> str | None:
+def _command_deletes(words: list[str]) -> str | None:  # noqa: C901
     """The family one simple command is of, or ``None``."""
     # Looked for once: `git reset git reset …` is read in one pass too.
     hard = _last(words, lambda word: len(word) > 3 and "--hard".startswith(word))
     dashes = _last(words, lambda word: word == "--")
     delete = _last(words, lambda word: word == "-delete")
+    commands: list[tuple[int, bool]] = []
     runs, another = True, False
     for index, written in enumerate(words):
         braced = written.startswith("{")
@@ -298,7 +303,11 @@ def _command_deletes(words: list[str]) -> str | None:
                 return family
         program = written.rpartition("/")[2]
         if program == "git":
-            for at in _git_command(words, index + 1):
+            commands = commands or _git_commands(words)
+            first, unsure = commands[index + 1]
+            for at in (first, commands[min(first + 1, len(words))][0]) if unsure else (first,):
+                if at >= len(words):
+                    continue
                 if words[at] == "clean":
                     return _GIT_CLEAN
                 if words[at] == "reset" and hard > at:
