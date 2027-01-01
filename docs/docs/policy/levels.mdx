@@ -68,6 +68,8 @@ A level that says nothing of sending does not count: silence is neither a yes no
 
 **A hard limit is read twice for a call that waited.** Two calls may wait for a person at the same time. Both were within the limit when they were asked about, and both may get a yes. So the limit is read again when the yes comes, just before the call is counted: the first one takes the last place, and the second is refused with the reason.
 
+**So are the policies.** If a policy was changed while a call waited, and it now refuses that call, the yes does not let it through. If it now asks for the call to be modified first, the call has to be asked about again.
+
 **A limit on calls closes what cannot be counted.** Some tools are run by the model's provider, such as its own web search. Their calls never reach the Shield. When any level sets `limits.tool_calls`, a host does not offer them, because nothing would count them (`agent_shield.policy.unseen_refusal`). The platform's default counts here as a level does, since its limits always hold: a host that puts `default_policy()` in force offers no such tool.
 
 Such a tool is not offered either when a level:

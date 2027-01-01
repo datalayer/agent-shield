@@ -260,3 +260,15 @@ def test_credits_a_session_carried_stay_whole_however_many(credits: int) -> None
     uses.restore("s", "a", counted_by({"": {"spend": credits, "usd_pending": 0.014}}))
     use = uses.of("s", "a")
     assert use.limits.spend == credits + 1 and use.model.usd_pending == pytest.approx(0.004)
+
+
+def test_a_session_resumed_where_the_clock_is_behind_keeps_what_is_missing() -> None:
+    use = SessionUse()
+    use.history.lost = NOW + timedelta(minutes=30)
+    made(use, calls(50, 90), minute=10)
+    assert use.until() == NOW + timedelta(minutes=30)
+    use.take({"until": (NOW + timedelta(minutes=20)).isoformat()})
+    assert use.history.events and use.history.lost == NOW + timedelta(minutes=30)
+    assert SessionUse().until() is None
+    use.let_events_go()
+    assert use.history.lost == NOW + timedelta(minutes=30)

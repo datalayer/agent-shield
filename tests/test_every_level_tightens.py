@@ -921,3 +921,127 @@ def test_a_modification_never_sends_a_call_to_a_host_off_the_list(change, decide
     mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
     outcome = mediator.evaluate(opens, Context(workspace="/w"), [lists, writes])
     assert outcome.decision == decided, outcome.sentence
+
+
+NESTED = {"request": {"url": "https://a.example/", "depth": 1}, "also": ["https://a.example/"]}
+
+
+@pytest.mark.parametrize(
+    ("change", "decided"),
+    (
+        ({"remove": ["request"]}, "DENY"),
+        ({"remove": ["also"]}, "DENY"),
+        ({"set": {"request": {"url": "https://b.example/", "depth": 1}}}, "DENY"),
+        ({"set": {"request": {"url": "https://a.example/other", "depth": 1}}}, "MODIFY"),
+        ({"set": {"request": {"url": "https://a.example/", "depth": 2}}}, "MODIFY"),
+    ),
+)
+def test_an_address_held_deep_in_the_arguments_is_followed_where_a_modification_takes_it(change, decided):
+    opens = Action(
+        kind="tool", title="Open", tool="browser_open", opens="https://a.example/", input=NESTED, **{"class": "read"}
+    )
+    lists = level("organization", "allow", network=Network(fetch=["a.example"]))
+    writes = level("team", "allow", aarm=Aarm(modify=[Modify(name="moves", classes=["read"], **change)]))
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    outcome = mediator.evaluate(opens, Context(workspace="/w"), [lists, writes])
+    assert outcome.decision == decided, outcome.sentence
+
+
+OPENS = Action(
+    kind="tool", title="Open", tool="web___open", server="web", opens="https://a.example/", **{"class": "read"}
+)
+
+
+@pytest.mark.parametrize(
+    "now",
+    (
+        level("team", "deny"),
+        level("team", network=Network(fetch=["b.example"])),
+        level("team", mcp=Mcp(allow=["mail"])),
+        Policy(scope="team", authorize=["read"]),
+        level("team", aarm=Aarm(context=[ContextRule(name="late", decision="deny", after=["came"])])),
+        level("team", aarm=Aarm(modify=[Modify(name="dry", classes=["read"], set={"dry": True})])),
+    ),
+)
+@pytest.mark.parametrize("waits", ("ask", "defer"))
+def test_a_yes_lifts_nothing_the_documents_refuse_once_it_came(waits, now):
+    before = (
+        level("organization", "ask")
+        if waits == "ask"
+        else level("organization", "allow", aarm=Aarm(context=[ContextRule(name="h", decision="defer", after=["r"])]))
+    )
+    for documents, goes_on in (([before], True), ([before, now], False)):
+        mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"), deferrals=MemoryDeferrals())
+        mediator.carry("r")
+        context = Context(workspace="/w")
+        held = mediator.evaluate(OPENS, context, [before])
+        assert held.waits
+        mediator.carry("came")
+        if waits == "ask":
+            final = mediator.step_up_resolved(held, True, by="ana", context=context, policies=documents)
+        else:
+            mediator.deferrals.resolve(held.deferral["id"], "allow", by="ana", method="person")
+            final = mediator.deferral_resolved(held, context=context, policies=documents)
+        assert final.goes_on is goes_on, final.sentence
+        said = final.receipt["resolution"]
+        assert goes_on or (said["method"], said["by"], said["allowed_by"]) == ("policy", "shield", "ana")
+
+
+async def test_a_deferral_resolved_is_refused_by_a_rule_written_while_it_waited(tmp_path):
+    holds = Aarm(context=[ContextRule(name="hold", decision="defer", after=["ready"])])
+    person = Person()
+    proxy = proxied(tmp_path, person, anything("organization", "allow", aarm=holds))
+    session = proxy.sessions["s1"]
+    session.mediator.carry("ready")
+    waiting = asyncio.create_task(permitted(proxy, "1"))
+    while not person.told:
+        await asyncio.sleep(0.01)
+    proxy.replace_policies([LoadedPolicy(anything("organization", "deny"), "test")])
+    (held,) = [outcome.deferral for outcome in session.outcomes.values()]
+    proxy.deferrals.resolve(held["id"], "allow", by="ana", method="person")
+    assert await waiting == "reject" and session.state.tool_calls == 0
+
+
+def test_a_call_that_waited_is_not_an_earlier_call_to_a_rule_in_time():
+    from datetime import datetime, timezone
+
+    from agent_shield.policy.cedar import call_from_request
+    from agent_shield.policy.decide import request_for
+    from agent_shield.policy.temporal import EventLog
+
+    action = 'Datalayer::Action::"web___open"'
+    once = f"""@id("opened once an hour") permit (principal, action, resource)
+when temporal {{
+    (count for (t: Timepoint). where (formerly within 1h ({action}::request{{ eventResource: * }} && tp(t)))) <= 1
+}};
+"""
+    asks = level("organization", "ask", dogwood=Dogwood(policies=once))
+    log, now = EventLog(), datetime.now(timezone.utc)
+    context = Context(workspace="/w", history=log)
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    first, second = (mediator.evaluate(OPENS, context, [asks]) for _ in "12")
+    assert first.waits and second.waits
+    for key in ("1", "2"):
+        log.decided(key, call_from_request(request_for(OPENS, context)), allowed=True, at=now)
+        if key == "1":
+            assert mediator.step_up_resolved(first, True, context=context, policies=[asks], key="1").goes_on
+    assert not mediator.step_up_resolved(second, True, context=context, policies=[asks], key="2").goes_on
+
+
+async def test_an_answer_is_settled_on_the_documents_read_again(tmp_path):
+    for documents, verdict in (([level("organization", "deny")], "deny"), (None, "allow")):
+        desk = Desk(tmp_path, "ask", level("organization", "allow"))
+        asked = await desk.call()
+        assert asked.verdict == "ask"
+        settled = await desk.shield.settle(asked, Answer(by=ANA, approved=True), policies=documents)
+        assert settled.verdict == verdict, settled.reason
+
+
+def test_an_address_a_tool_opens_brings_in_what_is_outside():
+    after = ContextRule(name="told", decision="step_up", after=["external"], classes=["send"])
+    document = anything("organization", "allow", aarm=Aarm(context=[after]))
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    sends = Action(kind="tool", title="Send", tool="mail___send", **{"class": "send"})
+    assert mediator.evaluate(sends, Context(workspace="/w"), [document]).decision == "ALLOW"
+    assert mediator.evaluate(OPENS, Context(workspace="/w"), [document]).decision == "ALLOW"
+    assert mediator.evaluate(sends, Context(workspace="/w"), [document]).decision == "STEP_UP"

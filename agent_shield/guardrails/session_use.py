@@ -82,8 +82,13 @@ class SessionUse:
             context.claimed = self.claimed
 
     def until(self) -> datetime | None:
-        """The moment of its latest event, held or let go; ``None`` while it did nothing."""
-        return self.history.events[-1].at if self.history.events else self.history.lost
+        """The moment of its latest event, held or let go; ``None`` while it did nothing.
+
+        The later of the two: an event let go may be newer than those held
+        (a session resumed where the clock is behind).
+        """
+        latest, lost = self.history.events[-1].at if self.history.events else None, self.history.lost
+        return latest if lost is None else lost if latest is None else max(latest, lost)
 
     def let_events_go(self, until: datetime | None = None) -> None:
         """Hold no event up to ``until``, its latest unsaid: rules in time that read back to it refuse."""

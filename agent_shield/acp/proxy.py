@@ -960,6 +960,7 @@ class ShieldProxy:
             context=session.context,
             policies=session.policies_in_force(),
             counted=key in session.counted,
+            key=key,
         )
         session.outcomes[key] = final
         decision = _decision_of(final)
@@ -1047,11 +1048,12 @@ class ShieldProxy:
                 context=session.context,
                 policies=session.policies_in_force(),
                 counted=key in session.counted,
+                key=key,
             )
             if granted and session.outcomes[key].goes_on:
                 session.state.said_yes(waiting.soft_limits)
             elif granted:
-                # A hard limit was reached while it waited (or its receipt could not be written).
+                # A hard limit was reached, or a document refuses it, since it was asked (or its receipt failed).
                 granted = False
                 decision = _decision_of(session.outcomes[key])
                 refusing = _select(options, "reject_once", "reject_always")
@@ -1089,16 +1091,16 @@ class ShieldProxy:
 
     @staticmethod
     def held_back(session: SessionState, key: str) -> Decision | None:
-        """Why a call a person said yes to does not go on, or ``None``: a hard limit reached meanwhile."""
+        """Why a call a person said yes to does not go on, or ``None``: what was reached, or refused, meanwhile."""
         outcome = session.outcomes.get(key)
         if outcome is None or outcome.parent is None or outcome.decision != DENY:
             return None
         said = (outcome.receipt or {}).get("resolution", {})
-        return _decision_of(outcome) if said.get("method") == "limit" else None
+        return _decision_of(outcome) if said.get("method") in ("limit", "policy") else None
 
 
-#: How a resolution the Shield gave itself was come to: no answer in time, or a hard limit over a yes.
-_OWN_METHODS = ("timeout", "limit")
+#: How a resolution the Shield gave itself was come to: no answer in time, or a hard limit or a document over a yes.
+_OWN_METHODS = ("timeout", "limit", "policy")
 
 
 def _own_of(loaded: Sequence[LoadedPolicy]) -> Policy | None:

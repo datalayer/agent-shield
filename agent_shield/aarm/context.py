@@ -103,7 +103,7 @@ def labels_of(action: Action, annotations: Mapping[str, Any] | None = None) -> f
             found.add("sensitive")
     if carries_secret(action.command, action.input):
         found.add("sensitive")
-    if action.kind == "fetch" or action.url:
+    if action.kind == "fetch" or action.url or action.opens:
         found.add("external")
     if action.action_class == "delete":
         found.add("destructive")

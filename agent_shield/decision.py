@@ -1229,7 +1229,13 @@ class Shield:
 
     # -- settling ------------------------------------------------------------
 
-    async def settle(self, decision: Decision, answer: Answer | Mapping[str, Any] | None) -> Decision:
+    async def settle(
+        self,
+        decision: Decision,
+        answer: Answer | Mapping[str, Any] | None,
+        *,
+        policies: Sequence[Policy] | None = None,
+    ) -> Decision:
         """The decision once what it waited for came: a person's answer, a deferral's resolution, or nothing.
 
         For ``ask``, ``answer`` is an :class:`Answer` — or ``None`` when
@@ -1241,11 +1247,18 @@ class Shield:
         For ``defer``, ``answer`` is the resolved deferral (the mediator's
         store's row), or ``None``.
 
+        ``policies`` is the documents in force now, where the host has read
+        them again since: what they refuse, no answer lets through. Unsaid,
+        those the decision was made on are read.
+
         Anything else that fails is a ``deny``.
         """
         held: _Held | None = decision._held
         if held is None or not decision.waits:
             raise ShieldError("only a decision that waits is settled")
+        if policies is not None:
+            # The last is the call's own: what its agent's Rules said of it.
+            held.policies = [*policies, held.policies[-1]]
         try:
             self._live(held)
             settled = self._settle(decision, held, answer)
@@ -1316,7 +1329,10 @@ class Shield:
                 raise ShieldError("a deferral is settled by its resolution")
             # The resolution is the one this session's store keeps for this deferral: what is handed in
             # only names it.
-            return done(mediator.deferral_resolved(held.outcome, answer, context=context, policies=policies), POLICY)
+            return done(
+                mediator.deferral_resolved(held.outcome, answer, context=context, policies=policies, key=held.key),
+                POLICY,
+            )
 
         request = decision.approval
         if request is None:
@@ -1354,10 +1370,15 @@ class Shield:
         if record.status == REJECTED or not answer.approved:
             approved = False
         outcome = mediator.step_up_resolved(
-            held.outcome, approved, by=f"{answer.by.kind}:{answer.by.uid}", context=context, policies=policies
+            held.outcome,
+            approved,
+            by=f"{answer.by.kind}:{answer.by.uid}",
+            context=context,
+            policies=policies,
+            key=held.key,
         )
         if approved and not outcome.goes_on:
-            # The yes came, and a hard limit was reached while it was waited for.
+            # The yes came, and a hard limit was reached, or a document refuses it, while it was waited for.
             return done(outcome, POLICY)
         reason = None
         if approved and record.request.scope == TOOL:

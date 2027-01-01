@@ -69,7 +69,7 @@ from agent_shield.policy.decide import (
     told_of_limits,
 )
 from agent_shield.policy.default import PlatformDefault
-from agent_shield.policy.model import SCOPES_STRICTEST_FIRST, Action, Decision, Policy, SoftLimit
+from agent_shield.policy.model import SCOPES_STRICTEST_FIRST, Action, Decision, Limits, Policy, SoftLimit
 
 from .context import (
     Distance,
@@ -291,38 +291,39 @@ def modified(action: Action, modifications: Sequence[Modify]) -> Action:
     return action.model_copy(update={"command": command, "input": arguments})
 
 
-def _strings(value: Any) -> Iterator[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, Mapping):
-        for each in value.values():
-            yield from _strings(each)
+def _leaves(value: Any, at: tuple[Any, ...] = ()) -> Iterator[tuple[tuple[Any, ...], Any]]:
+    """Every value the arguments hold, however deep, with the path to it."""
+    if isinstance(value, Mapping):
+        for name, each in value.items():
+            yield from _leaves(each, (*at, name))
     elif isinstance(value, (list, tuple)):
-        for each in value:
-            yield from _strings(each)
+        for index, each in enumerate(value):
+            yield from _leaves(each, (*at, index))
+    else:
+        yield at, value
 
 
 def _sent_elsewhere(action: Action, changed: Action) -> tuple[Action, ...]:
     """The modified action once for each address its modifications may send it to; none where they move it nowhere.
 
-    Of an action that opens an address: the argument that held it, changed
-    or taken away (an address that names no host then), and any other
-    address written in an argument that changed.
+    Of an action that opens an address: the argument that held it, however
+    deep, changed or taken away (an address that names no host then), and any
+    other address written where an argument changed.
     """
     address = action.url or action.opens
     if address is None and action.kind != "fetch":
         return ()
     held = "url" if action.url is not None or action.kind == "fetch" else "opens"
-    before, after = action.input or {}, changed.input or {}
+    before, after = dict(_leaves(action.input or {})), dict(_leaves(changed.input or {}))
     found: dict[str, None] = {}
-    for name in dict.fromkeys((*before, *after)):
-        was, now = before.get(name), after.get(name)
+    for path in dict.fromkeys((*before, *after)):
+        was, now = before.get(path), after.get(path)
         if was == now:
             continue
         if address is not None and was == address:
             found[now if isinstance(now, str) and now else _NOWHERE] = None
-        else:
-            found.update((each, None) for each in _strings(now) if "://" in each and each != address)
+        elif isinstance(now, str) and "://" in now and now != address:
+            found[now] = None
     return tuple(changed.model_copy(update={held: each}) for each in found)
 
 
@@ -776,13 +777,17 @@ class Mediator:
         context: Context,
         policies: Sequence[Policy],
         counted: bool = False,
+        key: str | None = None,
     ) -> Outcome:
         """A step-up answered: approved, declined, or — ``None`` — left without an answer in time (a DENY).
 
         A yes never lifts a hard limit: the limits are read again over
         ``context.state`` as it is now, since other calls may have run while
         this one waited. The host counts what goes on at once, with nothing
-        awaited in between; ``counted`` says it already has.
+        awaited in between; ``counted`` says it already has. Nor does it lift
+        what the documents now in force refuse; ``key`` is the call's in the
+        session's history, so that the rules in time do not read the call
+        itself as an earlier one.
         """
         if outcome.decision != STEP_UP:
             raise ValueError("only a step-up is answered this way")
@@ -793,7 +798,7 @@ class Mediator:
             "method": method,
             "at": self.clock().isoformat(timespec="milliseconds"),
         }
-        return self._resolved(outcome, resolution, context, policies, kind="step_up", counted=counted)
+        return self._resolved(outcome, resolution, context, policies, kind="step_up", counted=counted, key=key)
 
     def deferral_resolved(
         self,
@@ -803,6 +808,7 @@ class Mediator:
         context: Context,
         policies: Sequence[Policy],
         counted: bool = False,
+        key: str | None = None,
     ) -> Outcome:
         """A deferral resolved, by a resolver or by its time running out: the final decision and its receipt.
 
@@ -813,7 +819,7 @@ class Mediator:
         or the Shield's own on a timeout. ``deferral``, when given, only has
         to name the same deferral: a row of another one is refused.
 
-        The hard limits are read again, as :meth:`step_up_resolved` reads them.
+        The hard limits and the documents are read again, as :meth:`step_up_resolved` reads them.
         """
         if outcome.decision != DEFER or outcome.deferral is None:
             raise ValueError("only a deferral is resolved this way")
@@ -840,7 +846,7 @@ class Mediator:
                 f"{resolution.get('by')} may not resolve the deferral {made['id']}: its policy names "
                 f"{', '.join(resolvers)}"
             )
-        return self._resolved(outcome, dict(resolution), context, policies, kind="deferral", counted=counted)
+        return self._resolved(outcome, dict(resolution), context, policies, kind="deferral", counted=counted, key=key)
 
     async def await_deferral(
         self,
@@ -850,14 +856,74 @@ class Mediator:
         policies: Sequence[Policy],
         poll_seconds: float = 0.5,
         counted: bool = False,
+        key: str | None = None,
     ) -> Outcome:
         """Wait for a deferral's resolution; its time running out is a DENY."""
         if outcome.deferral is None:
             raise ValueError("the outcome is not a deferral")
         resolved = await wait_for(self.deferrals, str(outcome.deferral["id"]), poll_seconds=poll_seconds)
-        return self.deferral_resolved(outcome, resolved, context=context, policies=policies, counted=counted)
+        return self.deferral_resolved(outcome, resolved, context=context, policies=policies, counted=counted, key=key)
 
-    def _resolved(
+    @staticmethod
+    def _limit_reached(
+        outcome: Outcome, context: Context, policies: Sequence[Policy], counted: bool
+    ) -> Decision | None:
+        """The refusal of an action a hard limit no longer has room for, in any class it does, or ``None``."""
+        for variant in _variants(outcome.action, outcome.classes):
+            reached = hard_limit_reached(variant, context.state, policies, counted=counted)
+            if reached is not None:
+                return reached
+        return None
+
+    def _refused_since(
+        self, outcome: Outcome, context: Context, policies: Sequence[Policy], key: str | None
+    ) -> Decision | None:
+        """The refusal of an action the documents now in force refuse, or ``None``: a yes lifts none of them.
+
+        A document may have changed, or the session may have done something a
+        context rule refuses it after, while the action waited. The limits are
+        read beside this one, over what is counted now. The rules in time are
+        read over the session's events but the action's own (``key``), and
+        left out where the host does not say which those are.
+        """
+        history = context.history
+        timed = history is None or key is not None
+        if history is not None and key is not None and any(policy.dogwood is not None for policy in policies):
+            history = history.without(key)
+        policies = [
+            policy.model_copy(update={"limits": Limits(), **({} if timed else {"dogwood": None})})
+            for policy in policies
+        ]
+        sections = _sections(policies)
+        variants = _variants(outcome.action, outcome.classes)
+        found = self._answered(variants, replace(context, history=history), policies, sections)
+        if found.answer == "deny":
+            return Decision(
+                verdict="deny",
+                decided_by=found.base.decided_by,
+                scope=found.base.scope,
+                rule=found.context_rule or found.base.rule,
+                sentence=f"{found.sentence} (a yes given while it waited does not lift it)",
+            )
+        changes = [
+            change
+            for _, section in sections
+            for change in section.modify
+            if any(_matches(change, variant) for variant in variants)
+        ]
+        if changes and action_digest(modified(outcome.action, changes)) != action_digest(outcome.action):
+            said = ", ".join(repr(change.name) for change in changes)
+            return Decision(
+                verdict="deny",
+                decided_by="rule",
+                sentence=(
+                    f"{outcome.original.title}: leave it to me — it goes on only modified since it was asked about "
+                    f"({said}): ask again"
+                ),
+            )
+        return None
+
+    def _resolved(  # noqa: C901
         self,
         outcome: Outcome,
         resolution: dict[str, Any],
@@ -866,19 +932,17 @@ class Mediator:
         *,
         kind: str,
         counted: bool,
+        key: str | None,
     ) -> Outcome:
-        over = None
+        over: Decision | None = None
         if resolution["outcome"] == "allow":
-            over = next(
-                (
-                    reached
-                    for variant in _variants(outcome.action, outcome.classes)
-                    if (reached := hard_limit_reached(variant, context.state, policies, counted=counted)) is not None
-                ),
-                None,
-            )
+            method = "limit"
+            over = self._limit_reached(outcome, context, policies, counted)
+            if over is None:
+                method = "policy"
+                over = self._refused_since(outcome, context, policies, key)
             if over is not None:
-                said_yes = {"outcome": "deny", "by": "shield", "method": "limit", "allowed_by": resolution["by"]}
+                said_yes = {"outcome": "deny", "by": "shield", "method": method, "allowed_by": resolution["by"]}
                 resolution = {**resolution, **said_yes}
         goes_on = resolution["outcome"] == "allow"
         decision = (MODIFY if outcome.modifications else ALLOW) if goes_on else DENY
