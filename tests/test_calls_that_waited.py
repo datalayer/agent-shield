@@ -391,6 +391,26 @@ async def test_a_call_allowed_then_refused_counts_only_if_it_ran(tmp_path, now, 
     assert session.state.failed and session.state.state.tool_calls == 1
 
 
+@pytest.mark.parametrize("by", ("a rule", "a limit", "an update"))
+@pytest.mark.parametrize("status", ("pending", "in_progress", "completed"))
+async def test_a_call_refused_when_it_runs_already_is_counted_and_labels_the_session(tmp_path, status, by):
+    full = Limits(tool_calls=Threshold(soft=1, hard=1))
+    first, limits = ("allow", full) if by == "a limit" else ("deny", Limits())
+    session = Session(tmp_path, rule("x", first, paths=[".env"]), rule("y", "allow"), limits=limits)
+    session.state.state.tool_calls = 1
+    secret = {"raw_input": {"path": ".env"}, "status": status}
+    if by == "an update":
+        await session.updated("1", kind="read", **secret)
+    else:
+        await session.said("1", kind="read", **secret)
+    ran = status != "pending"
+    assert session.state.failed and session.state.state.tool_calls == (2 if ran else 1)
+    assert ("sensitive" in session.state.mediator.context.labels) == ran
+    # Said again, it is the same call.
+    await session.updated("1", status="completed")
+    assert session.state.state.tool_calls == 2
+
+
 @pytest.mark.parametrize("permitted", (False, True))
 @pytest.mark.parametrize("status", ("in_progress", "completed", "failed"))
 @pytest.mark.parametrize("change", [*(each for each in CHANGES if each != "a hard limit is reached"), ASKS])

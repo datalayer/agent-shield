@@ -1974,7 +1974,7 @@ class _InnerClient:
             return
         if decision.verdict == "deny":
             # It ran all the same: a refusal is counted nothing, what runs is.
-            decision = decision.model_copy(update={"verdict": "ask"})
+            decision = decision.model_copy(update={"verdict": "ask", "counted": True})
         self.proxy.count(session, action, decision, key)
         outcome = session.outcomes.get(key)
         if outcome is not None and session.mediator is not None:
@@ -2016,13 +2016,18 @@ class _InnerClient:
             cedar=_cedar_of(action, session.context),
             by="policy",
         )
+        runs = status == "completed" or (status == "in_progress" and key not in session.asking)
+        call = session.calls.get(call_id)
+        if runs and call is not None and call.key == key:
+            call.ran = True
+        if decision.verdict == "allow":
+            proxy.count(session, action, decision, key)
+        elif runs:
+            # Refused or asked about, it runs already: the session did it.
+            self._runs(session, action, decision, key)
         if decision.verdict == "deny":
             await proxy.fail_turn(session, decision.sentence)
             return None
-        if decision.verdict == "allow":
-            proxy.count(session, action, decision, key)
-        elif status in _RUNS and key not in session.asking:
-            self._runs(session, action, decision, key)
         return decision
 
     # -- permissions -------------------------------------------------------------
