@@ -23,7 +23,8 @@ import hashlib
 import json
 import re
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
@@ -89,6 +90,12 @@ def carries_secret(*values: Any) -> bool:
     return any(redact(text, environment={}) != text for value in values for text in _texts(value))
 
 
+def names_secrets(path: str) -> bool:
+    """Whether a path is of a file whose name says it holds secrets."""
+    name = PurePosixPath(path.replace("\\", "/")).name.lower()
+    return any(fnmatchcase(name, pattern) for pattern in SENSITIVE_NAMES)
+
+
 def labels_of(action: Action, annotations: Mapping[str, Any] | None = None) -> frozenset[str]:  # noqa: C901
     """The labels one action gives the session once it goes on."""
     found: set[str] = set()
@@ -98,8 +105,7 @@ def labels_of(action: Action, annotations: Mapping[str, Any] | None = None) -> f
     if action.inside is False:
         found.add("outside")
     if action.path:
-        name = PurePosixPath(action.path.replace("\\", "/")).name.lower()
-        if any(fnmatchcase(name, pattern) for pattern in SENSITIVE_NAMES):
+        if names_secrets(action.path):
             found.add("sensitive")
     if carries_secret(action.command, action.input):
         found.add("sensitive")
@@ -205,6 +211,9 @@ class SessionContext:
     #: The labels a file the session was imported from says it has: no proof that
     #: it did it, so they make a decision stricter and never looser.
     claimed: set[str] = field(default_factory=set)
+    #: The labels one action alone gave so far, each with that action's receipt:
+    #: the same action read again is not held to what it did itself (:meth:`beside`).
+    alone: dict[str, str] = field(default_factory=dict)
     limit: int = ENTRIES_HELD
     #: How many entries are no longer held, and the hash of the last that left.
     lost: int = 0
@@ -291,9 +300,24 @@ class SessionContext:
         )
         return self._add(entry)
 
-    def carry(self, labels: Iterable[str]) -> None:
-        """Labels the session keeps from now on."""
-        self.labels.update(labels)
+    def carry(self, labels: Iterable[str], by: str | None = None) -> None:
+        """Labels the session keeps from now on; ``by`` is the receipt of the action that gave them."""
+        for label in labels:
+            if by is not None and label not in self.labels:
+                self.alone[label] = by
+            elif self.alone.get(label) != by:
+                self.alone.pop(label, None)
+            self.labels.add(label)
+
+    @contextmanager
+    def beside(self, by: str | None) -> Iterator[None]:
+        """What the session did but for one action, while that action is decided again: its own labels are put back."""
+        own = [label for label, giver in self.alone.items() if giver == by]
+        self.labels.difference_update(own)
+        try:
+            yield
+        finally:
+            self.labels.update(own)
 
     def claim(self, labels: Iterable[str]) -> None:
         """Labels the session is said to have, with no proof of it (``claimed``)."""
@@ -401,6 +425,7 @@ __all__ = [
     "drift_of",
     "labels_of",
     "lexical_distance",
+    "names_secrets",
     "output_digest",
     "result_labels",
     "tool_of",

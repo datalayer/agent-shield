@@ -48,6 +48,7 @@ What a session accumulates: its actions, the labels of what it touched, its inte
 
 - `tool_of` — The action's tool as a rule names it: the tool called, or the Shield's own kind.
 - `carries_secret` — Whether any string of the values holds what the audit would redact.
+- `names_secrets` — Whether a path is of a file whose name says it holds secrets.
 - `labels_of` — The labels one action gives the session once it goes on.
 - `result_labels` — The labels an action's result gives: ``sensitive`` when it holds a credential.
 - `action_digest` — What binds a decision to its action: the digest of everything that would execute.
@@ -212,6 +213,7 @@ The neutral events of the package: the ACP updates' neutral form, typed.
 The proxy: an ACP agent on the Shield's stdio, in front of the agent it launched.
 
 - `ProxyRefused` — What stops the proxy before the agent runs, said in a sentence.
+- `UnreadableCall` — A tool call that says two things at once, or a command that is none: refused, with what it said.
 - `Call` — One tool call of the session, as the Shield decided it.
 - `SessionState`
 - `tool_name_of` — The tool a call names: its input's ``name``/``tool``, else the first word of its title.
@@ -473,6 +475,7 @@ The decision API: one tool call in, *allow*, *deny*, *ask* or *defer* out, with 
 
 - `ShieldError` — What the Shield was handed cannot be decided from, in a sentence: the call is refused.
 - `SessionEnded` — The session a decision was made in ended, or was replaced by another of its name: nothing of it is settled.
+- `AlreadySettled` — The decision was settled before: a refusal holds, and a yes is for one call.
 - `CallRefused` — A call that is not made, with the decision that says why.
 - `ToolCall` — One tool call, as the host sees it before it runs.
 - `AgentSnapshot` — The agent, as much of it as a decision reads.
@@ -812,6 +815,7 @@ What a connection works on, pinned at layers: one company per team.
 - `hard_limit_reached` — The refusal of a call a hard limit no longer has room for, whichever document sets it, or ``None``.
 - `soft_limits_crossed` — The soft limits a call that waited crosses now and nobody said yes to, whichever documents set them.
 - `lends` — Whether a document that lists MCP servers lists one: a name or a pattern, whatever the case.
+- `of_the_web` — Whether a browser opens a host of the web for an address, even one :func:`host_of` reads none in.
 - `host_of` — The host an address opens, lower case, when every program reads the same one; else ``None``.
 - `levels_say` — The strictest of what every document, alone, says of an action (the module's four steps).
 - `levels_said` — :func:`levels_say`, after whether a level said it: when none did, the platform's default is read.

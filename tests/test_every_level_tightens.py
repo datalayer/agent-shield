@@ -494,9 +494,9 @@ async def test_a_yes_to_what_a_call_no_longer_is_lets_nothing_through(tmp_path, 
     async def meanwhile(options: Any, session_id: str, tool_call: Any, **meta: Any) -> Any:
         if len(person.asked) == 0:
             [key] = session.outcomes
-            documents = [anything("organization", anew)]
+            proxy.replace_policies([LoadedPolicy(anything("organization", anew), "test")])
             changed = session.outcomes[key].original.model_copy(update={"bytes": 10})
-            session.outcomes[key] = session.mediator.evaluate(changed, session.context, documents, can_modify=False)
+            proxy.decide(session, changed, key=key)
         return await ask(options, session_id, tool_call, **meta)
 
     person.request_permission = meanwhile
@@ -1306,7 +1306,8 @@ async def test_an_answer_is_settled_on_the_documents_read_again(tmp_path):
         desk = Desk(tmp_path, "ask", level("organization", "allow"))
         asked = await desk.call()
         assert asked.verdict == "ask"
-        settled = await desk.shield.settle(asked, Answer(by=ANA, approved=True), policies=documents)
+        now = None if documents is None else replace(desk.session, documents=documents)
+        settled = await desk.shield.settle(asked, Answer(by=ANA, approved=True), session=now)
         assert settled.verdict == verdict, settled.reason
 
 

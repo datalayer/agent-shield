@@ -49,7 +49,6 @@ was decided — a read's grant cannot write (R9).
 
 from __future__ import annotations
 
-import re
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
@@ -66,6 +65,7 @@ from agent_shield.policy.decide import (
     decide,
     hard_limit_reached,
     levels_said,
+    of_the_web,
     request_for,
     soft_limits_crossed,
     told_of_limits,
@@ -177,6 +177,8 @@ class Outcome:
     soft_limits: tuple[SoftLimit, ...] = ()
     #: Every class the action does: the hard limits are read again for each once it stopped waiting.
     classes: tuple[str, ...] = ()
+    #: Who let it go on once it waited: how (``step_up`` or ``deferral``) and who; ``None`` when nobody was asked.
+    allowed_by: tuple[str, str] | None = None
 
     @property
     def goes_on(self) -> bool:
@@ -337,15 +339,11 @@ def _sent_elsewhere(action: Action, changed: Action) -> tuple[tuple[Action, bool
         elif address is None and path[-1:] == ("url",):
             # A fetch that named no address yet names it here, however it is written.
             found[now if isinstance(now, str) and now else _NOWHERE] = True
-        elif isinstance(now, str) and _ADDRESS.search(now) and now != address:
+        elif isinstance(now, str) and (of_the_web(now) or "://" in now) and now != address:
             # Of a fetch that named no address yet, it is where it goes.
             found[now] = found.get(now, False) or address is None
     return tuple((changed.model_copy(update={held: each}), goes) for each, goes in found.items())
 
-
-#: What a client opens as an address of the web: one with its scheme, one that takes the scheme of
-#: the page (`//host/page`), and the forms browsers read as either (one slash, backslashes, spaces before).
-_ADDRESS = re.compile(r"://|^\s*(?:(?:https?|wss?|ftp):|[\\/]{2})", re.IGNORECASE)
 
 #: An address that names no host, which no list holds.
 _NOWHERE = "nowhere:"
@@ -546,6 +544,19 @@ class Mediator:
             return proven
         said = self._answered_after(labels | unproven, variants, context, policies, sections)
         return said if _STRICTNESS[said.answer] > _STRICTNESS[proven.answer] else proven
+
+    def _answered_everywhere(
+        self, outcome: Outcome, context: Context, policies: Sequence[Policy], sections: Sequence[Any]
+    ) -> _Answer:
+        """The strictest answer for a decided action at every address a modification gave it, where it goes or not."""
+        found = self._answered(_variants(outcome.action, outcome.classes), context, policies, sections)
+        for moved, _ in _sent_elsewhere(outcome.original, outcome.action):
+            if moved == outcome.action:
+                continue
+            again = self._answered(_variants(moved, outcome.classes), context, policies, sections)
+            if _STRICTNESS[again.answer] > _STRICTNESS[found.answer]:
+                found = again
+        return found
 
     def _answered_after(
         self,
@@ -760,7 +771,7 @@ class Mediator:
 
         self.context.note(proposed_action, decision, labels, now)
         if decision in (ALLOW, MODIFY):
-            self.context.carry(labels)
+            self.context.carry(labels, receipt_id)
         receipt = self._receipt(
             decision, sentence, action, proposed_action, base, policies, extra=extra, receipt_id=receipt_id, now=now
         )
@@ -798,6 +809,7 @@ class Mediator:
         policies: Sequence[Policy],
         counted: bool = False,
         key: str | None = None,
+        stopped: str | None = None,
     ) -> Outcome:
         """A step-up answered: approved, declined, or — ``None`` — left without an answer in time (a DENY).
 
@@ -807,7 +819,8 @@ class Mediator:
         awaited in between; ``counted`` says it already has. Nor does it lift
         what the documents now in force refuse; ``key`` is the call's in the
         session's history, so that the rules in time do not read the call
-        itself as an earlier one.
+        itself as an earlier one. ``stopped`` is why the host itself lets
+        nothing go on now, in a sentence: no yes lifts it.
         """
         if outcome.decision != STEP_UP:
             raise ValueError("only a step-up is answered this way")
@@ -818,7 +831,9 @@ class Mediator:
             "method": method,
             "at": self.clock().isoformat(timespec="milliseconds"),
         }
-        return self._resolved(outcome, resolution, context, policies, kind="step_up", counted=counted, key=key)
+        return self._resolved(
+            outcome, resolution, context, policies, kind="step_up", counted=counted, key=key, stopped=stopped
+        )
 
     def deferral_resolved(
         self,
@@ -829,6 +844,7 @@ class Mediator:
         policies: Sequence[Policy],
         counted: bool = False,
         key: str | None = None,
+        stopped: str | None = None,
     ) -> Outcome:
         """A deferral resolved, by a resolver or by its time running out: the final decision and its receipt.
 
@@ -866,7 +882,33 @@ class Mediator:
                 f"{resolution.get('by')} may not resolve the deferral {made['id']}: its policy names "
                 f"{', '.join(resolvers)}"
             )
-        return self._resolved(outcome, dict(resolution), context, policies, kind="deferral", counted=counted, key=key)
+        return self._resolved(
+            outcome, dict(resolution), context, policies, kind="deferral", counted=counted, key=key, stopped=stopped
+        )
+
+    def still(
+        self,
+        outcome: Outcome,
+        *,
+        context: Context,
+        policies: Sequence[Policy],
+        counted: bool = False,
+        key: str | None = None,
+    ) -> Decision | None:
+        """Why an action let go on earlier would not go on now, or ``None``: it stands.
+
+        For a host that says an action and runs it later: the documents, what
+        the session did and what it used are read as they are now, and nothing
+        is noted. What nobody was asked about has to be allowed still; what a
+        person or a resolver let go on, not to be refused since, as when they
+        answered (:meth:`step_up_resolved`).
+        """
+        if not outcome.goes_on:
+            return outcome.base.model_copy(update={"verdict": outcome.verdict, "sentence": outcome.sentence})
+        kind, by = outcome.allowed_by or ("allow", "")
+        return self._limit_reached(outcome, context, policies, counted) or self._refused_since(
+            outcome, context, policies, key, kind, by
+        )
 
     async def await_deferral(
         self,
@@ -921,6 +963,9 @@ class Mediator:
     ) -> Decision | None:
         """The refusal of an action the documents now in force refuse, or ``None``: a yes lifts none of them.
 
+        ``kind`` is how it was let go on: a ``step_up`` or a ``deferral``, or
+        ``allow`` when nobody was asked, which has to be allowed still.
+
         A document may have changed, or the session may have done something a
         context rule refuses it after, or a permission in time may have ended,
         while the action waited. The limits are read beside this one, over
@@ -934,7 +979,9 @@ class Mediator:
         policies = [policy.model_copy(update={"limits": Limits()}) for policy in policies]
         sections = _sections(policies)
         variants = _variants(outcome.action, outcome.classes)
-        found = self._answered(variants, replace(context, history=history, now=self.clock()), policies, sections)
+        context = replace(context, history=history, now=self.clock())
+        with self.context.beside(outcome.id):
+            found = self._answered_everywhere(outcome, context, policies, sections)
         for _, section in sections:
             if section.intent is not None and self.context.intent and self.context.distances:
                 # The distances the session has already, the waiting action's among them: none is added.
@@ -946,7 +993,18 @@ class Mediator:
                 decided_by=found.base.decided_by,
                 scope=found.base.scope,
                 rule=found.context_rule or found.base.rule,
-                sentence=f"{found.sentence} (a yes given while it waited does not lift it)",
+                sentence=found.sentence
+                if kind == "allow"
+                else f"{found.sentence} (a yes given while it waited does not lift it)",
+            )
+        if kind == "allow" and found.answer != "allow":
+            return Decision(
+                verdict="ask",
+                decided_by=found.base.decided_by,
+                scope=found.base.scope,
+                rule=found.context_rule or found.base.rule,
+                sentence=found.sentence,
+                soft_limits=found.soft_limits,
             )
         naming, resolvers = _resolvers(sections)
         if (kind == "step_up" and found.answer == "defer") or (kind == "deferral" and naming and by not in resolvers):
@@ -985,11 +1043,16 @@ class Mediator:
         kind: str,
         counted: bool,
         key: str | None,
+        stopped: str | None,
     ) -> Outcome:
         over: Decision | None = None
         if resolution["outcome"] == "allow":
-            method = "limit"
-            over = self._limit_reached(outcome, context, policies, counted)
+            method = "policy"
+            if stopped is not None:
+                over = Decision(verdict="deny", decided_by="default", sentence=stopped)
+            else:
+                method = "limit"
+                over = self._limit_reached(outcome, context, policies, counted)
             if over is None:
                 method = "policy"
                 over = self._refused_since(outcome, context, policies, key, kind, str(resolution["by"]))
@@ -1022,7 +1085,7 @@ class Mediator:
         if goes_on:
             grant = self._grant(receipt_id, outcome.action, context, now)
             extra["grant"] = grant
-            self.context.carry(outcome.labels)
+            self.context.carry(outcome.labels, receipt_id)
         self.context.note(outcome.action, decision, outcome.labels, now)
         try:
             receipt = self._receipt(
@@ -1047,6 +1110,7 @@ class Mediator:
             grant=grant,
             timeout_seconds=None,
             parent=outcome.id,
+            allowed_by=(kind, str(who)) if goes_on else None,
         )
 
     # -- executing -----------------------------------------------------------

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shlex
 import uuid
 from collections.abc import Mapping
@@ -23,6 +24,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from acp.transports import default_environment
+
+#: A path no filesystem here resolves as it is written: a home's, or a URL's. On Windows one letter is a drive.
+_ELSEWHERE = re.compile(r"~|[A-Za-z][A-Za-z0-9+.-]" + ("+:" if os.name == "nt" else "*:"))
 
 
 class OutsideWorkspace(ValueError):
@@ -54,7 +58,15 @@ class Workspace:
             raise OutsideWorkspace(f"{self.root} is not a directory, so it cannot be the workspace")
 
     def place(self, path: str) -> Placed:
-        """Where a path lies; a relative path is taken from the workspace's root."""
+        """Where a path lies; a relative path is taken from the workspace's root.
+
+        ``~/notes`` and ``file:///etc/hosts`` are outside, as given: what reads
+        them resolves them its own way, never under the root.
+        """
+        if _ELSEWHERE.match(path):
+            placed = Placed(given=path, resolved=Path(path), inside=False)
+            placed.shown = path  # type: ignore[misc]
+            return placed
         candidate = Path(path)
         if not candidate.is_absolute():
             candidate = self.root / candidate

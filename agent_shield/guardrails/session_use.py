@@ -8,9 +8,10 @@ A host keeps one :class:`SessionUses`, and decides every call of a session
 with the :class:`SessionUse` it finds there — by session and by agent, so
 that an agent made again while a session runs goes on from what was done. It
 is counters, the soft limits a person said yes to, the labels of the
-session's context, and its events. None of it starts again from nothing:
+session's context, how far it drifted from what it was asked, and its events.
+None of it starts again from nothing:
 
-- **the counters, the yeses and the labels** (about two kilobytes) stay until
+- **the counters, the yeses, the labels and the drift** (a few kilobytes) stay until
   the host forgets the session (:meth:`SessionUses.forget`): nothing else lets
   them go, since a counter dropped is a limit reset. A host that never
   forgets a session keeps them all; ``len`` says how many. They go with a
@@ -28,13 +29,13 @@ Finding a session's costs the same however many are kept, and asks nothing.
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from agent_shield.aarm.context import BUILT_IN_LABELS, SessionContext
+from agent_shield.aarm.context import BUILT_IN_LABELS, DISTANCES_HELD, SessionContext
 from agent_shield.guardrails.budget import CREDITS_PER_USD, BudgetState
 from agent_shield.policy.decide import LimitState
 from agent_shield.policy.temporal import EventLog
@@ -45,6 +46,9 @@ SESSIONS_HELD = 1024
 #: The labels the Shield itself gives for what a session did, beside
 #: ``BUILT_IN_LABELS``. A host's own can open something (``confirmed:<what>``).
 _DID = ("did:", "tool:")
+
+#: How much of what a session was asked first it carries: the drift is read against its words.
+_INTENT_HELD = 4096
 
 #: The counters a session carries when it is paused; a terminal does not outlive it.
 _COUNTERS = ("tool_calls", "bytes_written", "model_tokens", "spend")
@@ -64,22 +68,44 @@ class SessionUse:
     """The labels an imported file says it has: they make a decision stricter,
     never looser (:attr:`~agent_shield.aarm.context.SessionContext.claimed`)."""
 
+    distances: deque[float] = field(default_factory=lambda: deque(maxlen=DISTANCES_HELD))
+    """How far its latest actions were from what it was asked first: what the documents read the drift over."""
+
+    intent: str | None = None
+    """What it was asked first, in the person's words."""
+
     model: BudgetState = field(init=False)
     mediator: tuple[Any, Any] | None = None
     """The session's mediator, and who made it: the host's to keep here, let go with the events."""
+
+    _read_by: SessionContext | None = field(default=None, repr=False, compare=False)
+    """The context that reads it: the intent is stated there."""
 
     def __post_init__(self) -> None:
         """Count the model's requests in the same counters."""
         self.model = BudgetState(limits=self.limits)
 
     def share(self, context: SessionContext) -> None:
-        """Have a mediator's context read and keep this session's labels, done and claimed."""
+        """Have a mediator's context read and keep this session's labels, done and claimed, its intent and its drift."""
+        if self._read_by is not context:
+            self._keep_intent()
+            self._read_by = context
+        context.intent = self.intent = self.intent or context.intent
+        if context.distances is not self.distances:
+            self.distances.extend(context.distances)
+            context.distances = self.distances
         if context.labels is not self.labels:
             self.labels.update(context.labels)
             context.labels = self.labels
+            # Which action gave a label was said of the labels it had.
+            context.alone.clear()
         if context.claimed is not self.claimed:
             self.claimed.update(context.claimed)
             context.claimed = self.claimed
+
+    def _keep_intent(self) -> None:
+        if self.intent is None and self._read_by is not None:
+            self.intent = self._read_by.intent
 
     def until(self) -> datetime | None:
         """The moment of its latest event, held or let go; ``None`` while it did nothing.
@@ -95,10 +121,12 @@ class SessionUse:
         lost = until or self.until()
         self.history = EventLog()
         self.history.lost = lost
-        self.mediator = None
+        self._keep_intent()
+        self.mediator = self._read_by = None
 
     def as_value(self) -> dict[str, Any]:
         """Give what it carries when its session is paused; ``{}`` for nothing done."""
+        self._keep_intent()
         until = self.until()
         found = {
             **{name: getattr(self.limits, name) for name in _COUNTERS},
@@ -109,6 +137,8 @@ class SessionUse:
             "last_credits": self.model.last_credits,
             "usd_pending": self.model.usd_pending,
             "unpriced": self.model.unpriced,
+            "intent": (self.intent or "")[:_INTENT_HELD],
+            "distances": [round(each, 4) for each in self.distances],
             "until": until.isoformat() if until is not None else "",
         }
         return {name: value for name, value in found.items() if value}
@@ -122,6 +152,14 @@ class SessionUse:
         self.limits.soft_asked.update((str(document), str(name)) for document, name in value.get("asked") or ())
         self.labels.update(str(label) for label in value.get("labels") or ())
         self.claimed.update(str(label) for label in value.get("claimed") or ())
+        self._keep_intent()
+        if not self.distances:
+            # Its own are as late as these, or later.
+            self.distances.extend(max(0.0, min(1.0, float(each))) for each in value.get("distances") or ())
+        if self.intent is None and value.get("intent"):
+            self.intent = str(value["intent"])
+            if self._read_by is not None:
+                self._read_by.intent = self.intent
         model = self.model
         model.last_tokens = max(model.last_tokens, int(value.get("last_tokens") or 0))
         model.last_credits = max(model.last_credits, int(value.get("last_credits") or 0))
@@ -280,6 +318,7 @@ def counted_by(carried: Any, *, at: datetime | None = None) -> dict[str, Any]:
     that read back to then refuse until their window has passed. The labels of what the session
     did are taken as said, not as done (:attr:`SessionUse.claimed`). A yes to a soft
     limit, and a host's own label, which can stand for one (``confirmed:<what>``), are not: the person is asked again.
+    Nor is what it says it was asked, nor how far it was from it: the drift is read from what the session is asked here.
     """
     until = (at or datetime.now(timezone.utc)).isoformat()
     said = carried if isinstance(carried, Mapping) else {}
