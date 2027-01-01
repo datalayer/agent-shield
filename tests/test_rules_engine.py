@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -15,6 +16,8 @@ from agent_shield.rules import (
     BEHAVIOURS,
     DEFAULT_BEHAVIOURS,
     ActionTables,
+    PlainConnection,
+    PlainSpec,
     RuleError,
     behaviour_for,
     classes_of,
@@ -45,6 +48,7 @@ def test_the_shared_cases(case: dict) -> None:
         tables=TABLES,
         arguments=case.get("arguments"),
         classes=case.get("given_classes"),
+        besides=case.get("besides", []),
     )
     assert (decision.behaviour, decision.because, decision.rule, list(decision.classes)) == (
         case["behaviour"],
@@ -53,6 +57,15 @@ def test_the_shared_cases(case: dict) -> None:
         case["classes"],
     )
     assert decision.sentence.endswith(".")
+
+
+def test_the_behaviour_is_the_decisions_with_what_a_call_does_besides() -> None:
+    options = {"tables": TABLES, "classes": ["read"]}
+    connected = PlainSpec(mcp_servers=[PlainConnection("search")])
+    for besides in ([], ["publish"]):
+        decided = decision_for(connected, "search.web_search", besides=besides, **options)
+        assert behaviour_for(connected, "search.web_search", besides=besides, **options) == decided.behaviour
+    assert decided.behaviour == "ask_first"
 
 
 @pytest.mark.parametrize("case", CASES["tool_behaviours"], ids=lambda c: f"{c['spec']}:{c['tool']}")
@@ -145,6 +158,34 @@ def test_classes_are_read_by_reference() -> None:
     assert classes_of("send-mail:0.0.1", tables=TABLES) == ["send"]
     assert split_ref("send-mail") == (None, "send-mail")
     assert split_ref("mail:1.2.send_message") == ("mail", "send_message")
+    # The server ends at the first dot: a tool is named as its server names it.
+    for ref, read in {
+        "mail:1.2": (None, "mail"),
+        "mail:1.2.3.get_a": ("mail", "get_a"),
+        "mail:1..get_a": ("mail", ".get_a"),
+        "mail:.get_a": (None, "mail"),
+        "mail:٣.get_a": ("mail", "get_a"),
+        "mail.9lives": ("mail", "9lives"),
+        "mail.-x": ("mail", "-x"),
+        "mail.get_a.b": ("mail", "get_a.b"),
+        "mail.files/read": ("mail", "files/read"),
+        ".get_a": (None, ".get_a"),
+        "mail.": (None, "mail."),
+        "mail.get_a\n": ("mail", "get_a\n"),
+        "mail:1.2.3x": ("mail", "3x"),
+        "mail:1x.y": (None, "mail"),
+    }.items():
+        assert split_ref(ref) == read
+
+
+def test_what_a_host_or_an_agent_writes_is_read_in_one_pass() -> None:
+    started = time.perf_counter()
+    assert split_ref("mail:" + "1." * 100_000 + "1") == (None, "mail")
+    assert split_ref("mail:" + "1." * 100_000 + "x") == ("mail", "x")
+    said = {"forward_message_id": "m", "from": "ana@example.com"}
+    for to in (" " * 200_000 + ")", "a" * 200_000, '"' * 200_001, "a <" * 60_000, "a@example.com," * 15_000 + "("):
+        assert forwards_outside("mail", "send_message", {**said, "to": to}, tables=TABLES)
+    assert time.perf_counter() - started < 3
     assert signs_of("mail.send_message", tables=TABLES) == "body"
     assert signs_of("mail.search_messages", tables=TABLES) == ""
     assert signs_of("current-time", tables=TABLES) == ""

@@ -32,11 +32,13 @@ import contextlib
 import json
 import logging
 import re
+import shlex
 import sys
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from glob import escape
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +71,7 @@ from acp.schema import (
 from agent_shield.__version__ import __version__
 from agent_shield.aarm import (
     DEFER,
+    DENY,
     STEP_UP,
     AgentIdentity,
     Deferrals,
@@ -79,9 +82,12 @@ from agent_shield.aarm import (
     ReceiptLog,
     Signer,
     action_digest,
+    wait_for,
 )
+from agent_shield.aarm.mediator import TooManyPaths, labels_on, paths_told_apart
 from agent_shield.aarm.receipts import shield_home
 from agent_shield.audit import AuditLog, diff_summary
+from agent_shield.guardrails.session_use import SessionUse
 from agent_shield.policy import (
     Action,
     AllowCache,
@@ -101,17 +107,21 @@ from agent_shield.policy import (
     class_of,
     command_class,
     decide_budget,
+    hard_limit_reached,
     hook_for,
     pap_tool_class,
     request_for,
+    servers_lent,
+    strictest,
 )
+from agent_shield.policy.reading import reads_only
 from agent_shield.tracing import turn_ended, turn_span, with_traceparent
 
 from .channel import SHIELD_CLIENT_CAPABILITIES, SHIELD_CLIENT_INFO, ACPChannel, StdioACPChannel, WebSocketACPChannel
 from .credential import CredentialRefused, fingerprint, lent_with, take_credential
 from .events import PlanUpdated, ToolCallSaid, ToolCallUpdated
 from .normalize import MalformedUpdate, normalize
-from .workspace import OutsideWorkspace, Terminals, Workspace
+from .workspace import OutsideWorkspace, Placed, Terminals, Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -145,8 +155,34 @@ SHIELD_OPTIONS = [
 NO_ASK_MODE = re.compile(r"(?i)bypass|dont[-_ ]?ask|yolo|full[-_ ]?auto|accept[-_ ]?edits|\bauto\b|danger")
 
 
+#: The calls a session holds the decisions of: past it the oldest is let go, and said again it is decided afresh.
+CALLS_HELD = 1024
+
+#: The paths one call may name, and those kept of it once it ended.
+PATHS_NAMED, PATHS_KEPT = 4096, 64
+
+#: The statuses of a call the harness runs, or ran.
+_RUNS = ("in_progress", "completed")
+
+#: The environment variables that change what a command runs, or what it does: a
+#: command given one is not one that only reads, and the person sees its value.
+_CHANGES_WHAT_RUNS = re.compile(
+    r"PATH|CDPATH|IFS|ENV|HOME|SHELL|ZDOTDIR|SHELLOPTS|BASH\w*|PROMPT_COMMAND|PS4|(?:LD|DYLD)_\w+|GCONV_PATH"
+    r"|PYTHON\w*|PIP_\w+|UV_\w+|NODE_\w+|(?i:npm_config_)\w+|PERL\w*|RUBY\w*|GEM_\w+|LUA_\w+|CLASSPATH"
+    r"|_?JAVA_\w*|JDK_JAVA_OPTIONS|MAVEN_OPTS|GRADLE_OPTS|RUSTC\w*|CARGO_\w+|GOFLAGS|MAKEFLAGS|CC|CXX|LD"
+    r"|GIT_\w+|SSH_ASKPASS|SUDO_ASKPASS|EDITOR|VISUAL|PAGER|MANPAGER|BROWSER|LESS\w*|RIPGREP_CONFIG_PATH"
+    r"|XDG_CONFIG_\w+"
+)
+#: Those among them whose value is never shown: their name says it is a secret.
+_SECRET_NAMED = re.compile(r"(?i)token|password|passwd|secret|credential|_key$|_auth$")
+
+
 class ProxyRefused(RuntimeError):
     """What stops the proxy before the agent runs, said in a sentence."""
+
+
+class UnreadableCall(UnknownKind):
+    """A tool call that says two things at once, or a command that is none: refused, with what it said."""
 
 
 @dataclass
@@ -163,6 +199,15 @@ class Call:
     key: str
     turn: int
     ended: bool = False
+    #: The harness asked for it and was answered that it may run.
+    permitted: bool = False
+    #: The harness said that it runs, or ran, no answer being waited for.
+    ran: bool = False
+    #: The documents it was last decided by, or read again under once it ran.
+    under: list[Policy] = field(default_factory=list)
+    #: Every path its messages named, each with whether it is inside the workspace. It is decided on
+    #: the one the documents are the strictest about, and labels the session by all of them.
+    paths: dict[str, bool | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -170,6 +215,8 @@ class SessionState:
     session_id: str
     workspace: Workspace
     policies: list[Policy]
+    #: The person's own document among them (``LoadedPolicy.own``), when there is one.
+    own: Policy | None = None
     state: LimitState = field(default_factory=LimitState)
     terminals: Terminals | None = None
     decisions: dict[str, Decision] = field(default_factory=dict)
@@ -177,13 +224,20 @@ class SessionState:
     #: update brings the command, the path or the URL the first notification
     #: lacked (a harness streams a tool call before its input is complete).
     actions: dict[str, Action] = field(default_factory=dict)
-    counted: set[str] = field(default_factory=set)
+    #: The calls counted in the limits, each with the bytes counted for it: what is known later is added once.
+    counted: dict[str, int] = field(default_factory=dict)
     failed: str | None = None
     shield_calls: int = 0
     session_rules: list[Rule] = field(default_factory=list)
     #: Rules a host keeps for this session beside the Shield's own (a person's,
     #: added from a panel while it runs): read at every decision.
     rules_from: Callable[[], Sequence[Rule]] | None = None
+    #: What a host keeps of what this session did (``SessionUses.of``), when it
+    #: outlives the harness's own session: ``state``, ``history`` and the
+    #: mediator's labels are then
+    #: that one's, taken again at every decision and every end, so that none is
+    #: made on a log that was let go.
+    use_from: Callable[[], SessionUse] | None = None
     #: Who acts in this session and the authorizer's hook, the proxy's.
     subject: Subject | None = None
     authorize: AuthorizeHook | None = None
@@ -195,7 +249,8 @@ class SessionState:
     #: The bytes each tool call's diff carries, by its id: a harness that writes
     #: with its own tool (Claude Code's Write and Edit) shows the diff before it
     #: asks, and its permission is decided with that size against ``bytes_written``.
-    write_bytes: dict[str, int] = field(default_factory=dict)
+    #: Kept by file: a harness may show the diffs of one call one after the other.
+    write_bytes: dict[str, dict[str, int]] = field(default_factory=dict)
     #: The session's events for the dogwood sets: each decided call a
     #: request (an error when refused), each that ended a response or an error.
     history: EventLog = field(default_factory=EventLog)
@@ -205,6 +260,14 @@ class SessionState:
     mediator: Mediator | None = None
     #: What the mediator decided for each call, by its key (``Call.key``).
     outcomes: dict[str, Outcome] = field(default_factory=dict)
+    #: The calls refused once they waited, by a person, a resolver or the Shield: the same call asked again is refused.
+    refused: dict[str, Decision] = field(default_factory=dict)
+    #: Why a call somebody said yes to does not go on (:meth:`ShieldProxy.held_back`).
+    held: dict[str, Decision] = field(default_factory=dict)
+    #: The calls a person or a resolver is asked about now.
+    asking: set[str] = field(default_factory=set)
+    #: The harness says again what it did before (``session/load``): told to the client, decided and counted already.
+    replaying: bool = False
     #: The prompt the session is in, counted from 1: a call is one turn's.
     turn: int = 0
     #: The call each harness id names now; ``decisions``, ``actions`` and
@@ -212,8 +275,18 @@ class SessionState:
     calls: dict[str, Call] = field(default_factory=dict)
     call_seq: int = 0
 
+    def taken(self) -> SessionState:
+        """This session, with the counters and the events its host holds for it now."""
+        if self.use_from is not None:
+            use = self.use_from()
+            self.state, self.history = use.limits, use.history
+            if self.mediator is not None:
+                use.share(self.mediator.context)
+        return self
+
     @property
     def context(self) -> Context:
+        self.taken()
         return Context(
             workspace=str(self.workspace.root),
             session_id=self.session_id,
@@ -232,14 +305,24 @@ class SessionState:
         return [*hosted, *self.session_rules]
 
     def policies_in_force(self) -> list[Policy]:
+        """Every document that decides this session, each read alone.
+
+        The session's rules are a level of their own: they tighten, and lift
+        nothing another document says. The one exception is the person's own
+        document (their local file), which they could have written them in:
+        there they come before its rules, so an *allow always* holds. They stay
+        a document of their own beside it: a context rule of the person's file
+        speaks in place of that file's rules, never of the session's.
+        """
         rules = self.all_session_rules()
         if not rules:
             return self.policies
-        own = [policy for policy in self.policies if policy.scope == "session"]
-        others = [policy for policy in self.policies if policy.scope != "session"]
-        base = own[0] if own else Policy(scope="session")
-        merged = base.model_copy(update={"rules": [*rules, *base.rules]})
-        return [*others, merged]
+        # Each rule was checked when it was made; two may share a name, a host's and the person's, or two *always*.
+        added = Policy.model_construct(scope="session", rules=rules)
+        if self.own is None:
+            return [*self.policies, added]
+        merged = self.own.model_copy(update={"rules": [*rules, *self.own.rules]})
+        return [*(merged if policy is self.own else policy for policy in self.policies), added]
 
     def next_shield_call_id(self) -> str:
         self.shield_calls += 1
@@ -258,16 +341,37 @@ class SessionState:
 
     def open_call(self, tool_call_id: str) -> Call:
         """A new call under ``tool_call_id``: decided afresh, nothing of an earlier call with that id kept."""
+        earlier = self.calls.pop(tool_call_id, None)
+        if earlier is not None:
+            self.forget(earlier.key)
+        elif len(self.calls) >= CALLS_HELD:
+            oldest = next(iter(self.calls))
+            self.forget(self.calls.pop(oldest).key)
+            self._let_go(oldest)
         self.call_seq += 1
         call = Call(key=f"{self.call_seq}:{tool_call_id}", turn=self.turn)
         self.calls[tool_call_id] = call
-        self.decisions.pop(tool_call_id, None)
-        self.actions.pop(tool_call_id, None)
+        self._let_go(tool_call_id)
         return call
+
+    def _let_go(self, tool_call_id: str) -> None:
+        for held in (self.decisions, self.actions, self.write_bytes):
+            held.pop(tool_call_id, None)
+
+    def forget(self, key: str) -> None:
+        """Keep nothing more of a call that ended, or that another took the place of; its events stay in the history."""
+        for held in (self.outcomes, self.refused, self.counted, self.held):
+            held.pop(key, None)
+        self.asking.discard(key)
 
     def harness_id(self, key: str) -> str:
         """The id the harness gave the call ``key`` is; a call of the Shield's own is named by its key."""
-        return next((name for name, call in self.calls.items() if call.key == key), key)
+        return key.partition(":")[2] or key
+
+    def paths_of(self, key: str | None) -> Mapping[str, bool | None]:
+        """Every path the call ``key`` names, each with whether it is inside the workspace."""
+        call = self.calls.get(self.harness_id(key)) if key is not None else None
+        return call.paths if call is not None and call.key == key else {}
 
     def call_for(self, tool_call_id: str, tool_call: Any, action: Action | None) -> Call:
         """The call a notification or a permission request is about: the running one, when it is the same.
@@ -278,7 +382,7 @@ class SessionState:
         completing its input. Anything else is a new call.
         """
         call = self.running(tool_call_id)
-        if call is not None and _same_call(self.actions.get(tool_call_id), tool_call, action):
+        if call is not None and _same_call(self.actions.get(tool_call_id), tool_call, action, call.paths):
             return call
         return self.open_call(tool_call_id)
 
@@ -292,6 +396,71 @@ def _raw(value: Any, *names: str) -> str | None:
     return None
 
 
+#: The names harnesses give a call's path, its command, and the tool it is of.
+_PATHS = ("path", "file_path", "filePath", "file")
+#: Those of several files at once; a list under a name of one is read the same.
+_LISTS = (*_PATHS, "paths", "files", "file_paths")
+#: The two ends of a move: each is a path of its own. The plain words are any tool's, so they are read of a move only.
+_ENDS = ("old_path", "new_path", "oldPath", "newPath", "source_path", "destination_path", "target_path")
+_ENDS_OF_A_MOVE = ("source", "destination", "target", "from", "to")
+_COMMANDS = ("command", "cmd")
+_TOOLS = ("name", "tool", "toolName", "tool_name")
+
+
+def _raw_input(tool_call: Any) -> Any:
+    raw_input = getattr(tool_call, "input", None)
+    return raw_input if raw_input is not None else getattr(tool_call, "raw_input", None)
+
+
+def _command_named(raw_input: Any) -> str | None:
+    """The command line a call names, a list of words as the shell reads it; one it does not say plainly is refused."""
+    if not isinstance(raw_input, Mapping):
+        return None
+    said: dict[str, str] = {}
+    for name in _COMMANDS:
+        value = raw_input.get(name)
+        if not value:
+            continue
+        if isinstance(value, str):
+            said[name] = value
+        elif isinstance(value, (list, tuple)) and all(isinstance(word, str) for word in value):
+            said[name] = shlex.join(value)
+        else:
+            raise UnreadableCall(f"the tool call's `{name}` is no command line, so it cannot be decided")
+    if len(set(said.values())) > 1:
+        shown = " and ".join(f"`{name}` ({value})" for name, value in said.items())
+        raise UnreadableCall(f"the tool call names two commands, {shown}, so it cannot be decided")
+    return next(iter(said.values()), None)
+
+
+def _diffs(message: Any) -> list[Any]:
+    """The ``diff`` contents of a tool call, as the harness sent it or as :func:`normalize` gives it."""
+    content = getattr(message, "content", None) or getattr(message, "displays", None) or []
+    return [item for item in content if "diff" in (getattr(item, "type", None), getattr(item, "display", None))]
+
+
+def _paths_named(tool_call: Any, workspace: Workspace) -> dict[str, bool | None]:
+    """Every path a call names, in its input, its locations and its diffs; an input that names two is refused."""
+    raw_input = _raw_input(tool_call)
+    said = {name: workspace.place(path) for name in _PATHS if (path := _raw(raw_input, name)) is not None}
+    if len({placed.shown for placed in said.values()}) > 1:
+        shown = " and ".join(f"`{name}` ({placed.given})" for name, placed in said.items())
+        raise UnreadableCall(f"the tool call names two paths, {shown}, so it cannot be decided")
+    found: dict[str, bool | None] = {placed.shown: placed.inside for placed in said.values()}
+    others = [*(getattr(tool_call, "locations", None) or []), *_diffs(tool_call)]
+    listed = [raw_input.get(name) for name in _LISTS] if isinstance(raw_input, Mapping) else []
+    given = [path for paths in listed if isinstance(paths, (list, tuple)) for path in paths if isinstance(path, str)]
+    ends = (*_ENDS, *(_ENDS_OF_A_MOVE if getattr(tool_call, "kind", None) == "move" else ()))
+    given.extend(path for name in ends if (path := _raw(raw_input, name)) is not None)
+    given = list(dict.fromkeys(path for path in [*given, *(other.path for other in others)] if path))
+    if len(given) > PATHS_NAMED:
+        raise UnreadableCall(f"the tool call names {len(given)} files, more than the {PATHS_NAMED} one call may")
+    for path in given:
+        placed = workspace.place(path)
+        found.setdefault(placed.shown, placed.inside)
+    return found
+
+
 #: What a host says of a lent tool: the class of the tool as
 #: the model names it and the resource the authorizer is asked about
 #: (``connection:<company>``), or ``None`` for a tool of no company.
@@ -300,27 +469,63 @@ ToolClass = Callable[[str], "tuple[str, str | None] | None"]
 
 def tool_name_of(tool_call: Any) -> str | None:
     """The tool a call names: its input's ``name``/``tool``, else the first word of its title."""
-    raw_input = getattr(tool_call, "input", None)
-    if raw_input is None:
-        raw_input = getattr(tool_call, "raw_input", None)
-    named = _raw(raw_input, "name", "tool", "toolName", "tool_name")
-    if named:
-        return named
+    return _raw(_raw_input(tool_call), *_TOOLS) or _titled(tool_call)
+
+
+def _titled(tool_call: Any) -> str | None:
+    """The first word of a call's title, a ``Tool:`` before it left out."""
     title = getattr(tool_call, "title", None)
     if isinstance(title, str) and title:
-        head = title.split()[0].strip("`'\"():")
-        return head or None
+        words = title.split()
+        head = words[1] if len(words) > 1 and words[0].lower() == "tool:" else words[0] if words else ""
+        return head.strip("`'\"():") or None
     return None
 
 
+def _strictest_class(classes: Sequence[str]) -> Any:
+    """The class that asks the most; a command line that deletes is a delete, whatever its tool was called."""
+    found = strictest(list(classes))
+    return "delete" if found == "execute" and "delete" in classes else found
+
+
+def _classes(classes: Iterable[str | None]) -> dict[str, Any]:
+    """The fields of an action that does all of these: the strictest is the one it is called by."""
+    every = sorted({each for each in classes if each is not None})
+    own = _strictest_class(every)
+    return {"action_class": own, "also": tuple(each for each in every if each != own)}
+
+
+def _classes_of_kind(kind: str, command: str | None) -> list[str]:
+    """What the harness's kind and the command say a call does: the kind alone for a command that only reads."""
+    of_kind = class_of(kind)
+    if not command:
+        return [of_kind] if of_kind is not None else []
+    if of_kind in (None, "execute"):
+        return [command_class(command)]
+    return [of_kind] if reads_only(command) else [of_kind, command_class(command)]
+
+
 def action_of_tool_call(
-    tool_call: Any, workspace: Workspace, *, tool_class: ToolClass | None = None
+    tool_call: Any,
+    workspace: Workspace,
+    *,
+    tool_class: ToolClass | None = None,
+    among: Callable[[Action, Mapping[str, bool | None]], Action] | None = None,
 ) -> tuple[Action | None, str | None]:
     """An ``Action`` from a tool call (a ``ToolCallSaid`` event or a ``ToolCallUpdate``), or none to decide.
 
+    Its class is the strictest of what its tool, its command and its kind say,
+    and the others are kept beside it (``Action.also``): an edit that runs a
+    command is a write too.
+    Every path it names is placed: a call that names one outside the workspace
+    is of a path outside it, and ``among`` chooses which of several it is
+    decided on. One that names two paths, or two commands, under two names of
+    its input raises :class:`UnreadableCall`.
+
     A lent tool the host classes (``tool_class``), or one of the gateway's
     ``pap_*`` tools, takes its class from that table rather than from the ACP
-    kind the harness reported — a confirmation at a company is a ``buy``
+    kind the harness reported, when its title names the tool and it runs no
+    command — a confirmation at a company is a ``buy``
     whatever kind the harness called it — and names the company as the
     resource the authorizer is asked about. Such a tool is also the Cedar
     action the dogwood sets decide (``tool``); the call's input is their
@@ -329,54 +534,57 @@ def action_of_tool_call(
     kind = getattr(tool_call, "kind", None)
     if kind is None:
         return None, "the tool call names no kind"
-    action_class = class_of(kind)
-    resource: str | None = None
-    tool: str | None = None
-    name = tool_name_of(tool_call)
-    if name:
+    raw_input = _raw_input(tool_call)
+    command = _command_named(raw_input)
+    titled, named = _titled(tool_call), _raw(raw_input, *_TOOLS)
+    lent: list[tuple[str, str, str | None]] = []
+    for name in dict.fromkeys(each for each in (titled, named) if each):
         classed = tool_class(name) if tool_class is not None else None
         if classed is not None:
-            action_class, resource = classed[0], classed[1]  # type: ignore[assignment]
-            tool = name
-        elif pap_tool_class(name) is not None:
-            action_class = pap_tool_class(name)
-            tool = name
+            lent.append((classed[0], name, classed[1]))
+        elif (of_pap := pap_tool_class(name)) is not None:
+            lent.append((of_pap, name, None))
+    classes = [each[0] for each in lent]
+    # Said by the title, the tool is the one called; an argument that names one may be any tool's.
+    by_title = any(
+        titled is not None and (titled == name or titled.endswith((f"/{name}", f".{name}", f"_{name}")))
+        for _, name, _ in lent
+    )
+    if not by_title or command is not None:
+        classes.extend(_classes_of_kind(kind, command))
+    else:
+        class_of(kind)
+    does = _classes(classes)
+    action_class = does["action_class"]
     if action_class is None:
         return None, None
-    raw_input = getattr(tool_call, "input", None)
-    if raw_input is None:
-        raw_input = getattr(tool_call, "raw_input", None)
-    locations = getattr(tool_call, "locations", None) or []
-    path = _raw(raw_input, "path", "file_path", "filePath", "file")
-    if path is None and locations:
-        path = getattr(locations[0], "path", None)
-    command = _raw(raw_input, "command", "cmd")
-    if command and action_class == "execute" and resource is None:
-        # A command line that deletes is a delete, whatever kind the harness
-        # called its tool: the rule on deleting holds it.
-        action_class = command_class(command)
-    url = _raw(raw_input, "url")
-    inside: bool | None = None
-    shown = path
-    if path is not None and resource is None:
-        placed = workspace.place(path)
-        inside, shown = placed.inside, placed.shown
-    title = getattr(tool_call, "title", None) or kind
-    return (
-        Action(
-            kind=kind,
-            title=title,
-            path=shown if resource is None else None,
-            inside=inside,
-            command=command,
-            url=url,
-            resource=resource,
-            tool=tool,
-            input=dict(raw_input) if isinstance(raw_input, Mapping) else None,
-            **{"class": action_class},
-        ),
-        None,
+    tool: str | None = None
+    resource: str | None = None
+    if lent:
+        _, tool, resource = next(each for each in lent if each[0] == strictest([one[0] for one in lent]))
+    action = Action(
+        kind=kind,
+        title=getattr(tool_call, "title", None) or kind,
+        command=command,
+        url=_raw(raw_input, "url"),
+        resource=resource,
+        tool=tool,
+        input=dict(raw_input) if isinstance(raw_input, Mapping) else None,
+        **does,
     )
+    if resource is not None and by_title:
+        return action, None
+    paths = _paths_named(tool_call, workspace)
+    if earlier := getattr(tool_call, "earlier", None):
+        new = {path: inside for path, inside in paths.items() if path not in earlier}
+        # Of two as strict, a file read later is found by the same reading; any other is another thing done.
+        paths = {**earlier, **new} if action_class == "read" else {**new, **earlier}
+    if not paths:
+        return action, None
+    if len(paths) > 1 and among is not None:
+        return among(action, paths), None
+    path, inside = next((each for each in paths.items() if not each[1]), next(iter(paths.items())))
+    return action.model_copy(update={"path": path, "inside": inside}), None
 
 
 def _select(options: Sequence[PermissionOption], *kinds: str) -> PermissionOption | None:
@@ -388,20 +596,10 @@ def _select(options: Sequence[PermissionOption], *kinds: str) -> PermissionOptio
 
 
 def lend_mcp_servers(servers: Sequence[Any], policies: Sequence[Policy]) -> tuple[list[Any], list[str]]:
-    """The servers the strictest policy that lists any lends, and the names cut."""
-    allowed: list[str] | None = None
-    for policy in sorted(policies, key=lambda p: ("organization", "team", "session").index(p.scope)):
-        if policy.mcp.allow:
-            allowed = policy.mcp.allow
-            break
-    kept, cut = [], []
-    for server in servers:
-        name = getattr(server, "name", None) or "?"
-        if allowed is not None and name in allowed:
-            kept.append(server)
-        else:
-            cut.append(name)
-    return kept, cut
+    """The servers every policy that lists any lends, and the names cut; with no list, none is lent."""
+    named = [(getattr(server, "name", None) or "?", server) for server in servers]
+    lent = set(servers_lent(policies, [name for name, _ in named]))
+    return [server for name, server in named if name in lent], [name for name, _ in named if name not in lent]
 
 
 class ShieldProxy:
@@ -454,6 +652,7 @@ class ShieldProxy:
         self.connect_headers = dict(connect_headers or {})
         self.loaded = list(policies)
         self.policies = [item.policy for item in self.loaded]
+        self.own = _own_of(self.loaded)
         self.audit = audit
         #: AARM's receipts: beside the audit by default — the agent's key, the
         #: log and the deferrals in the audit's own folder; a host gives its own
@@ -508,8 +707,9 @@ class ShieldProxy:
         """
         self.loaded = list(policies)
         self.policies = [item.policy for item in self.loaded]
+        self.own = _own_of(self.loaded)
         for session in self.sessions.values():
-            session.policies = self.policies
+            session.policies, session.own = self.policies, self.own
         self._set_authorizer(self.policies)
         self.unavailable = None
         self.audit.write("policy", what="replaced", scopes=[policy.scope for policy in self.policies], by="shield")
@@ -522,14 +722,16 @@ class ShieldProxy:
     def add_session_rule(self, session_id: str, rule: Rule) -> list[Rule]:
         """A rule a person adds to a running session: in force at once, gone with the session.
 
-        It may only tighten what the organization's documents say: a rule that
-        would permit more is refused with :class:`PolicyWidens`'s sentences.
+        It may only tighten what the documents above it say — every one but the
+        person's own: a rule that would permit more is refused with
+        :class:`PolicyWidens`'s sentences.
         A rule of the same name replaces the earlier one.
         """
         session = self._session(session_id)
         check_tightens(
             Policy(scope="session", rules=[rule]),
-            [policy for policy in session.policies if policy.scope == "organization"],
+            [policy for policy in session.policies if policy is not session.own],
+            beside=True,
         )
         session.session_rules = [*(r for r in session.session_rules if r.name != rule.name), rule]
         session.session_rules.sort(key=lambda r: 0 if r.decision != "allow" else 1)
@@ -571,14 +773,15 @@ class ShieldProxy:
     def decide_budget(
         self, session_id: str, *, tokens: int = 0, cost: int = 0, title: str = "a model request"
     ) -> Decision:
-        """The next model request against the model limits in force."""
+        """The next model request against the model limits in force.
+
+        When it asks, the host that got the person's yes says so:
+        ``session.state.said_yes(decision.soft_limits)``.
+        """
         session = self._session(session_id)
         if self.unavailable is not None:
             return Decision(verdict="deny", decided_by="default", sentence=self.unavailable)
-        decision = decide_budget(session.context, session.policies_in_force(), tokens=tokens, cost=cost, title=title)
-        if decision.decided_by == "limit" and decision.verdict == "ask" and decision.scope and decision.rule:
-            session.state.soft_asked.add((decision.scope, decision.rule))
-        return decision
+        return decide_budget(session.context, session.policies_in_force(), tokens=tokens, cost=cost, title=title)
 
     # -- the outer face: the client's agent --------------------------------------------
 
@@ -676,10 +879,17 @@ class ShieldProxy:
             raise RequestError(REFUSED, str(exc)) from None
 
     def _open(self, session_id: str, workspace: Workspace) -> SessionState:
+        """The session of that id: one open already goes on with what it counted, did, decided and was told."""
+        known = self.sessions.get(session_id)
+        if known is not None:
+            if known.workspace.root != workspace.root:
+                known.workspace, known.terminals = workspace, Terminals(workspace)
+            return known
         session = SessionState(
             session_id=session_id,
             workspace=workspace,
             policies=self.policies,
+            own=self.own,
             subject=self.subject,
             authorize=self.authorize_hook,
             companies=self.companies,
@@ -769,9 +979,19 @@ class ShieldProxy:
         workspace = self._workspace_for(cwd)
         _, credential = take_credential(kwargs)
         lent = self._lend(self._with_own(mcp_servers), session_id, credential)
+        known = self.sessions.get(session_id)
+        if known is not None and known.terminals is not None and known.workspace.root != workspace.root:
+            await known.terminals.release_all()
         session = self._open(session_id, workspace)
         session.lent_credential = fingerprint(credential) if credential is not None else None
-        answer = await self.channel.load_session(session_id, workspace.root, lent)
+        # A session open here has decided and counted what the harness now says again.
+        session.replaying = known is not None
+        try:
+            answer = await self.channel.load_session(session_id, workspace.root, lent)
+            if known is not None:
+                await self.channel.drain(session_id)
+        finally:
+            session.replaying = False
         self.audit.write("session", session=session_id, what="load", workspace=str(workspace.root), by="shield")
         return answer or LoadSessionResponse()
 
@@ -862,14 +1082,33 @@ class ShieldProxy:
     # -- deciding ------------------------------------------------------------------------
 
     def decide(self, session: SessionState, action: Action, *, key: str | None = None) -> Decision:
-        """Decide an action; the decision is the session's history's request (or error) for ``key``."""
+        """Decide an action; the decision is the session's history's request (or error) for ``key``.
+
+        A call decided before keeps its decision while it still stands
+        (:meth:`stopped`). Decided again, it is not held to what it counted
+        and did itself.
+        """
         if self.unavailable is not None:
             return Decision(verdict="deny", decided_by="default", sentence=self.unavailable)
+        if key is not None and key in session.refused:
+            return session.refused[key]
         context = session.context
-        outcome = self._outcome(session, action, context, key)
+        earlier = session.outcomes.get(key) if key is not None else None
+        if earlier is None or key is None or session.mediator is None:
+            outcome = self._on_every_path(session, key, self._outcome(session, action, context, key))
+        else:
+            same = action_digest(earlier.original) == action_digest(action)
+            if same and earlier.goes_on and self.stopped(session, key, earlier) is not None:
+                session.outcomes.pop(key)
+                same = False
+            if not same:
+                context = _beside(context, session, key, earlier)
+            with session.mediator.context.beside(None if same else earlier.id):
+                outcome = self._on_every_path(session, key, self._outcome(session, action, context, key))
         decision = _decision_of(outcome)
-        if decision.decided_by == "limit" and decision.verdict == "ask" and decision.scope and decision.rule:
-            session.state.soft_asked.add((decision.scope, decision.rule))
+        call = session.calls.get(session.harness_id(key)) if key is not None else None
+        if call is not None and call.key == key:
+            call.under = session.policies_in_force()
         if key is not None and action.action_class is not None:
             session.history.decided(
                 key,
@@ -878,6 +1117,81 @@ class ShieldProxy:
                 at=context.now or datetime.now(timezone.utc),
             )
         return decision
+
+    def _on_every_path(self, session: SessionState, key: str | None, outcome: Outcome) -> Outcome:
+        """A call's outcome over every path it names: what each labels the session with, and what has to stand."""
+        paths = tuple(session.paths_of(key).items())
+        if key is None or outcome.action.path is None or len(paths) < 2 or paths == outcome.paths:
+            return outcome
+        outcome = replace(outcome, labels=outcome.labels | labels_on(outcome.action, paths), paths=paths)
+        session.outcomes[key] = outcome
+        if session.mediator is not None and (outcome.goes_on or key in session.counted):
+            session.mediator.context.carry(outcome.labels, outcome.id)
+        return outcome
+
+    def stopped(
+        self, session: SessionState, key: str, outcome: Outcome | None, *, running: bool = False
+    ) -> Decision | None:
+        """Why a call decided as ``outcome`` does not go on now, or ``None``: what was decided then still stands.
+
+        Time passed since: a person answered, a resolver did, or the client was
+        told. The policies may be held no more, the call may have been refused
+        or decided again under its key, and the documents, the session's
+        rules, what it did and what it used are read as they are now
+        (``Mediator.still``). An outcome that waits for an answer, and is the
+        call's still, is the caller's to resolve.
+        """
+        if self.unavailable is not None:
+            return Decision(verdict="deny", decided_by="default", sentence=self.unavailable)
+        if key in session.refused:
+            return session.refused[key]
+        current = session.outcomes.get(key)
+        if current is None or session.mediator is None:
+            return Decision(
+                verdict="deny", decided_by="default", sentence="The call is no longer one the Shield holds: ask again"
+            )
+        if current.waits and current is outcome:
+            return None
+        if not current.goes_on:
+            return _decision_of(current)
+        return session.mediator.still(
+            current,
+            context=session.context,
+            policies=session.policies_in_force(),
+            counted=key in session.counted,
+            key=key,
+            running=running,
+        )
+
+    def released(self, session: SessionState, key: str, action: Action) -> None:
+        """A call refused once it was allowed and counted: nothing is counted of it, unless it ran."""
+        call = session.calls.get(session.harness_id(key))
+        if call is None or call.key != key or not call.ran:
+            _uncount(session, key, action)
+
+    def strictest_of(self, session: SessionState, actions: Sequence[Action]) -> Action:
+        """The one the documents answer the most strictly, of several things a call does; the first of equals."""
+        if len(actions) == 1 or session.mediator is None:
+            return actions[0]
+        context, policies = session.context, session.policies_in_force()
+        answers = [session.mediator.would(action, context, policies).answer for action in actions]
+        return actions[max(range(len(actions)), key=lambda index: _ANSWERS.index(answers[index]))]
+
+    def strictest_reading(self, session: SessionState, readings: Sequence[Action]) -> Action:
+        """The same over the ways one terminal's line reads, the first being the line as it runs.
+
+        Allowed as it runs by an *allow always* of this session, another
+        reading of it is only looked at for a refusal.
+        """
+        if len(readings) > 1 and session.mediator is not None:
+            context, policies = session.context, session.policies_in_force()
+            as_run = session.mediator.would(readings[0], context, policies)
+            if as_run.answer == "allow" and as_run.rule in {rule.name for rule in session.session_rules}:
+                refused = (
+                    each for each in readings[1:] if session.mediator.would(each, context, policies).answer == "deny"
+                )
+                return next(refused, readings[0])
+        return self.strictest_of(session, readings)
 
     def _outcome(self, session: SessionState, action: Action, context: Context, key: str | None) -> Outcome:
         """AARM's decision for the action: one receipt per call, decided again only when the call changed.
@@ -901,18 +1215,25 @@ class ShieldProxy:
 
     def ended(self, session: SessionState, key: str, *, ok: bool, output: Any = None) -> None:
         """A call that ran ended: its response (or error) in the session's history."""
-        session.history.ended(key, datetime.now(timezone.utc), ok=ok, output=output)
+        session.taken().history.ended(key, datetime.now(timezone.utc), ok=ok, output=output)
         outcome = session.outcomes.get(key)
-        if ok and outcome is not None and session.mediator is not None:
-            # What a call returned labels the session: a credential in it makes the session sensitive.
+        if outcome is not None and session.mediator is not None and (ok or output is not None):
+            # What a call returned labels the session, a call that failed like any other:
+            # a credential in it makes the session sensitive.
             session.mediator.completed(outcome, output)
+        session.forget(key)
 
     def deferred(self, session: SessionState, key: str) -> bool:
         outcome = session.outcomes.get(key)
         return outcome is not None and outcome.decision == DEFER
 
     async def await_resolution(self, session: SessionState, key: str) -> Decision:
-        """A deferred action waits for its resolver; nobody resolving it in time is a deny (AARM R4)."""
+        """A deferred action waits for its resolver; nobody resolving it in time is a deny (AARM R4).
+
+        What was decided, used and done meanwhile is read again once it is
+        resolved (:meth:`stopped`); the caller counts it before it awaits
+        anything.
+        """
         outcome = session.outcomes[key]
         if session.mediator is None or outcome.deferral is None:
             raise ProxyRefused("a deferral with no mediator cannot be resolved")
@@ -922,11 +1243,39 @@ class ShieldProxy:
                 f"{outcome.sentence}. It waits for a resolver: `agent-shield aarm resolve {outcome.deferral['id']} "
                 f"allow|deny` (until {outcome.deferral['expires_at']}).",
             )
-        final = await session.mediator.await_deferral(
-            outcome, context=session.context, policies=session.policies_in_force()
-        )
-        session.outcomes[key] = final
-        decision = _decision_of(final)
+        session.asking.add(key)
+        try:
+            resolved = await wait_for(session.mediator.deferrals, str(outcome.deferral["id"]))
+        finally:
+            session.asking.discard(key)
+        asked_anew = False
+        final, by_shield = outcome, True
+        if session.outcomes.get(key) is outcome and key not in session.refused:
+            # The counters and the documents as they are now, not as they were before the wait.
+            final = session.mediator.deferral_resolved(
+                outcome,
+                resolved,
+                context=session.context,
+                policies=session.policies_in_force(),
+                counted=key in session.counted,
+                key=key,
+                stopped=self.unavailable,
+            )
+            session.outcomes[key] = final
+            decision = _decision_of(final)
+            by_shield = (final.receipt or {}).get("resolution", {}).get("method") in _OWN_METHODS
+        elif (stop := self.stopped(session, key, outcome)) is not None:
+            # Decided again, or refused, while it waited: what was resolved is what it was then.
+            asked_anew = stop.verdict == "ask"
+            decision = stop.model_copy(update={"verdict": "deny"})
+        elif (resolved.get("resolution") or {}).get("outcome") != "allow":
+            decision = outcome.base.model_copy(
+                update={"verdict": "deny", "sentence": f"{outcome.sentence}; its resolver refused it"}
+            )
+            by_shield = False
+        else:
+            final = session.outcomes[key]
+            decision, by_shield = _decision_of(final), False
         self.audit.write(
             "permission",
             session=session.session_id,
@@ -937,20 +1286,27 @@ class ShieldProxy:
             title=final.original.title,
             decision=decision.verdict,
             chosen="resolved",
-            by="person" if (final.receipt or {}).get("resolution", {}).get("method") != "timeout" else "shield",
-            sentence=final.sentence,
+            by="shield" if by_shield else "person",
+            sentence=decision.sentence,
             cedar=_cedar_of(final.original, session.context),
         )
-        if decision.verdict == "deny":
-            session.history.refused(key, datetime.now(timezone.utc))
+        if decision.verdict == "deny" and not asked_anew and key in session.outcomes:
+            session.refused.setdefault(key, decision)
+            self.released(session, key, final.original)
+            session.taken().history.refused(key, datetime.now(timezone.utc))
         return decision
 
     def count(self, session: SessionState, action: Action, decision: Decision, key: str | None) -> None:
+        """Count a call that goes on, once; the bytes it is known to write only later are added then."""
+        state = session.taken().state
         if key is not None:
-            if key in session.counted:
+            size = (action.bytes or 0) if action.does("write") else 0
+            counted = session.counted.get(key)
+            session.counted[key] = max(size, counted or 0)
+            if counted is not None:
+                state.bytes_written += max(0, size - counted)
                 return
-            session.counted.add(key)
-        session.state.count(action, decision)
+        state.count(action, decision)
 
     async def tell(self, session_id: str, sentence: str) -> None:
         """Say a sentence to the client, as the agent's own message."""
@@ -977,9 +1333,20 @@ class ShieldProxy:
         key: str,
         **meta: Any,
     ) -> RequestPermissionResponse:
+        """Put a decision that asks to the person, and hold their answer to what is so once it came.
+
+        A yes lifts no hard limit, no refusal of a document and no later
+        decision of the call (:meth:`stopped`): the answer returned is then a
+        refusal (:meth:`held_back` says why). The caller counts a call that
+        goes on before it awaits anything. *Allow always* is not offered for a
+        call no rule can name.
+        """
+        if _always_rule(action) is None and any(option.kind == "allow_once" for option in options):
+            options = [option for option in options if option.kind != "allow_always"]
         outcome = session.outcomes.get(key)
         waiting = outcome if outcome is not None and outcome.decision == STEP_UP else None
         timed_out = False
+        session.asking.add(key)
         try:
             # A step-up nobody answers in the policy's time is a deny (AARM R4).
             answer = await asyncio.wait_for(
@@ -991,23 +1358,59 @@ class ShieldProxy:
         except asyncio.TimeoutError:
             timed_out = True
             answer = RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        finally:
+            session.asking.discard(key)
         chosen = answer.outcome
         option_id = getattr(chosen, "option_id", None)
         option = next((o for o in options if o.option_id == option_id), None)
         chosen_kind = "timeout" if timed_out else option.kind if option else "cancelled"
         granted = chosen_kind in ("allow_once", "allow_always")
-        if waiting is not None and session.mediator is not None:
-            session.outcomes[key] = session.mediator.step_up_resolved(
+        current, refused = session.outcomes.get(key), session.refused.get(key)
+        stop: Decision | None = None
+        if waiting is not None and current is waiting and refused is None and session.mediator is not None:
+            final = session.mediator.step_up_resolved(
                 waiting,
                 None if timed_out else granted,
                 by="person",
                 context=session.context,
                 policies=session.policies_in_force(),
+                counted=key in session.counted,
+                key=key,
+                stopped=self.unavailable,
             )
-        if not granted:
-            session.history.refused(key, datetime.now(timezone.utc))
-        if chosen_kind == "allow_always":
-            session.session_rules.append(_always_rule(action))
+            session.outcomes[key] = final
+            if granted and final.goes_on:
+                session.state.said_yes(waiting.soft_limits)
+            elif granted:
+                # Something was reached, or refuses it, since it was asked (or its receipt failed).
+                stop = _decision_of(final)
+        elif granted:
+            # Decided again, or refused, while the question waited: a yes was to what was asked then.
+            stop = self.stopped(session, key, outcome)
+            if (
+                current is not None
+                and current is outcome
+                and current.goes_on
+                and (stop is None or stop.verdict == "ask")
+            ):
+                # Allowed, and asked about all the same: their yes is to this very call, and is its answer from now on.
+                stop = None
+                session.outcomes[key] = replace(current, allowed_by=("step_up", "person"))
+        # What is asked about now was not when they answered: it is asked anew, and no refusal is kept.
+        asked_anew = stop is not None and stop.verdict == "ask"
+        if stop is not None:
+            granted, decision, answer = False, stop, _refusing(options)
+            if refused is None and not asked_anew:
+                session.held[key] = stop
+        if not granted and not asked_anew and current is not None:
+            if refused is None:
+                session.refused[key] = _refused_as(session.outcomes.get(key), decision)
+            self.released(session, key, action)
+            session.taken().history.refused(key, datetime.now(timezone.utc))
+        if granted and chosen_kind == "allow_always":
+            always = _always_rule(action)
+            if always is not None and always not in session.session_rules:
+                session.session_rules.append(always)
         self.audit.write(
             "permission",
             session=session.session_id,
@@ -1028,6 +1431,56 @@ class ShieldProxy:
             cedar=_cedar_of(action, session.context),
         )
         return answer
+
+    @staticmethod
+    def held_back(session: SessionState, key: str) -> Decision | None:
+        """Why a call a person said yes to does not go on, or ``None``: what was reached, or refused, meanwhile."""
+        return session.held.get(key)
+
+
+#: What :meth:`Mediator.would` answers, from the least strict to the most.
+_ANSWERS = ("allow", "step_up", "defer", "deny")
+
+
+def _beside(context: Context, session: SessionState, key: str, outcome: Outcome) -> Context:
+    """The context without what one call, decided before, counted and did: it is decided again."""
+    size = session.counted.get(key)
+    if size is not None:
+        state, terminal = context.state, outcome.original.kind == "terminal"
+        state = replace(
+            state,
+            tool_calls=max(0, state.tool_calls - 1),
+            bytes_written=max(0, state.bytes_written - size),
+            terminals_open=max(0, state.terminals_open - (1 if terminal else 0)),
+        )
+        context = replace(context, state=state)
+    if context.history is not None and any(policy.dogwood is not None for policy in session.policies):
+        context = replace(context, history=context.history.without(key))
+    return context
+
+
+def _refusing(options: Sequence[PermissionOption]) -> RequestPermissionResponse:
+    """The answer that refuses: the option that does, or none chosen."""
+    option = _select(options, "reject_once", "reject_always")
+    if option is None:
+        return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+    return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
+
+
+def _refused_as(outcome: Outcome | None, asked: Decision) -> Decision:
+    """The refusal a call keeps: its outcome's own, or the question's, answered no."""
+    if outcome is not None and outcome.decision == DENY:
+        return _decision_of(outcome)
+    return asked.model_copy(update={"verdict": "deny", "sentence": f"{asked.sentence}; it was refused"})
+
+
+#: How a resolution the Shield gave itself was come to: no answer in time, or a hard limit or a document over a yes.
+_OWN_METHODS = ("timeout", "limit", "policy")
+
+
+def _own_of(loaded: Sequence[LoadedPolicy]) -> Policy | None:
+    """The person's own document, or ``None``."""
+    return next((item.policy for item in loaded if item.own), None)
 
 
 def _cedar_of(action: Action, context: Any) -> dict[str, str] | None:
@@ -1063,27 +1516,64 @@ def _decision_of(outcome: Outcome) -> Decision:
     return base.model_copy(update={"verdict": outcome.verdict, "sentence": outcome.sentence})
 
 
-def _always_rule(action: Action) -> Rule:
+def _uncount(session: SessionState, key: str, action: Action) -> None:
+    """Take back what was counted for a call that does not run after all."""
+    size = session.counted.pop(key, None)
+    if size is None:
+        return
+    state = session.taken().state
+    state.tool_calls = max(0, state.tool_calls - 1)
+    state.bytes_written = max(0, state.bytes_written - size)
+    if action.kind == "terminal":
+        state.terminal_released()
+
+
+def _terminal_actions(command: str, args: Sequence[str], env: Mapping[str, str]) -> list[Action]:
+    """What a terminal runs, and the other ways its line reads: the documents' strictest answer to any decides it.
+
+    The line is the one a shell would be given for these words, after the
+    variables that change what runs. Beside it: the line without them, and the
+    words joined as they are, which a rule on the line's start or end may
+    have been written for.
+    """
+    line = shlex.join([command, *args]) if args else command
+    changing = {name: value for name, value in env.items() if _CHANGES_WHAT_RUNS.fullmatch(name)}
+    others = sorted(name for name in env if name not in changing)
+    set_first = [
+        f"{name}={'***' if _SECRET_NAMED.search(name) else shlex.quote(value)}" for name, value in changing.items()
+    ]
+    shown = " ".join([*set_first, line])
+    title = f"Run `{shown}`"
+    if others:
+        more = f" and {len(others) - 12} more" if len(others) > 12 else ""
+        title += f" with {', '.join(others[:12])}{more} set"
+    readings = dict.fromkeys([shown, line, " ".join([command, *args])])
+    return [
+        Action(
+            kind="terminal",
+            title=title,
+            command=reading,
+            input={"command": shown, "env": sorted(env)} if env else None,
+            **{"class": _strictest_class([command_class(shown), command_class(reading)])},
+        )
+        for reading in readings
+    ]
+
+
+def _always_rule(action: Action) -> Rule | None:
+    """The rule of an *allow always*: that command or that path, for that class; ``None`` when it names neither."""
     if action.command:
-        return Rule(
-            name=f"always: {action.title}",
-            decision="allow",
-            commands=[f"^{re.escape(action.command)}$"],
-            reason="allowed always by the person, for this session",
-        )
-    if action.path:
-        return Rule(
-            name=f"always: {action.title}",
-            decision="allow",
-            kinds=[action.kind] if action.kind in _KINDS else [],
-            paths=[action.path],
-            reason="allowed always by the person, for this session",
-        )
+        named: dict[str, Any] = {"commands": [f"^{re.escape(action.command)}$"]}
+    elif action.path:
+        named = {"paths": [escape(action.path)], "kinds": [action.kind] if action.kind in _KINDS else []}
+    else:
+        return None
     return Rule(
         name=f"always: {action.title}",
         decision="allow",
-        kinds=[action.kind] if action.kind in _KINDS else [],
+        classes=[action.action_class, *action.also] if action.action_class is not None else [],
         reason="allowed always by the person, for this session",
+        **named,
     )
 
 
@@ -1091,45 +1581,96 @@ _KINDS = {"read", "edit", "delete", "move", "search", "execute", "think", "fetch
 
 
 @dataclass
-class _Refined:
-    """A decided tool call as a later update completes it: what ``action_of_tool_call`` reads."""
+class _Said:
+    """A tool call as its messages say it together: what :func:`action_of_tool_call` reads."""
 
-    kind: str
+    kind: str | None
     title: str | None
     input: Any
-    locations: list[Any]
+    locations: Sequence[Any] = ()
+    #: Its contents; its diffs name files too.
+    content: Sequence[Any] = ()
+    #: The paths its earlier messages named.
+    earlier: Mapping[str, bool | None] = field(default_factory=dict)
 
 
-def _refined(decided: Action | None, event: ToolCallUpdated) -> _Refined | None:
-    """The tool call to decide again, when the update brings what the decided one lacked, else ``None``."""
-    if decided is None or decided.command or decided.path or decided.url:
-        return None
-    command = _raw(event.input, "command", "cmd")
-    path = _raw(event.input, "path", "file_path", "filePath", "file")
-    url = _raw(event.input, "url")
-    if path is None and event.locations:
-        path = getattr(event.locations[0], "path", None)
-    if command is None and path is None and url is None:
-        return None
-    return _Refined(
-        kind=event.kind or decided.kind,
-        title=event.title or (command if command else decided.title),
-        input=event.input,
-        locations=list(event.locations),
+def _together(prior: Action | None, message: Any, earlier: Mapping[str, bool | None] | None = None) -> _Said:
+    """A call as a later message completes it: what the message does not say is as it was decided."""
+    given = _raw_input(message)
+    title, kind = getattr(message, "title", None), getattr(message, "kind", None)
+    locations = list(getattr(message, "locations", None) or [])
+    if prior is None:
+        return _Said(kind, title, given, locations, _diffs(message))
+    if isinstance(given, Mapping):
+        # The message's own name for the path or the command takes the place of the earlier one's.
+        over = {name for names in (_PATHS, _COMMANDS) if any(given.get(each) for each in names) for name in names}
+        given = {**{name: value for name, value in (prior.input or {}).items() if name not in over}, **given}
+    else:
+        given = prior.input
+    if prior.path is not None:
+        earlier = {prior.path: prior.inside, **(earlier or {})}
+    if title is None:
+        title = prior.title if prior.command else (_command_named(given) or prior.title)
+    return _Said(kind or prior.kind, title, given, locations, _diffs(message), earlier or {})
+
+
+def _names_something(message: Any) -> bool:
+    given = _raw_input(message)
+    named = (*_LISTS, *_ENDS, *_COMMANDS, *_TOOLS, "url")
+    return bool(getattr(message, "locations", None) or _diffs(message)) or (
+        isinstance(given, Mapping) and any(given.get(name) for name in named)
     )
 
 
 def _input_of(tool_call: Any) -> dict[str, Any] | None:
-    raw_input = getattr(tool_call, "input", None)
-    if raw_input is None:
-        raw_input = getattr(tool_call, "raw_input", None)
+    raw_input = _raw_input(tool_call)
     return dict(raw_input) if isinstance(raw_input, Mapping) else None
 
 
-def _same_call(prior: Action | None, tool_call: Any, action: Action | None) -> bool:
+def _plain_command(command: str | None) -> str | None:
+    """A command line as it is compared: the one a shell was given to run is that line (``bash -lc "ls"``)."""
+    if command is None:
+        return None
+    if re.match(r"\S*sh\s+-l?c\s", command):
+        with contextlib.suppress(ValueError):
+            words = shlex.split(command)
+            if len(words) == 3 and words[0].rpartition("/")[2] in ("sh", "bash", "zsh", "dash"):
+                command = words[2]
+    return command.strip()
+
+
+def _arguments(action: Action) -> dict[str, Any]:
+    """A call's arguments but those read on their own, however they are named; what a command is for is no argument."""
+    apart = {*_COMMANDS, *(("description",) if action.command else ())}
+    return {
+        name: value
+        for name, value in (action.input or {}).items()
+        if name not in apart and not (name in (*_PATHS, "url") and isinstance(value, str))
+    }
+
+
+def _differs(prior: Action, action: Action) -> bool:
+    """Whether a call says something else than what it was decided on: what it is, runs or is of, or an argument."""
+    if _arguments(prior) != _arguments(action):
+        return True
+    return _plain_command(prior.command) != _plain_command(action.command) or any(
+        getattr(prior, name) != getattr(action, name)
+        for name in ("kind", "action_class", "also", "tool", "resource", "path", "inside", "url")
+    )
+
+
+def _found_by_reading(prior: Action, action: Action) -> bool:
+    """Whether a call that reads only says where more: the files a search found, known once it ran."""
+    return action.action_class == "read" and not _differs(
+        prior, action.model_copy(update={"path": prior.path, "inside": prior.inside})
+    )
+
+
+def _same_call(prior: Action | None, tool_call: Any, action: Action | None, paths: Mapping[str, Any]) -> bool:
     """Whether a message under a running call's id is about that call: it contradicts nothing it was decided on.
 
-    Its kind, its tool, its path, command or URL and each argument it shares
+    Its kind, its tool, its path (one of ``paths``, when it named several),
+    command or URL and each argument it shares
     with the decided action must be the same; what it adds (the command a
     streamed call lacked) completes the call. A call nothing was decided for
     has nothing to agree with: the message is a new call.
@@ -1142,33 +1683,35 @@ def _same_call(prior: Action | None, tool_call: Any, action: Action | None) -> b
     if action is not None:
         if action.tool != prior.tool:
             return False
-        for name in ("path", "command", "url"):
+        if action.path is not None and prior.path is not None and action.path not in (prior.path, *paths):
+            return False
+        for name in ("command", "url"):
             given, decided = getattr(action, name), getattr(prior, name)
-            if given is not None and decided is not None and given != decided:
+            if given is not None and decided is not None and _plain_command(given) != _plain_command(decided):
                 return False
     given_input = action.input if action is not None else _input_of(tool_call)
     if given_input and prior.input:
-        return all(prior.input[key] == value for key, value in given_input.items() if key in prior.input)
+        plain = {*_COMMANDS, *_PATHS} if action is not None else set()
+        return all(
+            prior.input[key] == value for key, value in given_input.items() if key in prior.input and key not in plain
+        )
     return True
 
 
-def _adds_nothing(prior: Action, tool_call: Any, action: Action | None) -> bool:
-    """Whether a permission request carries no argument its call was not decided with: only then its decision holds."""
-    given = action.input if action is not None else _input_of(tool_call)
-    if not given:
-        return True
-    known = prior.input or {}
-    return all(key in known and known[key] == value for key, value in given.items())
-
-
-def _diff_bytes(tool_call: Any) -> int | None:
-    """The size of the new text a tool call's own ``diff`` content carries, or ``None``."""
-    sizes = [
-        len((getattr(item, "new_text", None) or "").encode("utf-8"))
-        for item in (getattr(tool_call, "content", None) or [])
-        if getattr(item, "type", None) == "diff"
-    ]
-    return sum(sizes) if sizes else None
+def _written(session: SessionState, call_id: str, message: Any) -> int | None:
+    """The size of the new text of every file a call showed a ``diff`` of so far, ``message`` included, or ``None``."""
+    sizes: dict[str, int] = {}
+    for item in _diffs(message):
+        path = session.workspace.place(item.path).shown if item.path else ""
+        sizes[path] = sizes.get(path, 0) + len((item.new_text or "").encode("utf-8"))
+    known = session.write_bytes.get(call_id, {})
+    if sizes:
+        # The same file shown again is the same write: the larger of the two.
+        known = session.write_bytes[call_id] = {
+            **known,
+            **{path: max(size, known.get(path, 0)) for path, size in sizes.items()},
+        }
+    return sum(known.values()) if known else None
 
 
 class _InnerClient:
@@ -1208,58 +1751,20 @@ class _InnerClient:
                 },
                 by="agent",
             )
+        if session.replaying and isinstance(event, (ToolCallSaid, ToolCallUpdated)):
+            await proxy.client.session_update(session_id=session_id, update=update, **kwargs)
+            return
         if isinstance(event, ToolCallSaid):
-            try:
-                action, problem = action_of_tool_call(event, session.workspace, tool_class=proxy.tool_class)
-            except UnknownKind as exc:
-                await proxy.fail_turn(session, str(exc))
+            if not await self._said(session, event):
+                await proxy.client.session_update(session_id=session_id, update=update, **kwargs)
                 return
-            if problem:
-                await proxy.fail_turn(session, problem)
-                return
-            if action is not None:
-                # A duplicate delivery of the running call is the same call; a reused id is a new one.
-                call = session.call_for(event.tool_call_id, event, action)
-                decided = await self._decide_said(session, action, event.tool_call_id, call.key, event.status)
-                if decided is None:
-                    await proxy.client.session_update(session_id=session_id, update=update, **kwargs)
-                    return
         elif isinstance(event, ToolCallUpdated):
+            if not await self._updated(session, event):
+                await proxy.client.session_update(session_id=session_id, update=update, **kwargs)
+                return
             streamed = session.calls.get(event.tool_call_id)
-            refined = _refined(
-                session.actions.get(event.tool_call_id) if streamed is not None and not streamed.ended else None,
-                event,
-            )
-            if refined is not None and streamed is not None:
-                # The harness streamed the call before its input was complete
-                # (Claude Code's Bash: *Terminal*, then the command): decided
-                # again with what the update brings, a row for it. A deny can
-                # only end the turn — the harness runs its own tool.
-                try:
-                    action, problem = action_of_tool_call(refined, session.workspace, tool_class=proxy.tool_class)
-                except UnknownKind as exc:
-                    await proxy.fail_turn(session, str(exc))
-                    return
-                if problem is None and action is not None:
-                    # Completed in a later turn than it was said in, it is a new call.
-                    if streamed.turn != session.turn:
-                        streamed = session.open_call(event.tool_call_id)
-                    # A write is counted at its permission, where its size is
-                    # known; what else the harness runs is counted here.
-                    decided = await self._decide_said(
-                        session,
-                        action,
-                        event.tool_call_id,
-                        streamed.key,
-                        event.status or "in_progress",
-                        count=action.action_class != "write",
-                    )
-                    if decided is None:
-                        await proxy.client.session_update(session_id=session_id, update=update, **kwargs)
-                        return
             for display in event.displays:
                 if display.display == "diff":
-                    session.write_bytes[event.tool_call_id] = len((display.new_text or "").encode("utf-8"))
                     proxy.audit.write(
                         "tool_call",
                         session=session_id,
@@ -1278,10 +1783,13 @@ class _InnerClient:
             ):
                 # The call is over: a later message under its id is another call.
                 ending.ended = True
+                if len(ending.paths) > PATHS_KEPT:
+                    ending.paths = {}
                 session.write_bytes.pop(event.tool_call_id, None)
                 decision = session.decisions[event.tool_call_id]
                 if decision.verdict != "deny":
                     proxy.ended(session, ending.key, ok=event.status == "completed", output=event.output)
+                session.forget(ending.key)
                 done = session.actions.get(event.tool_call_id)
                 proxy.audit.write(
                     "tool_call",
@@ -1297,15 +1805,196 @@ class _InnerClient:
                 )
         await proxy.client.session_update(session_id=session_id, update=update, **kwargs)
 
+    def _action_of(self, session: SessionState, tool_call: Any) -> tuple[Action | None, str | None]:
+        """What a tool call does, decided on the path the documents are the strictest about when it names several."""
+        return action_of_tool_call(
+            tool_call,
+            session.workspace,
+            tool_class=self.proxy.tool_class,
+            among=lambda action, paths: self._on_strictest_path(session, action, paths),
+        )
+
+    def _on_strictest_path(self, session: SessionState, action: Action, paths: Mapping[str, bool | None]) -> Action:
+        try:
+            on = paths_told_apart(action, paths.items(), session.policies_in_force())
+        except TooManyPaths as error:
+            raise UnreadableCall(f"{action.title}: leave it to me — {error}") from None
+        return self.proxy.strictest_of(session, on)
+
+    def _completed_by(self, session: SessionState, call: Call | None, prior: Action, message: Any) -> Action:
+        """A decided call with what a later message about it adds; ``prior`` itself when it says nothing else."""
+        action, problem = self._action_of(session, _together(prior, message, call.paths if call is not None else None))
+        if problem or action is None:
+            return prior
+        update: dict[str, Any] = {"bytes": prior.bytes}
+        if action.tool is None and prior.tool is not None:
+            update.update(tool=prior.tool, resource=prior.resource)
+        # What it was decided as is not taken back by a message that says less.
+        classes = [prior.action_class, *prior.also, action.action_class, *action.also]
+        if action.action_class == "delete" and not action.also and class_of(action.kind) in (None, "execute"):
+            # A command that deletes, said as any command before it was known.
+            classes = [each for each in classes if each != "execute"]
+        update.update(_classes(classes))
+        action = action.model_copy(update=update)
+        return action if _differs(prior, action) else prior
+
+    def _noted(self, session: SessionState, call: Call, message: Any) -> None:
+        """Every path a message names is the call's from now on, and labels the session if the call went on already."""
+        named = _paths_named(message, session.workspace)
+        if named.keys() <= call.paths.keys():
+            return
+        if len(call.paths.keys() | named.keys()) > PATHS_NAMED:
+            raise UnreadableCall(f"the tool call names more than the {PATHS_NAMED} files one call may")
+        call.paths = {**call.paths, **named}
+        outcome = session.outcomes.get(call.key)
+        if outcome is not None:
+            self.proxy._on_every_path(session, call.key, outcome)
+
+    async def _said(self, session: SessionState, event: ToolCallSaid) -> bool:
+        """Decide a tool call the harness said; ``False`` once the turn is failed."""
+        try:
+            action, problem = self._action_of(session, event)
+            if action is None:
+                if problem:
+                    await self.proxy.fail_turn(session, problem)
+                return not problem
+            # A duplicate delivery of the running call is the same call; a reused id is a new one.
+            call = session.call_for(event.tool_call_id, event, action)
+            prior = session.actions.get(event.tool_call_id)
+            if prior is not None:
+                action = self._completed_by(session, call, prior, event)
+            self._noted(session, call, event)
+        except UnknownKind as exc:
+            await self.proxy.fail_turn(session, str(exc))
+            return False
+        size = _written(session, event.tool_call_id, event)
+        if size is not None and action.does("write"):
+            action = action.model_copy(update={"bytes": size})
+        return await self._decide_said(session, action, event.tool_call_id, call.key, event.status) is not None
+
+    async def _updated(self, session: SessionState, event: ToolCallUpdated) -> bool:
+        """Hold a call to what an update says of it; ``False`` once the turn is failed.
+
+        A harness streams a call before its input is complete (Claude Code's
+        Bash: *Terminal*, then the command), and may say of a call it was
+        permitted something else than what was decided: what the update
+        changes is decided, a row for it. A deny can only end the turn — the
+        harness runs its own tool — and so does anything short of an allow for
+        a call changed once it was permitted.
+        """
+        proxy, call_id = self.proxy, event.tool_call_id
+        call, prior = session.calls.get(call_id), session.actions.get(call_id)
+        try:
+            action: Action | None
+            if prior is not None:
+                action = self._completed_by(session, call, prior, event)
+                if action is prior:
+                    action = None
+                elif call is not None and call.ended:
+                    # Over, and contradicted: another call under its id, of which only this is known.
+                    action, _ = self._action_of(session, replace(_together(None, event), kind=event.kind or prior.kind))
+            elif event.kind is not None or _names_something(event):
+                # A call never said, or one of thinking that turns out to do something.
+                action, _ = self._action_of(session, replace(_together(None, event), kind=event.kind or "other"))
+            else:
+                action = None
+            if action is not None and (call is None or call.ended or call.turn != session.turn):
+                # Gone on with in a later turn, it is of the files it was of.
+                paths = call.paths if call is not None and not call.ended else {}
+                call = session.open_call(call_id)
+                call.paths = dict(paths)
+            if call is not None and not call.ended:
+                self._noted(session, call, event)
+        except UnknownKind as exc:
+            await proxy.fail_turn(session, str(exc))
+            return False
+        if call is None or call.ended:
+            return True
+        size = _written(session, call_id, event)
+        if size is not None:
+            of = action or session.actions.get(call_id)
+            if of is not None and of.does("write") and of.bytes != size:
+                resized = of.model_copy(update={"bytes": size})
+                if action is None and call.permitted:
+                    return await self._resized(session, call, resized, event.status)
+                action = resized
+        return await self._held_to(session, call, prior, action, event.status)
+
+    async def _resized(self, session: SessionState, call: Call, action: Action, status: str | None) -> bool:
+        """A write that was permitted, whose size is known only now: counted, and over a hard limit the turn ends."""
+        proxy, key = self.proxy, call.key
+        call_id, outcome = session.harness_id(key), session.outcomes.get(key)
+        session.actions[call_id] = action
+        if outcome is not None:
+            session.outcomes[key] = replace(outcome, action=action, original=action)
+        proxy.count(session, action, session.decisions[call_id], key)
+        reached = hard_limit_reached(action, session.taken().state, session.policies_in_force(), counted=True)
+        if reached is not None:
+            await proxy.fail_turn(session, reached.sentence)
+            return False
+        return await self._held_to(session, call, action, None, status)
+
+    async def _held_to(
+        self, session: SessionState, call: Call, prior: Action | None, action: Action | None, status: str | None
+    ) -> bool:
+        """Decide what an update changed of a call (``action``), then count it if it runs."""
+        proxy, call_id = self.proxy, session.harness_id(call.key)
+        if action is not None:
+            found = prior is not None and _found_by_reading(prior, action)
+            permitted, call.permitted = call.permitted, call.permitted and found
+            decided = await self._decide_said(session, action, call_id, call.key, status)
+            if decided is None:
+                return False
+            if permitted and not found and decided.verdict != "allow":
+                await proxy.fail_turn(session, f"{decided.sentence}. The agent was permitted something else")
+                return False
+        decision, done = session.decisions.get(call_id), session.actions.get(call_id)
+        if decision is None or done is None:
+            return True
+        if status in _RUNS:
+            refused = session.refused.get(call.key)
+            if refused is None:
+                refused = decision if decision.verdict == "deny" else self._refused_running(session, call, status)
+            if refused is not None:
+                # It is counted and labels the session like any other that ran.
+                if session.failed is None:
+                    await proxy.fail_turn(session, f"{refused.sentence}. The agent ran it all the same")
+            if status == "completed" or call.key not in session.asking:
+                call.ran = True
+                self._runs(session, done, decision, call.key)
+        if done.bytes is not None and call.key in session.counted:
+            proxy.count(session, done, decision, call.key)
+        return True
+
+    def _refused_running(self, session: SessionState, call: Call, status: str) -> Decision | None:
+        """Why a call that went on is refused, or asked about, now that the harness says it runs, or ``None``.
+
+        Nobody is left to ask of a call that runs: either ends the turn. Read whole when it starts. Once it runs, only when the documents
+        changed: what other calls did since is none of its doing.
+        """
+        proxy, documents = self.proxy, session.policies_in_force()
+        outcome = session.outcomes.get(call.key)
+        if proxy.unavailable is None:
+            starts = status == "in_progress" and not call.ran
+            if outcome is None or not outcome.goes_on or not (starts or documents != call.under):
+                return None
+        call.under = documents
+        return proxy.stopped(session, call.key, outcome, running=True)
+
+    def _runs(self, session: SessionState, action: Action, decision: Decision, key: str) -> None:
+        """A call the harness runs: counted, and what it touches labels the session, asked about or not."""
+        if key not in session.counted:
+            if decision.verdict == "deny":
+                # It ran all the same: a refusal is counted nothing, what runs is.
+                decision = decision.model_copy(update={"verdict": "ask", "counted": True})
+            self.proxy.count(session, action, decision, key)
+        # Counted already, it may have become another thing since.
+        outcome = session.outcomes.get(key)
+        if outcome is not None and session.mediator is not None:
+            session.mediator.context.carry(outcome.labels, outcome.id)
+
     async def _decide_said(
-        self,
-        session: SessionState,
-        action: Action,
-        call_id: str,
-        key: str,
-        status: str | None,
-        *,
-        count: bool = True,
+        self, session: SessionState, action: Action, call_id: str, key: str, status: str | None
     ) -> Decision | None:
         """Decide a tool call the harness said (first, or again once its input is whole), a row for it.
 
@@ -1340,11 +2029,18 @@ class _InnerClient:
             cedar=_cedar_of(action, session.context),
             by="policy",
         )
+        runs = status == "completed" or (status == "in_progress" and key not in session.asking)
+        call = session.calls.get(call_id)
+        if runs and call is not None and call.key == key:
+            call.ran = True
+        if decision.verdict == "allow":
+            proxy.count(session, action, decision, key)
+        elif runs:
+            # Refused or asked about, it runs already: the session did it.
+            self._runs(session, action, decision, key)
         if decision.verdict == "deny":
             await proxy.fail_turn(session, decision.sentence)
             return None
-        if count and (status == "in_progress" or decision.verdict == "allow"):
-            proxy.count(session, action, decision, key)
         return decision
 
     # -- permissions -------------------------------------------------------------
@@ -1354,37 +2050,33 @@ class _InnerClient:
     ) -> RequestPermissionResponse:
         proxy = self.proxy
         session = proxy._session(session_id)
-        try:
-            action, problem = action_of_tool_call(tool_call, session.workspace, tool_class=proxy.tool_class)
-        except UnknownKind as exc:
-            raise RequestError(REFUSED, str(exc)) from None
         # The permission for the call running under this id in this turn, or a new call:
         # an id reused in a later turn, or for another tool or other arguments, is decided afresh.
         call_id = tool_call.tool_call_id
-        call = session.call_for(call_id, tool_call, action)
-        key = call.key
-        prior = session.actions.get(call_id)
-        cached = session.decisions.get(call_id)
-        if cached is not None and (prior is None or not _adds_nothing(prior, tool_call, action)):
-            cached = None
-        if problem or action is None:
-            if cached is None:
+        try:
+            prior = session.actions.get(call_id) if session.running(call_id) is not None else None
+            asked = _together(None, tool_call)
+            if asked.kind is None and prior is not None:
+                # What is asked for names no kind: it is the running call's.
+                asked.kind = prior.kind
+            action, problem = self._action_of(session, asked)
+            call = session.call_for(call_id, tool_call, action)
+            prior = session.actions.get(call_id)
+            if prior is not None:
+                # What the request does not carry is as the call was decided; an argument it adds is decided.
+                action = self._completed_by(session, call, prior, tool_call)
+            elif action is None:
                 raise RequestError(REFUSED, problem or f"{tool_call.title}: nothing to decide, so nothing to permit")
-            decision = cached
-            action = Action(kind="other", title=tool_call.title or "?", **{"class": "write"})
-        elif cached is not None and action.path is None and action.command is None and action.url is None:
-            # The notification carried the path or the command; the request does not, and adds no
-            # argument the call was not decided with. Its decision holds.
-            decision = cached
-        else:
-            if action.action_class == "write" and action.bytes is None:
-                carried = _diff_bytes(tool_call)
-                if carried is None:
-                    carried = session.write_bytes.get(tool_call.tool_call_id)
-                if carried is not None:
-                    action = action.model_copy(update={"bytes": carried})
-            decision = proxy.decide(session, action, key=key)
-            session.actions[call_id] = action
+            self._noted(session, call, tool_call)
+        except UnknownKind as exc:
+            raise RequestError(REFUSED, str(exc)) from None
+        key = call.key
+        if action.does("write"):
+            carried = _written(session, call_id, tool_call)
+            if carried is not None and carried != action.bytes:
+                action = action.model_copy(update={"bytes": carried})
+        decision = proxy.decide(session, action, key=key)
+        session.actions[call_id] = action
         session.decisions[call_id] = decision
         if decision.verdict == "allow":
             option = _select(options, "allow_once", "allow_always")
@@ -1397,6 +2089,7 @@ class _InnerClient:
                 )
             else:
                 proxy.count(session, action, decision, key)
+                call.permitted = True
                 proxy.audit.write(
                     "permission",
                     session=session_id,
@@ -1422,6 +2115,7 @@ class _InnerClient:
             option = _select(options, "allow_once", "allow_always") if decision.verdict == "allow" else None
             if option is not None:
                 proxy.count(session, action, decision, key)
+                call.permitted = True
                 return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
             if decision.verdict == "allow":
                 decision = decision.model_copy(
@@ -1429,10 +2123,17 @@ class _InnerClient:
                 )
         if decision.verdict == "ask":
             answer = await proxy.ask_person(session, action, decision, tool_call, options, key=key, **kwargs)
-            if getattr(answer.outcome, "option_id", None) is not None:
+            option_id = getattr(answer.outcome, "option_id", None)
+            if any(o.option_id == option_id and o.kind in ("allow_once", "allow_always") for o in options):
                 proxy.count(session, action, decision, key)
+                call.permitted = True
+                return answer
+            held_back = proxy.held_back(session, key)
+            if held_back is not None:
+                await proxy.fail_turn(session, held_back.sentence)
             return answer
         option = _select(options, "reject_once", "reject_always")
+        proxy.released(session, key, action)
         proxy.audit.write(
             "permission",
             session=session_id,
@@ -1463,8 +2164,14 @@ class _InnerClient:
 
     async def decide_mode(self, session: SessionState, action: Action) -> None:
         """Decide a switch to a mode that stops asking; refused unless a rule naming it, or the person, allows it."""
-        proxy = self.proxy
         call_id = session.next_shield_call_id()
+        try:
+            await self._decide_mode(session, action, call_id)
+        finally:
+            session.forget(call_id)
+
+    async def _decide_mode(self, session: SessionState, action: Action, call_id: str) -> None:
+        proxy = self.proxy
         decision = proxy.decide(session, action, key=call_id)
         if decision.verdict == "ask" and proxy.deferred(session, call_id):
             decision = await proxy.await_resolution(session, call_id)
@@ -1479,7 +2186,10 @@ class _InnerClient:
             )
             answer = await proxy.ask_person(session, action, decision, tool_call, SHIELD_OPTIONS, key=call_id)
             if getattr(answer.outcome, "option_id", None) != "allow":
-                raise RequestError(REFUSED, f"{action.title}: the person did not allow it")
+                held_back = proxy.held_back(session, call_id)
+                raise RequestError(
+                    REFUSED, held_back.sentence if held_back else f"{action.title}: the person did not allow it"
+                )
             return
         proxy.audit.write(
             "session",
@@ -1511,6 +2221,16 @@ class _InnerClient:
         answers files only inside it; the policy's *outside* rules are
         for what an agent reaches by itself.
         """
+        call_id = session.next_shield_call_id()
+        try:
+            return await self._decided_own(session, action, call_id, locations), call_id
+        except BaseException:
+            session.forget(call_id)
+            raise
+
+    async def _decided_own(
+        self, session: SessionState, action: Action, call_id: str, locations: list[ToolCallLocation] | None
+    ) -> Decision:
         proxy = self.proxy
         if action.inside is False:
             decision = Decision(
@@ -1523,10 +2243,11 @@ class _InnerClient:
                     f"{session.workspace.root}, and the Shield answers files only inside it"
                 ),
             )
-            call_id = session.next_shield_call_id()
         else:
-            call_id = session.next_shield_call_id()
             decision = proxy.decide(session, action, key=call_id)
+            if decision.verdict == "allow":
+                # Counted before anything is awaited, so that another action decided meanwhile reads it.
+                proxy.count(session, action, decision, call_id)
         row_kind = {"fs_read": "read", "fs_write": "edit", "terminal": "execute"}[action.kind]
         event = {"fs_read": "fs_read", "fs_write": "fs_write", "terminal": "terminal"}[action.kind]
         await proxy.client.session_update(
@@ -1540,8 +2261,17 @@ class _InnerClient:
                 raw_input={"path": action.path, "command": action.command},
             ),
         )
-        if decision.verdict == "ask" and proxy.deferred(session, call_id):
+        if decision.verdict == "allow":
+            # The client was told meanwhile: what was decided before has to stand still.
+            stop = proxy.stopped(session, call_id, session.outcomes.get(call_id))
+            if stop is not None:
+                decision = stop.model_copy(update={"verdict": "deny"})
+                _uncount(session, call_id, action)
+                session.taken().history.refused(call_id, datetime.now(timezone.utc))
+        elif decision.verdict == "ask" and proxy.deferred(session, call_id):
             decision = await proxy.await_resolution(session, call_id)
+            if decision.verdict == "allow":
+                proxy.count(session, action, decision, call_id)
         if decision.verdict == "ask":
             tool_call = ToolCallUpdate(
                 tool_call_id=call_id,
@@ -1556,9 +2286,13 @@ class _InnerClient:
                 await proxy.client.session_update(
                     session_id=session.session_id, update=update_tool_call(call_id, status="failed")
                 )
+                held_back = proxy.held_back(session, call_id)
+                if held_back is not None:
+                    await proxy.tell(session.session_id, held_back.sentence)
+                    raise RequestError(REFUSED, held_back.sentence)
                 raise RequestError(REFUSED, f"{action.title}: the person did not allow it")
-            proxy.count(session, action, decision, None)
-            return decision, call_id
+            proxy.count(session, action, decision, call_id)
+            return decision
         proxy.audit.write(
             event,
             session=session.session_id,
@@ -1583,8 +2317,27 @@ class _InnerClient:
             )
             await proxy.tell(session.session_id, decision.sentence)
             raise RequestError(REFUSED, decision.sentence)
-        proxy.count(session, action, decision, None)
-        return decision, call_id
+        return decision
+
+    async def _moved(self, session: SessionState, action: Action, call_id: str, path: str, decided: Placed) -> None:
+        """Refuse a file whose path leads elsewhere than where it was decided: a link was changed meanwhile."""
+        now = session.workspace.place(path)
+        if now.resolved == decided.resolved and now.inside:
+            return
+        sentence = f"{action.title}: leave it to me — {path} leads to {now.resolved} now, not to what was decided"
+        self.proxy.audit.write(
+            "refusal",
+            session=session.session_id,
+            tool_call_id=call_id,
+            path=action.path,
+            sentence=sentence,
+            by="shield",
+        )
+        self.proxy.ended(session, call_id, ok=False)
+        await self.proxy.client.session_update(
+            session_id=session.session_id, update=update_tool_call(call_id, status="failed")
+        )
+        raise RequestError(REFUSED, sentence)
 
     async def read_text_file(
         self, path: str, session_id: str, limit: int | None = None, line: int | None = None, **kwargs: Any
@@ -1595,6 +2348,7 @@ class _InnerClient:
             kind="fs_read", title=f"Read {placed.shown}", path=placed.shown, inside=placed.inside, **{"class": "read"}
         )
         _, call_id = await self._decide_own(session, action, locations=[ToolCallLocation(path=path)])
+        await self._moved(session, action, call_id, path, placed)
         try:
             content = session.workspace.read_text(path, line=line, limit=limit)
         except (OutsideWorkspace, OSError) as exc:
@@ -1634,6 +2388,7 @@ class _InnerClient:
             **{"class": "write"},
         )
         _, call_id = await self._decide_own(session, action, locations=[ToolCallLocation(path=path)])
+        await self._moved(session, action, call_id, path, placed)
         try:
             session.workspace.write_text(path, content)
         except (OutsideWorkspace, OSError) as exc:
@@ -1669,13 +2424,13 @@ class _InnerClient:
         session = self.proxy._session(session_id)
         if session.terminals is None:  # pragma: no cover - opened with the session
             raise RequestError(REFUSED, f"session {session_id!r} has no terminals")
-        shown = " ".join([command, *(args or [])])
-        action = Action(kind="terminal", title=f"Run `{shown}`", command=shown, **{"class": command_class(shown)})
+        given = {item.name: item.value for item in env or []}
+        readings = _terminal_actions(command, args or [], given)
+        shown = readings[0].command
+        action = self.proxy.strictest_reading(session, readings)
         _, call_id = await self._decide_own(session, action)
         try:
-            run = await session.terminals.create(
-                command, args, cwd, {item.name: item.value for item in env or []}, output_byte_limit
-            )
+            run = await session.terminals.create(command, args, cwd, given, output_byte_limit)
         except (OutsideWorkspace, OSError) as exc:
             self.proxy.ended(session, call_id, ok=False)
             await self.proxy.client.session_update(
@@ -1835,6 +2590,7 @@ __all__ = [
     "ProxyRefused",
     "SessionState",
     "ShieldProxy",
+    "UnreadableCall",
     "action_of_tool_call",
     "lend_mcp_servers",
     "proxy_running",

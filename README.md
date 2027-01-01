@@ -122,9 +122,10 @@ names `pap_<company>`.
 One document per scope — `organization`, `team`, `session` — in
 `agent-shield.yaml` beside the project (else `~/.agent-shield/agent-shield.yaml`),
 with the schema in [`schema/policy.schema.json`](schema/policy.schema.json).
-The strictest scope decides first and **the first decision wins**; a scope
-that says nothing passes the action down; nothing a rule names falls to
-*ask me first*, never to *do it*.
+Each document is read alone and **the strictest answer wins**: a document only
+tightens what the others say, and one that says nothing of an action changes
+nothing. What no document names falls to *ask me first*, never to *do it*.
+Inside one document the first rule that matches decides.
 
 The default `setup` writes: read and search inside the workspace — do it;
 edit and move inside it — do it, shown as diffs; delete, run a command, and
@@ -133,8 +134,8 @@ any path outside the workspace — ask me first; a command naming a credential,
 the command shown; a fetch — through `network.fetch`'s allow-list, which is
 empty, so refused; send or buy — ask me first. Limits: 100 then 200 tool
 calls, 4 then 8 terminals, 5 then 20 MiB written — a **soft** threshold asks
-once, a **hard** one refuses each call that would cross it and says what would
-let the session go on.
+until you said yes, a **hard** one refuses each call that would cross it, a yes
+notwithstanding, and says what would let the session go on.
 
 ```yaml
 scope: session
@@ -160,8 +161,10 @@ mcp:
 
 Three levels hold: on Datalayer the **organization's**
 document comes from IAM, the **Appspec's** Rules are the team's, and the
-**session's** is the default above plus what a person allows or tightens
-while it runs. A lower document only tightens: `agent_shield.policy.widening`
+**session's** is the agent's own, with what a person tightens while it runs.
+The default above is beneath them: it answers only what none of them names
+([policy levels](https://agent-shield.datalayer.tech/policy/levels)). A lower
+document only tightens: `agent_shield.policy.widening`
 says in sentences where it would permit more, IAM refuses a team document
 with them, and the runtime refuses a session rule with them. Two more limits
 hold the model: `model_tokens` (the budget) and `spend` (credits, 100 a USD),

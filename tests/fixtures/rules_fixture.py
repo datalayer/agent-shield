@@ -79,7 +79,12 @@ def tables_of(raw: dict[str, Any]) -> ActionTables:
         )
         for row in raw.get("forwarding", [])
     }
-    return ActionTables(servers=servers, backend=dict(raw.get("backend", {})), forwarding=forwarding)
+    return ActionTables(
+        servers=servers,
+        backend=dict(raw.get("backend", {})),
+        forwarding=forwarding,
+        asks_first=frozenset(raw.get("asks_first", [])),
+    )
 
 
 def spec_of(raw: dict[str, Any]) -> Spec:

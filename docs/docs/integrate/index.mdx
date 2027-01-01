@@ -105,7 +105,7 @@ Every decision carries `reason` (a sentence), `rule` (the rule that decided, in 
 | `run_as` | the account the agent is run as: a person's own uid, or an organization's |
 | `agent` | `AgentSnapshot(uid, spec, tables)`: its Rules and connections (anything shaped like `RulesSpec`; `PlainSpec` for a host with no model of its own) and the action tables (`ActionTables`) |
 | `session` | `SessionSnapshot(uid, documents, rules, switches, advance, attended, intent, workspace)`. `documents` are the policy documents in force above the agent; `None` says they could not be read |
-| `call` | `ToolCall(name, server, arguments, definition, annotations, origin, call_id, classes, runs_code, resource, approval_scope)`. `origin` is `model`, `code`, `mention`, `attached` or `subagent` |
+| `call` | `ToolCall(name, server, arguments, definition, annotations, origin, call_id, classes, besides, runs_code, resource, opens, approval_scope)`. `opens` is the address the call opens, held to the hosts the documents list; `besides` what this call's arguments make it do more than its `classes`. `origin` is `model`, `code`, `mention`, `attached` or `subagent` |
 
 ### The documents in force, on Datalayer
 
@@ -145,12 +145,13 @@ except PolicyUnavailable as unavailable:
 2. The conversation's **switches** and the **session's rules** tighten it. They never loosen.
 3. **Who the turn is for** narrows it. A visitor only reads and nobody is asked for them. Nobody is asked from a channel. With nobody present (`attended=False`), what acts is done only when a rule of the agent's own says so.
 4. *Do it if I asked* is done when an **approval given in advance** covers the call. *Ask me first* is done when the person **approved the tool for this conversation**.
-5. The **mediator** puts the result beside the documents in force and what the session accumulated. The strictest stands. It writes the receipt.
+5. The **mediator** puts the result beside the documents in force and what the session accumulated. Each document is read alone and the strictest stands ([Policy levels](../policy/levels)). It writes the receipt.
 
 Three things hold through that order:
 
 - **Every class of a call is decided.** A tool that writes and sends is put to the documents as a write and as a send: a rule, a context rule or a modification on either class applies, and the strictest answer stands.
 - **What the agent, a switch or the session asks is asked.** A document may refuse it; no document's rule or context rule turns it into a call that goes on unasked. A switch set to ask is asked even where the person approved the tool for the conversation.
+- **A yes never lifts a hard limit.** `settle` reads the limits again when the answer comes, just before the call is counted: of two calls approved together, the second reads what the first took, and is a `deny` when it was the last place. A soft limit is asked about until the person said yes to it.
 - **What a document asks is asked for that one call.** An approval for the rest of the conversation is offered only when nothing but the agent's own Rules ask. The request shows, and is bound to, the arguments that will run: when a document modified them, the modified ones.
 
 ### What the Shield keeps for a session
@@ -211,11 +212,11 @@ found = decision_for(spec, "mail.send_message", tables=tables, arguments=argumen
 found.behaviour, found.because, found.rule, found.sentence
 ```
 
-The engine owns no catalogue: the host passes `ActionTables(servers, backend, forwarding)`, what each tool it knows does. The seven classes are `read`, `write`, `send`, `buy`, `delete`, `publish`, `execute` (`agent_shield.vocabulary.ACTION_CLASSES`).
+The engine owns no catalogue: the host passes `ActionTables(servers, backend, forwarding, asks_first)`, what each tool it knows does, and which tools of its own are marked to ask first: one of those asks where the agent's rules would do it, unless a rule names it. The seven classes are `read`, `write`, `send`, `buy`, `delete`, `publish`, `execute` (`agent_shield.vocabulary.ACTION_CLASSES`).
 
 | Module | Names |
 | --- | --- |
-| `agent_shield.rules` | `decision_for`, `behaviour_for`, `classes_of`, `gives`, `tool_behaviours`, `tool_escalations`, `RuleDecision`, `RuleError`, `ActionTables`, `RulesSpec`, `PlainSpec` |
+| `agent_shield.rules` | `decision_for`, `behaviour_for`, `rule_on_tool`, `classes_of`, `gives`, `tool_behaviours`, `tool_escalations`, `RuleDecision`, `RuleError`, `ActionTables`, `RulesSpec`, `PlainSpec` |
 | `agent_shield.rules.bridge` | `rules_policy(spec, lent)` (the Rules on classes as a `team` policy), `agent_document`, `shield_class`, `BEHAVIOUR_VERDICT`, `VERDICT_BEHAVIOUR` |
 | `agent_shield.rules.session` | `SessionRules` (`add`, `remove`, `of`, `forget`), `rule_from`, `tightened`, `agent_widening` |
 | `agent_shield.rules.advance` | `AdvanceApproval`, `covers`, `covering`, `recipients_of` |

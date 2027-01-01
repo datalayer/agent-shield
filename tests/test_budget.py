@@ -43,7 +43,7 @@ def test_the_soft_threshold_asks_once_and_the_hard_one_refuses_with_what_would_l
         "a model request: ask me first — the session's model tokens spent would reach 180, past the soft limit of 100 "
         "in the organization policy; the hard limit is 200"
     )
-    state.soft_asked.add(("organization", "model_tokens"))
+    state.said_yes(second.soft_limits)
     state.spent(tokens=90, cost=9)
     third = decide_budget(ctx, [BUDGET], tokens=90)
     assert third.verdict == "deny" and third.rule == "model_tokens"
@@ -55,7 +55,7 @@ def test_the_soft_threshold_asks_once_and_the_hard_one_refuses_with_what_would_l
 
 def test_the_spend_limit_is_the_deployments_in_credits_and_is_checked_after_the_token_budget():
     state = LimitState(spend=15)
-    state.soft_asked.add(("organization", "spend"))
+    state.said_yes(decide_budget(Context(workspace="/w", state=state), [BUDGET], tokens=1).soft_limits)
     ctx = Context(workspace="/w", state=state)
     decision = decide_budget(ctx, [BUDGET], tokens=1, cost=6)
     assert decision.verdict == "deny" and decision.rule == "spend"

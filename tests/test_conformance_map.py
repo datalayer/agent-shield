@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -327,7 +328,7 @@ def test_a_policy_weakened_below_the_organizations_drops_d003_and_b006_to_partly
         assert any("tool_calls" in m or "tool calls" in m for m in weakening)
     # The organization's scope missing altogether is named on B006 too.
     without = assess(AIUC, full_inputs(policies=[SESSION]))
-    assert "the organization's scope in force, the strictest first" in without.control("B006").missing
+    assert "the organization's policy in force, which no other loosens" in without.control("B006").missing
 
 
 def test_a_control_with_no_policy_at_all_names_the_policy_as_missing():
@@ -557,9 +558,9 @@ def test_iso_42001_is_answered_from_the_same_evidence_through_the_crosswalk():
 
 
 def test_a_partial_clause_without_a_note_says_the_rest_is_the_organizations():
-    from types import SimpleNamespace  # noqa: PLC0415
+    from types import SimpleNamespace
 
-    from agent_shield.conformance.map import answer_covered  # noqa: PLC0415
+    from agent_shield.conformance.map import answer_covered
 
     covering = assess(AIUC, full_inputs())
     clause = SimpleNamespace(id="X.1", coverage="partial", covered_by=["E006"], coverage_note="", cadence_months=12)
@@ -609,7 +610,9 @@ def _aarm_standard():
 def _aarm_inputs(**fields):
     from agent_shield.aarm import selftest
 
-    return Inputs(now=NOW, aarm=selftest.run(), **fields)
+    # It runs a loop of its own: on another thread, the one the other tests were given is not let go unclosed.
+    with ThreadPoolExecutor(1) as apart:
+        return Inputs(now=NOW, aarm=apart.submit(selftest.run).result(), **fields)
 
 
 def test_aarm_with_nothing_run_says_each_test_was_not_run():

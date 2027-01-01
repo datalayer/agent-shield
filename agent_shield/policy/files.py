@@ -12,7 +12,7 @@ scope is refused in a sentence.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,9 @@ class LoadedPolicy:
 
     policy: Policy
     origin: str
+    #: The person's own document, of their own file: what they add to a running session (an *allow
+    #: always*) is read before its rules, as they could have written it there. Nobody else's is.
+    own: bool = False
 
 
 def _sentence(exc: ValidationError, origin: str) -> str:
@@ -79,7 +82,7 @@ def load_policies(path: Path) -> list[LoadedPolicy]:
         raise PolicyRefused(f"{path}: not YAML: {exc}") from None
     if data is None:
         raise PolicyRefused(f"{path}: the file is empty")
-    return parse_policies(data, str(path))
+    return [replace(item, own=item.policy.scope == "session") for item in parse_policies(data, str(path))]
 
 
 class _Dumper(yaml.SafeDumper):

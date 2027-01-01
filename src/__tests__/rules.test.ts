@@ -60,6 +60,7 @@ interface Case {
   tool: string;
   arguments?: Record<string, unknown>;
   given_classes?: string[];
+  besides?: string[];
   behaviour: string;
   because: string;
   rule: string;
@@ -71,6 +72,7 @@ const CASES = JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'rules_cas
   tables: {
     servers: Record<string, ServerActions>;
     backend: Record<string, string[]>;
+    asks_first: string[];
     forwarding: (Forwarding & { server: string; tool: string })[];
   };
   specs: Record<string, RawSpec>;
@@ -84,6 +86,7 @@ const CASES = JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'rules_cas
 const TABLES: ActionTables = {
   servers: CASES.tables.servers,
   backend: CASES.tables.backend,
+  asksFirst: CASES.tables.asks_first,
   forwarding: Object.fromEntries(
     CASES.tables.forwarding.map(row => [
       `${row.server}.${row.tool}`,
@@ -122,7 +125,7 @@ const spec = (changes: Partial<RulesSpec> = {}): RulesSpec => ({
 });
 
 test('the fixture holds the rows this file is held to', () => {
-  assert.equal(CASES.cases.length, 38);
+  assert.equal(CASES.cases.length, 67);
   assert.equal(CASES.tool_behaviours.length, 3);
   assert.equal(CASES.switches.length, 7);
   assert.equal(CASES.patterns.length, 19);
@@ -132,6 +135,7 @@ CASES.cases.forEach((row, at) => {
   const said = [
     row.arguments ? `asked ${JSON.stringify(row.arguments)}` : '',
     row.given_classes ? `given ${JSON.stringify(row.given_classes)}` : '',
+    row.besides ? `besides ${JSON.stringify(row.besides)}` : '',
   ]
     .filter(Boolean)
     .join(', ');
@@ -139,6 +143,7 @@ CASES.cases.forEach((row, at) => {
     const decision = decisionFor(specNamed(row.spec), row.tool, TABLES, {
       arguments: row.arguments,
       classes: row.given_classes,
+      besides: row.besides,
     });
     assert.deepEqual(
       [decision.behaviour, decision.because, decision.rule, [...decision.classes]],
@@ -147,7 +152,11 @@ CASES.cases.forEach((row, at) => {
     assert.ok(decision.sentence.endsWith('.'));
     assert.equal(decision.sentence, decisionSentence(decision));
     assert.equal(
-      behaviourFor(specNamed(row.spec), row.tool, TABLES, { arguments: row.arguments, classes: row.given_classes }),
+      behaviourFor(specNamed(row.spec), row.tool, TABLES, {
+        arguments: row.arguments,
+        classes: row.given_classes,
+        besides: row.besides,
+      }),
       row.behaviour
     );
   });
@@ -307,17 +316,28 @@ test('classes are read by reference', () => {
   assert.deepEqual(splitRef('mail:1.2'), [null, 'mail']);
   assert.deepEqual(splitRef('mail:12'), [null, 'mail:12']);
   assert.deepEqual(splitRef('mail:1.2.3.get_a'), ['mail', 'get_a']);
-  assert.deepEqual(splitRef('mail:1..get_a'), [null, 'mail']);
+  assert.deepEqual(splitRef('mail:1..get_a'), ['mail', '.get_a']);
   assert.deepEqual(splitRef('mail:.get_a'), [null, 'mail']);
   assert.deepEqual(splitRef('mail:٣.get_a'), ['mail', 'get_a']);
-  assert.deepEqual(splitRef('mail.9lives'), [null, 'mail.9lives']);
-  assert.deepEqual(splitRef('mail.-x'), [null, 'mail.-x']);
-  assert.deepEqual(splitRef('mail.get_a.b'), [null, 'mail.get_a.b']);
+  assert.deepEqual(splitRef('mail.9lives'), ['mail', '9lives']);
+  assert.deepEqual(splitRef('mail.-x'), ['mail', '-x']);
+  assert.deepEqual(splitRef('mail.get_a.b'), ['mail', 'get_a.b']);
   assert.deepEqual(splitRef('.get_a'), [null, '.get_a']);
   assert.deepEqual(splitRef('mail.'), [null, 'mail.']);
-  assert.deepEqual(splitRef('mail.get_a\n'), ['mail', 'get_a']);
-  assert.deepEqual(splitRef('mail.get_a\n\n'), [null, 'mail.get_a\n\n']);
+  assert.deepEqual(splitRef('mail.get_a\n'), ['mail', 'get_a\n']);
+  assert.deepEqual(splitRef('mail files/read'), [null, 'mail files/read']);
   assert.deepEqual(splitRef(''), [null, '']);
+  assert.deepEqual(splitRef('mail:1.2.3x'), ['mail', '3x']);
+  assert.deepEqual(splitRef('mail:1x.y'), [null, 'mail']);
+  // What a host or an agent writes is read in one pass.
+  const started = Date.now();
+  assert.deepEqual(splitRef(`mail:${'1.'.repeat(100_000)}1`), [null, 'mail']);
+  assert.deepEqual(splitRef(`mail:${'1.'.repeat(100_000)}x`), ['mail', 'x']);
+  const said = { forward_message_id: 'm', from: 'ana@example.com' };
+  for (const to of [`${' '.repeat(200_000)})`, 'a'.repeat(200_000), 'a <'.repeat(60_000)]) {
+    assert.ok(forwardsOutside('mail', 'send_message', { ...said, to }, TABLES));
+  }
+  assert.ok(Date.now() - started < 3000);
   assert.equal(signsOf('mail.send_message', TABLES), 'body');
   assert.equal(signsOf('mail.search_messages', TABLES), '');
   assert.equal(signsOf('current-time', TABLES), '');

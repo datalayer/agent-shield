@@ -22,7 +22,7 @@ const CASES = JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'rules_cas
 };
 
 test('the fixture holds the rows this file is held to', () => {
-  assert.equal(CASES.commands.length, 119);
+  assert.equal(CASES.commands.length, 127);
 });
 
 for (const [command, reads] of CASES.commands) {

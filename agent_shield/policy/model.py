@@ -2,7 +2,7 @@
 #
 # BSD 3-Clause License
 
-"""The policy document: one schema, three scopes, first decision wins.
+"""The policy document: one schema, three scopes, each read alone and the strictest answer standing.
 
 A **policy** is one document per scope — ``organization``, ``team`` or
 ``session`` — holding the rules that decide an agent's actions, the stateful
@@ -31,8 +31,9 @@ from .aarm import Aarm
 from .authorize import AuthorizerConfig
 from .dogwood import DogwoodRefused, DogwoodSet, cedar_problem, parse_set
 
-#: The three scopes, strictest first: the organization decides before the
-#: team, the team before the session.
+#: The three scopes, widest first. Each document is read alone and the
+#: strictest answer stands, whichever scope gave it; of two as strict, the
+#: first here is the one a decision names.
 Scope = Literal["organization", "team", "session"]
 SCOPES_STRICTEST_FIRST: tuple[Scope, ...] = ("organization", "team", "session")
 
@@ -85,7 +86,7 @@ class Rule(_Strict):
 
 
 class Threshold(_Strict):
-    """A soft threshold asks once; a hard one refuses each call that would cross it."""
+    """A soft threshold asks until a person said yes; a hard one refuses each call that would cross it."""
 
     soft: int = Field(ge=0)
     hard: int = Field(ge=0)
@@ -144,12 +145,15 @@ class Network(_Strict):
 
     fetch: list[str] = Field(
         default_factory=list,
-        description="Hosts a fetch may reach (exact host, or *.example.com); empty refuses every fetch.",
+        description=(
+            "Hosts a fetch may reach (exact host, or *.example.com). A fetch reaches only what every document "
+            "listing any lists; with no list anywhere, a fetch no rule allows is refused."
+        ),
     )
 
 
 class Mcp(_Strict):
-    """The MCP servers the agent is lent, by name; everything else is cut from session/new."""
+    """The MCP servers the agent is lent, by name or pattern, whatever the case; a list leaves every other out."""
 
     allow: list[str] = Field(default_factory=list)
 
@@ -166,9 +170,12 @@ class Harnesses(_Strict):
         default_factory=list,
         description="Harness ids of the catalogue this scope admits; empty admits every registered harness.",
     )
-    credentials: Credentials = Field(
-        default="account",
-        description=("Whose key runs a harness: the account's own declared secret, the platform's, or either."),
+    credentials: Credentials | None = Field(
+        default=None,
+        description=(
+            "Whose key runs a harness: the account's own declared secret, the platform's, or either. Unset says "
+            "nothing; when no document says, the account's."
+        ),
     )
 
 
@@ -355,6 +362,13 @@ class Action(_Strict):
 
     kind: str = Field(description="The ACP tool kind, or fs_read, fs_write, terminal, mcp.")
     action_class: ActionClass | None = Field(default=None, alias="class")
+    also: tuple[ActionClass, ...] = Field(
+        default=(),
+        description=(
+            "The other classes the action does, when it does more than its own (an edit that runs a command): each "
+            "is put to the documents, and the strictest answer stands."
+        ),
+    )
     title: str
     path: str | None = None
     inside: bool | None = Field(default=None, description="The path's side of the workspace; None without a path.")
@@ -369,6 +383,20 @@ class Action(_Strict):
         ),
     )
     input: dict[str, Any] | None = Field(default=None, description="The tool's arguments: Cedar's context.input.")
+    server: str | None = Field(
+        default=None,
+        description=(
+            "The MCP server the call is of: a document that lists MCP servers (mcp.allow) refuses a call of any other. "
+            "Unset for a tool that is of no server, or whose server another layer holds."
+        ),
+    )
+    opens: str | None = Field(
+        default=None,
+        description=(
+            "The address a tool opens that is not itself a fetch (a browser's page): held to the hosts every "
+            "document lists. A fetch says its address as url."
+        ),
+    )
     tokens: int | None = Field(default=None, ge=0, description="Tokens a model request spent, in and out.")
     credits: int | None = Field(default=None, ge=0, description="Credits a model request cost (100 a USD).")
     resource: str | None = Field(
@@ -381,6 +409,30 @@ class Action(_Strict):
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
+    def does(self, action_class: str) -> bool:
+        """Whether the action is of a class, its own or another it does too."""
+        return action_class == self.action_class or action_class in self.also
+
+    def by_class(self) -> list[Action]:
+        """The action once per class it does, its own first."""
+        classes = dict.fromkeys((self.action_class, *self.also))
+        return [self.model_copy(update={"action_class": each, "also": ()}) for each in classes]
+
+
+class SoftLimit(_Strict):
+    """A soft limit a call crosses, that nobody said yes to yet."""
+
+    document: str = Field(description="The document that sets it: its scope and its two thresholds.")
+    limit: str = Field(description="The limit's name.")
+    sentence: str = Field(description="What a person is asked about it.")
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    @property
+    def key(self) -> tuple[str, str]:
+        """What a yes to it is kept under (``LimitState.soft_asked``)."""
+        return self.document, self.limit
+
 
 class Decision(_Strict):
     """What the engine answered, and from where."""
@@ -389,7 +441,7 @@ class Decision(_Strict):
     sentence: str
     scope: Scope | None = Field(default=None, description="The scope that decided; None for the default.")
     rule: str | None = Field(default=None, description="The rule's name, or the limit's, or None for the default.")
-    decided_by: Literal["rule", "limit", "network", "default", "authorizer", "dogwood"]
+    decided_by: Literal["rule", "limit", "network", "mcp", "default", "authorizer", "dogwood"]
     counted: bool = Field(default=False, description="Whether a session state should count this action.")
     authorizer: str | None = Field(default=None, description="The authorizer asked, when the class needed one.")
     authorization: str | None = Field(
@@ -399,6 +451,11 @@ class Decision(_Strict):
     temporal: str | None = Field(
         default=None,
         description="What the dogwood set answered: permit, deny, or deny (log only) with its sentence.",
+    )
+
+    soft_limits: tuple[SoftLimit, ...] = Field(
+        default=(),
+        description="The soft limits crossed, whichever document sets each: a yes to this decision is a yes to them.",
     )
 
     @property
@@ -439,6 +496,7 @@ __all__ = [
     "Rule",
     "Scope",
     "Settings",
+    "SoftLimit",
     "Threshold",
     "ToolKind",
     "Verdict",

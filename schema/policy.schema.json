@@ -376,15 +376,22 @@
           "type": "array"
         },
         "credentials": {
-          "default": "account",
-          "description": "Whose key runs a harness: the account's own declared secret, the platform's, or either.",
-          "enum": [
-            "account",
-            "platform",
-            "either"
+          "anyOf": [
+            {
+              "enum": [
+                "account",
+                "platform",
+                "either"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "title": "Credentials",
-          "type": "string"
+          "default": null,
+          "description": "Whose key runs a harness: the account's own declared secret, the platform's, or either. Unset says nothing; when no document says, the account's.",
+          "title": "Credentials"
         }
       },
       "title": "Harnesses",
@@ -495,7 +502,7 @@
     },
     "Mcp": {
       "additionalProperties": false,
-      "description": "The MCP servers the agent is lent, by name; everything else is cut from session/new.",
+      "description": "The MCP servers the agent is lent, by name or pattern, whatever the case; a list leaves every other out.",
       "properties": {
         "allow": {
           "items": {
@@ -586,7 +593,7 @@
       "description": "What the agent may reach over the network, through the Shield.",
       "properties": {
         "fetch": {
-          "description": "Hosts a fetch may reach (exact host, or *.example.com); empty refuses every fetch.",
+          "description": "Hosts a fetch may reach (exact host, or *.example.com). A fetch reaches only what every document listing any lists; with no list anywhere, a fetch no rule allows is refused.",
           "items": {
             "type": "string"
           },
@@ -836,7 +843,7 @@
     },
     "Threshold": {
       "additionalProperties": false,
-      "description": "A soft threshold asks once; a hard one refuses each call that would cross it.",
+      "description": "A soft threshold asks until a person said yes; a hard one refuses each call that would cross it.",
       "properties": {
         "hard": {
           "minimum": 0,

@@ -27,7 +27,10 @@
  * 4. a tool nobody classed is left to the person;
  * 5. otherwise each of its classes is decided by the rule on that class — the
  *    first written, of several — or, with no rule, reading is done and
- *    anything that acts waits for a person — and the most restricted wins.
+ *    anything that acts waits for a person — and the most restricted wins;
+ * 6. a tool of the host's own that its catalogue marks to ask first
+ *    (`ActionTables.asksFirst`) asks first where step 5 would do it: only a
+ *    rule that names it lets it go unasked.
  *
  * Before any call, the first two steps decide what the agent is *given*
  * (`gives`). A conversation's switches only take tools away (`enabledTools`).
@@ -86,6 +89,8 @@ export interface ActionTables {
   backend?: Readonly<Record<string, readonly string[]>>;
   /** The tools that forward a message, by `server.tool`. */
   forwarding?: Readonly<Record<string, Forwarding>>;
+  /** The tools of the host's own catalogue marked to ask first, by id. */
+  asksFirst?: readonly string[];
 }
 
 /** An agent's connection to an MCP server. */
@@ -149,6 +154,8 @@ export const RULE_ON_TOOL = 'rule_on_tool';
 export const UNCLASSED = 'unclassed';
 export const RULE_ON_CLASS = 'rule_on_class';
 export const BY_DEFAULT = 'default';
+/** The host's catalogue marks the tool to ask first, and no rule names it. */
+export const MARKED = 'marked';
 /** A rule a person added to the running session tightened it. */
 export const SESSION_RULE = 'session_rule';
 export type Because =
@@ -159,6 +166,7 @@ export type Because =
   | typeof UNCLASSED
   | typeof RULE_ON_CLASS
   | typeof BY_DEFAULT
+  | typeof MARKED
   | typeof SESSION_RULE;
 
 /** Where each class stands in `ACTION_CLASSES`, and each behaviour in `BEHAVIOURS`: built once. */
@@ -244,79 +252,47 @@ function stripped(text: string): string {
   return from === 0 && to === text.length ? text : text.slice(from, to);
 }
 
-/** A digit of any script, as Python's `\d` takes one. */
-const DIGIT = /^\p{Nd}$/u;
-
-const isDigitAt = (text: string, at: number): boolean => {
-  const code = text.charCodeAt(at);
-  if (code < 128) {
-    return code >= 48 && code <= 57;
-  }
-  return DIGIT.test(String.fromCodePoint(text.codePointAt(at) as number));
-};
-
-/** Letters, digits, `_` and `-`: what a server's id and a tool's name are written with. */
-const isNameCode = (code: number): boolean =>
-  (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code === 95 || code === 45;
-
 /** The id of a reference, `id` or `id:version`. */
 function idOf(ref: string): string {
   const at = ref.lastIndexOf(':');
   return at > 0 && ref.indexOf('.', at + 1) >= 0 ? ref.slice(0, at) : ref;
 }
 
+const SERVER = /^[A-Za-z0-9_-]+/;
+/** What stands between a server's id and the dot before its tool, after the `:`. */
+const NUMBERS = /\p{Nd}+(?:\.\p{Nd}+)*/uy;
+/** A version at the end of a reference. */
+const VERSION = /:\p{Nd}+(?:\.\p{Nd}+)*$/u;
+
 /**
  * A tool reference as [server, tool]: `tavily.tavily_search`, the server with
  * or without its version (`mail:0.0.1.send_message`), or a tool id alone,
- * where the server is null.
+ * where the server is null. The server ends at the first dot, or at the one
+ * after its version; what follows is the tool, whatever it is written with.
  */
 export function splitRef(ref: string): [string | null, string] {
-  // A line break that ends the reference is not part of it, as Python's `$` reads it.
-  const end = ref.charCodeAt(ref.length - 1) === 10 ? ref.length - 1 : ref.length;
-  let at = 0;
-  while (at < end && isNameCode(ref.charCodeAt(at))) {
-    at++;
-  }
-  const server = at;
-  if (server > 0 && at < end) {
-    let read = true;
-    if (ref.charCodeAt(at) === 58) {
-      // The version: digits, then digits after each dot; the dot before the tool's name ends it.
-      at++;
-      let digits = 0;
-      for (;;) {
-        const from = at;
-        while (at < end && isDigitAt(ref, at)) {
-          at += ref.charCodeAt(at) >= 0xd800 && ref.charCodeAt(at) <= 0xdbff ? 2 : 1;
-        }
-        if (at === from) {
-          break;
-        }
-        digits++;
-        if (at < end && ref.charCodeAt(at) === 46 && at + 1 < end && isDigitAt(ref, at + 1)) {
-          at++;
-        } else {
-          break;
+  const server = SERVER.exec(ref)?.[0];
+  if (server !== undefined) {
+    let dot = server.length;
+    if (ref.charAt(dot) === ':') {
+      NUMBERS.lastIndex = dot + 1;
+      if (NUMBERS.test(ref)) {
+        dot = NUMBERS.lastIndex;
+        if (dot < ref.length && ref.charAt(dot) !== '.') {
+          // `mail:1.2.3x`: the last number is the start of the tool's name.
+          dot = ref.lastIndexOf('.', dot);
         }
       }
-      read = digits > 0;
     }
-    if (read && at < end && ref.charCodeAt(at) === 46) {
-      const tool = at + 1;
-      const first = ref.charCodeAt(tool);
-      if (tool < end && isNameCode(first) && first !== 45 && !(first >= 48 && first <= 57)) {
-        at = tool + 1;
-        while (at < end && isNameCode(ref.charCodeAt(at))) {
-          at++;
-        }
-        if (at === end) {
-          return [ref.slice(0, server), ref.slice(tool, end)];
-        }
-      }
+    if (dot >= 0 && dot < ref.length - 1 && ref.charAt(dot) === '.') {
+      return [server, ref.slice(dot + 1)];
     }
   }
   return [null, idOf(ref)];
 }
+
+/** Whether a reference that reads as no `server.tool` is written as one: its server cannot be checked. */
+const ofNoServer = (ref: string): boolean => ref.replace(VERSION, '').includes('.');
 
 /** A reference read once: its server (null for a tool id alone), its tool, and the two as they are compared. */
 type Ref = readonly [server: string | null, name: string, wanted: string];
@@ -650,6 +626,43 @@ function says(value: unknown): boolean {
   return stripped(String(value)) !== '';
 }
 
+const AN_ADDRESS = '[^\\s<>,;:"()\\[\\]\\\\@]+@[^\\s<>,;:"()\\[\\]\\\\@]+';
+/** One recipient, up to the next: an address, or a name and its address in angle brackets. */
+const RECIPIENT = new RegExp(
+  `[ \\t\\r\\n]*(?:(?:(?:"[^"\\\\]*"[ \\t\\r\\n]*|[^"@<>,;()\\\\ \\t\\r\\n][^"@<>,;()\\\\]*)?<(${AN_ADDRESS})>|(${AN_ADDRESS}))[ \\t\\r\\n]*)?(?:[,;]|$)`,
+  'y'
+);
+
+/**
+ * Whether every recipient an argument holds is of a domain. False for
+ * anything not read for sure: programs read a comment, a bracket left open or
+ * two addresses side by side each their own way.
+ */
+function allInside(value: unknown, domain: string): boolean {
+  if (!says(value)) {
+    return true;
+  }
+  for (const item of Array.isArray(value) ? (value as unknown[]) : [value]) {
+    if (typeof item !== 'string') {
+      return false;
+    }
+    let at = 0;
+    while (at < item.length) {
+      RECIPIENT.lastIndex = at;
+      const read = RECIPIENT.exec(item);
+      if (read === null) {
+        return false;
+      }
+      const address = read[1] ?? read[2];
+      if (address !== undefined && domainOf(address) !== domain) {
+        return false;
+      }
+      at = RECIPIENT.lastIndex;
+    }
+  }
+  return true;
+}
+
 function forwardsOut(forwarding: Forwarding | undefined, args: ToolArguments): boolean {
   if (forwarding === undefined || !says(own(args, forwarding.message))) {
     return false;
@@ -660,10 +673,8 @@ function forwardsOut(forwarding: Forwarding | undefined, args: ToolArguments): b
   }
   const domain = domainOf(home);
   for (const name of forwarding.recipients) {
-    for (const address of addresses(own(args, name))) {
-      if (domainOf(address) !== domain) {
-        return true;
-      }
+    if (!allInside(own(args, name), domain)) {
+      return true;
     }
   }
   return false;
@@ -673,8 +684,8 @@ function forwardsOut(forwarding: Forwarding | undefined, args: ToolArguments): b
  * Whether a call forwards a message to somebody outside the organization.
  *
  * The organization is the domain of the mailbox the call sends from. Fails
- * closed: a forward that does not say its mailbox is outside. A reply is not
- * a forward.
+ * closed: a forward that does not say its mailbox is outside, and so is one
+ * to recipients that cannot be read for sure. A reply is not a forward.
  */
 export function forwardsOutside(server: string, toolName: string, args: ToolArguments, tables: ActionTables): boolean {
   return forwardsOut(own(tables.forwarding, `${server}.${toolName}`), args);
@@ -840,8 +851,8 @@ function names(target: string, wanted: string): boolean {
   if (target === wanted) {
     return true;
   }
-  // Without a version and without a line break at its end, a target is already written as it is compared.
-  if (!target.includes(':') && target.charCodeAt(target.length - 1) !== 10) {
+  // Without a version, a target is already written as it is compared.
+  if (!target.includes(':')) {
     return false;
   }
   return refOf(target)[2] === wanted;
@@ -937,6 +948,9 @@ export function decisionSentence(decision: {
   if (because === UNCLASSED) {
     return `Nobody has said what \`${tool}\` does, so it is left to you.`;
   }
+  if (because === MARKED) {
+    return `\`${tool}\` is marked to ask first, and no rule names it: ask you first.`;
+  }
   let does = '';
   for (let at = 0; at < classes.length; at++) {
     const item = classes[at] as string;
@@ -982,6 +996,11 @@ export interface DecisionOptions {
   arguments?: ToolArguments | null;
   /** The tool's classes, when the catalogue does not know it; a tool met at run time is given none. */
   classes?: readonly string[] | null;
+  /**
+   * With `classes` given, what the arguments of this call make the tool do more than its own (a post that
+   * notifies everyone publishes): decided by its class even under a rule that names the tool.
+   */
+  besides?: readonly string[] | null;
 }
 
 /**
@@ -999,10 +1018,8 @@ export interface DecisionOptions {
 export function decisionFor(spec: RulesSpec, tool: string, tables: ActionTables, options?: DecisionOptions): RuleDecision {
   const [server, name, wanted] = refOf(tool);
   const args = options?.arguments;
-  let given = options?.classes;
-  if (given == null && server === null) {
-    given = own(spec.ownTools, name);
-  }
+  const ownTool = server === null ? own(spec.ownTools, name) : undefined;
+  const given = options?.classes ?? ownTool;
   // What the tool does of its own is the start of `doing`, up to `ownCount`; what the call adds comes after.
   let doing: readonly string[];
   let ownCount: number;
@@ -1011,7 +1028,8 @@ export function decisionFor(spec: RulesSpec, tool: string, tables: ActionTables,
   let possible: readonly string[] | null;
   let conditions: readonly Condition[] | undefined;
   if (given != null) {
-    doing = possible = given;
+    const more = options?.besides?.filter(item => !given.includes(item));
+    doing = possible = more?.length ? [...given, ...more] : given;
     ownCount = given.length;
   } else if (server === null) {
     doing = possible = own(tables.backend, name) ?? NONE;
@@ -1066,6 +1084,9 @@ export function decisionFor(spec: RulesSpec, tool: string, tables: ActionTables,
         return new RuleDecision(LEAVE_TO_ME, wanted, acting, READ_ONLY);
       }
     }
+  } else if (ownTool === undefined && own(tables.backend, name) === undefined && ofNoServer(tool)) {
+    // It names a server no connection can be looked for.
+    return new RuleDecision(LEAVE_TO_ME, tool, classes, NOT_CONNECTED);
   }
   const rules = spec.rules;
   let found: number;
@@ -1083,11 +1104,16 @@ export function decisionFor(spec: RulesSpec, tool: string, tables: ActionTables,
   }
   const place = CLASS_AT.get(classes[found] as string) as number;
   const ruled = first[place] as number;
+  const behaviour =
+    ruled < 0 ? DEFAULT_BEHAVIOURS[classes[found] as ActionClass] : ((rules[ruled] as RuleSpec).behaviour as Behaviour);
+  if (named < 0 && behaviour === DO_IT && server === null && ownTool === undefined && tables.asksFirst?.includes(name)) {
+    return new RuleDecision(ASK_FIRST, wanted, classes, MARKED);
+  }
   if (ruled < 0) {
-    return new RuleDecision(DEFAULT_BEHAVIOURS[classes[found] as ActionClass], wanted, classes, BY_DEFAULT);
+    return new RuleDecision(behaviour, wanted, classes, BY_DEFAULT);
   }
   const rule = rules[ruled] as RuleSpec;
-  return new RuleDecision(rule.behaviour as Behaviour, wanted, classes, rule.action ? RULE_ON_CLASS : BY_DEFAULT, rule.action);
+  return new RuleDecision(behaviour, wanted, classes, rule.action ? RULE_ON_CLASS : BY_DEFAULT, rule.action);
 }
 
 /** What an agent does when it calls a tool: see `decisionFor`. */

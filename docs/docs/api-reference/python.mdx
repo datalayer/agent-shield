@@ -48,6 +48,7 @@ What a session accumulates: its actions, the labels of what it touched, its inte
 
 - `tool_of` — The action's tool as a rule names it: the tool called, or the Shield's own kind.
 - `carries_secret` — Whether any string of the values holds what the audit would redact.
+- `names_secrets` — Whether a path is of a file whose name says it holds secrets.
 - `labels_of` — The labels one action gives the session once it goes on.
 - `result_labels` — The labels an action's result gives: ``sensitive`` when it holds a credential.
 - `action_digest` — What binds a decision to its action: the digest of everything that would execute.
@@ -108,6 +109,9 @@ The mediator: one action in, one of AARM's five decisions out, with its receipt.
 - `policies_context` — The policies in force as a receipt names them: each by scope, version and hash, and one hash of all.
 - `Would` — What the documents would answer (:meth:`Mediator.would`): ``allow``, ``step_up``, ``defer`` or ``deny``.
 - `modified` — The action with every modification applied, in order.
+- `TooManyPaths` — A call of more paths than are read apart: it is refused, and none of them is skipped.
+- `paths_told_apart` — The action on each of its paths the documents may answer differently about, in the order they are named.
+- `labels_on` — What a call gives its session by every path it names.
 - `Mediator` — A session's mediator: its context, its agent's key, its receipts.
 
 ## `agent_shield.aarm.receipts`
@@ -212,11 +216,12 @@ The neutral events of the package: the ACP updates' neutral form, typed.
 The proxy: an ACP agent on the Shield's stdio, in front of the agent it launched.
 
 - `ProxyRefused` — What stops the proxy before the agent runs, said in a sentence.
+- `UnreadableCall` — A tool call that says two things at once, or a command that is none: refused, with what it said.
 - `Call` — One tool call of the session, as the Shield decided it.
 - `SessionState`
 - `tool_name_of` — The tool a call names: its input's ``name``/``tool``, else the first word of its title.
 - `action_of_tool_call` — An ``Action`` from a tool call (a ``ToolCallSaid`` event or a ``ToolCallUpdate``), or none to decide.
-- `lend_mcp_servers` — The servers the strictest policy that lists any lends, and the names cut.
+- `lend_mcp_servers` — The servers every policy that lists any lends, and the names cut; with no list, none is lent.
 - `ShieldProxy` — The ACP agent the client sees (see the module).
 - `proxy_running`
 - `serve_stdio` — Run the proxy as an ACP agent on this process's stdio until the client goes away.
@@ -364,10 +369,10 @@ The collectors: each reads one kind of evidence out of :class:`Inputs`.
 - `rules_deciding` — The rules, in any scope, that decide one of ``classes`` with one of ``decisions``: (scope, rule).
 - `rules_for` — The rules that hold the given classes: ask first or leave it to me.
 - `outside_workspace_held` — A rule that asks or refuses outside the workspace, in any scope.
-- `limits_set` — The limits set in any scope, soft then hard.
-- `network_allowlist` — What a fetch may reach: the allow-list of the strictest scope that says.
-- `mcp_allowlist`
-- `harness_admission`
+- `limits_set` — The limits set, soft then hard: of several documents that set one, the lowest hard limit, which stops it first.
+- `network_allowlist` — What a fetch may reach: a host every policy that lists any lists.
+- `mcp_allowlist` — The MCP servers lent: those every policy that lists any lists.
+- `harness_admission` — The native agents admitted: those every policy that lists any lists; and whose key runs them.
 - `policy_weakened` — Every way the application's own document (the team scope) permits more than the organization's: empty when none does.
 - `organization_weakened` — Every way the organization's document now permits more than it did at the previous assessment.
 - `record_rows` — The record's entries of one kind whose payload matches ``where``.
@@ -473,6 +478,7 @@ The decision API: one tool call in, *allow*, *deny*, *ask* or *defer* out, with 
 
 - `ShieldError` — What the Shield was handed cannot be decided from, in a sentence: the call is refused.
 - `SessionEnded` — The session a decision was made in ended, or was replaced by another of its name: nothing of it is settled.
+- `AlreadySettled` — The decision was settled before: a refusal holds, and a yes is for one call.
 - `CallRefused` — A call that is not made, with the decision that says why.
 - `ToolCall` — One tool call, as the host sees it before it runs.
 - `AgentSnapshot` — The agent, as much of it as a decision reads.
@@ -640,6 +646,14 @@ The skills and guards rules for a native agent harness, through the Shield's pro
 - `enforced_before` — How one harness is made to ask before each step, in sentences; empty when it is not.
 - `not_enforced` — What the Shield does not decide before one of the harness's steps, in sentences.
 
+## `agent_shield.guardrails.session_use`
+
+What each session did so far: what the limits and the rules in time of every level read.
+
+- `SessionUse` — What one agent did in one session.
+- `SessionUses` — What every session did, by session then by agent.
+- `counted_by` — What a session carried, of an export: its counts and what it says it did, never a yes nor a whole history.
+
 ## `agent_shield.host`
 
 What a host implements for the Shield: four Protocols, and nothing of the host's comes in.
@@ -651,12 +665,12 @@ What a host implements for the Shield: four Protocols, and nothing of the host's
 
 ## `agent_shield.pap`
 
-PAP through the Shield: the company role, standing in front of any agent, on PAP draft 0.4.
+PAP through the Shield: the company role, standing in front of any agent, on PAP 1.0.
 
 
 ## `agent_shield.pap.company`
 
-The Shield as a PAP company, standing in front of any agent, on PAP draft 0.4 (Operations v2).
+The Shield as a PAP company, standing in front of any agent, on PAP 1.0.
 
 - `money_moves` — Whether a term carries an amount with a currency, anywhere in the terms.
 - `operation_class` — ``buy`` when a term moves money, or when there are no terms; ``write`` otherwise.
@@ -703,6 +717,7 @@ A policy document's ``aarm`` section: what AARM asks beyond allow, ask and deny.
 
 - `ContextRule` — One context-dependent decision: it matches an action *after* the session carries its labels.
 - `Modify` — One transformation of an action that goes on (AARM's MODIFY).
+- `names_call` — Whether a context rule or a modification names a call: its class, and its tool by glob.
 - `Drift` — How far from its stated intent a session may go, between 0 (the same) and 1 (unrelated).
 - `Intent`
 - `Timeouts` — How long a suspended action waits; after it, the action is denied.
@@ -794,10 +809,20 @@ What a connection works on, pinned at layers: one company per team.
 
 ## `agent_shield.policy.decide`
 
-``decide(action, context, policies)``: pure, strictest scope first, first decision wins.
+``decide(action, context, policies)``: pure, every document read alone, the strictest answer stands.
 
 - `LimitState` — What a session has used so far; the caller counts, the engine reads.
 - `Context` — What surrounds an action: the workspace, the session and its state.
+- `soft_limit_document` — How a document is known to the yeses of a session: its scope and the two thresholds of the limit.
+- `told_of_limits` — What a person is asked, naming every soft limit their yes is a yes to.
+- `hard_limit_reached` — The refusal of a call a hard limit no longer has room for, whichever document sets it, or ``None``.
+- `soft_limits_crossed` — The soft limits a call that waited crosses now and nobody said yes to, whichever documents set them.
+- `lends` — Whether a document that lists MCP servers lists one: a name or a pattern, whatever the case.
+- `of_the_web` — Whether a browser opens a host of the web for an address, even one :func:`host_of` reads none in.
+- `host_of` — The host an address opens, lower case, when every program reads the same one; else ``None``.
+- `levels_say` — The strictest of what every document, alone, says of an action (the module's four steps).
+- `levels_said` — :func:`levels_say`, after whether a level said it: when none did, the platform's default is read.
+- `host_asked_about` — The id of the host an authorizer is asked about: the address itself where no host is read for sure,
 - `request_for` — The AuthZen request an action is: the context's subject, the class, the action's resource.
 - `decide` — Decide one action against the policies in force (see the module).
 - `decide_budget` — Decide the next model request against the model limits alone.
@@ -805,9 +830,10 @@ What a connection works on, pinned at layers: one company per team.
 
 ## `agent_shield.policy.default`
 
-The default policy of as a session document.
+The platform's default: what holds of a call when no level says anything of it.
 
-- `default_policy` — The document ``agent-shield setup`` writes beside a project.
+- `PlatformDefault` — The platform's default, the one document every level may loosen.
+- `default_policy` — The platform's default; ``agent-shield setup`` writes what it says beside a project.
 
 ## `agent_shield.policy.dogwood`
 
@@ -837,6 +863,7 @@ Dogwood policy sets: the parser, AgentCore's quotas and the lowering to Cedar.
 - `DogwoodPolicy` — One policy of a set.
 - `DogwoodSet` — A parsed policy set and its lowering.
 - `count_operators` — The temporal operators in a condition: formerly, previous, since, count and sum.
+- `actions_of` — Every action whose events a condition reads.
 - `windows_of` — Every window in a condition.
 - `reach_of` — How far back a condition reads, in seconds: its window and the furthest its parts read from there.
 - `normalize_uid` — An entity's uid written ``Type::"id"`` with no spaces, as the evaluator compares them.
@@ -909,30 +936,34 @@ Policy documents on disk: ``agent-shield.yaml``.
 
 ## `agent_shield.policy.levels`
 
-Three levels, nothing loosening below the one above.
+The levels of a policy: nothing one says loosens what another said.
 
 - `PolicyWidens` — A lower document that would permit more than the one above it, in sentences.
 - `overlaps` — Whether some action both rules match. Conservative: a pattern is taken to overlap.
 - `widening` — Every way ``lower`` would permit more than ``above``; empty when it only tightens.
 - `check_tightens` — Refuse ``lower`` with :class:`PolicyWidens` when it loosens any document above it.
 - `admits` — Why the policies in force refuse ``harness_id``, or ``None`` when it is admitted.
-- `credentials_rule` — Whose key may run a harness: the strictest scope's rule (``account`` when none says).
+- `credentials_rule` — Whose key may run a harness: ``account``, ``platform`` or ``either``.
+- `servers_lent` — Which of these MCP servers an agent is lent: those every document that lists any lists.
+- `host_refusal` — Why the hosts a level lists refuse an address, in a sentence, or ``None``.
+- `unseen_refusal` — Why a tool whose calls the Shield never sees may not be offered, in a sentence, or ``None``.
 
 ## `agent_shield.policy.model`
 
-The policy document: one schema, three scopes, first decision wins.
+The policy document: one schema, three scopes, each read alone and the strictest answer standing.
 
 - `Rule` — One line of a policy: what it matches and what it decides.
-- `Threshold` — A soft threshold asks once; a hard one refuses each call that would cross it.
+- `Threshold` — A soft threshold asks until a person said yes; a hard one refuses each call that would cross it.
 - `Limits` — The stateful limits of a session.
 - `Network` — What the agent may reach over the network, through the Shield.
-- `Mcp` — The MCP servers the agent is lent, by name; everything else is cut from session/new.
+- `Mcp` — The MCP servers the agent is lent, by name or pattern, whatever the case; a list leaves every other out.
 - `Harnesses` — The harnesses an organization admits, and whose credentials run them.
 - `Dogwood` — A Dogwood policy set (Cedar, and ``when temporal`` over the session's events).
 - `Rate` — A rate: at most ``rate`` per ``per``.
 - `RateLimits` — What each person may spend through the organization's AgentCore Gateways.
 - `Policy` — One policy document, one scope.
 - `Action` — What the agent wants to do, as the engine sees it.
+- `SoftLimit` — A soft limit a call crosses, that nobody said yes to yet.
 - `Decision` — What the engine answered, and from where.
 - `Settings` — Bounds that keep the schema's text readable in a sentence.
 
@@ -1088,6 +1119,7 @@ What an agent does when it calls a tool: its Rules, in four behaviours.
 - `gives` — Whether the agent is given a tool of a server: its connection's level.
 - `RuleDecision` — What an agent does about a tool call, and why.
 - `decision_for` — What an agent does when it calls a tool, and why.
+- `rule_on_tool` — The behaviour of the first rule that names a tool, with the rule's own words; ``None`` when none names it.
 - `behaviour_for` — What an agent does when it calls a tool: see `decision_for`.
 - `tool_behaviours` — What the agent does about every classed tool of the servers it connects to.
 - `tool_escalations` — Where what a tool is asked changes what the agent does about it.

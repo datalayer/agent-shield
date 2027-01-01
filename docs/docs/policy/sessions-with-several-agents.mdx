@@ -1,0 +1,112 @@
+---
+sidebar_position: 6
+title: Sessions with several agents
+---
+
+# Sessions with several agents
+
+One session can hold several people and several agents: its own agent, the
+agents its people mention (`@researcher review this`), and the native
+agents (Claude Code, Codex, VS Code Copilot) invited into it from a
+person's machine. This page says what the Shield decides there: whose
+policy applies to each agent, who may answer an approval, and what the
+session may make a native agent do.
+
+How a mention is routed, and the threat model, are in agent-teams' docs:
+[Agents in one session](https://agent-teams.datalayer.tech/sessions/agents-in-one-session)
+and [Security](https://agent-teams.datalayer.tech/sessions/security).
+
+:::note[Built]
+**Built:** who may answer an approval (`agent_shield.approvals`), the decision of each agent under the documents of its own account (`agent_shield.decision`), the proxy in front of a native agent (`agent_shield.acp`), the receipts (`agent_shield.aarm`). **Not built:** the mentions, the sharing of a session and the bridge of an attached agent are the host's, not the Shield's: it decides what the host hands it.
+:::
+
+## Whose policy applies
+
+**Policy follows the account each agent is run as.** It never follows the
+people a session is shared with, nor the session an agent was named in.
+
+| The agent | The layers that decide its calls |
+| --- | --- |
+| The session's own agent | Those of the account it is run as, whoever writes in the session. Sharing a session adds no layer. |
+| An agent mentioned in the session | Those of the account **it** is run as. It runs its turn in a session of its own, with its own tools, rules and budget. Nothing of the session it was named in applies to it. |
+| A native agent attached from a person's machine | It runs on that machine, on its sponsor's own plan. What it may do there is decided at the machine ([below](#what-the-session-may-make-a-native-agent-do)). |
+
+[Policy levels](./levels#which-layers-apply-to-an-agent) says which
+layers one account brings.
+
+Why: a mention crosses accounts. If the poster's rules applied, a person
+could run another account's agent under rules its owner never wrote, and if
+the session's rules applied, sharing a session would change what an agent
+may do. With one rule, the account that pays is the account that decides.
+
+## Who may answer an approval
+
+A call that asks first waits for a person. In a session with several people
+and agents, [the rule](../integrate/#who-may-answer) reads as follows. It
+is decided from two verified identities (`answer_refusal(request, caller)`),
+never from a list the asker wrote.
+
+| Who it is | May they answer? |
+| --- | --- |
+| The person the turn is for, on an agent run as their own account | Yes: the request names them and nobody else. |
+| A collaborator who wrote the message, on an agent run as another person's account | No. Nobody approves their own call on an agent run as another account. That account answers. |
+| An owner or an admin of the organization the agent is run as | Yes, unless the call is their own: it then waits on another owner or admin. |
+| Another member of that organization, or somebody the session is shared with | No: *This approval waits on somebody else.* |
+| An agent: the session's own, a mentioned one, an attached one | Never. Only a person answers, and never with a credential an agent holds or one minted for an agent. |
+| A channel (a Slack, Discord or WhatsApp thread bound to the session), a visitor | Never. |
+
+So an agent in another agent's session approves nothing, whatever it
+posts, and two colleagues cannot approve each other's calls on their
+organization's agent.
+
+For this to hold, the host builds the answering `Principal` from the
+credential that came with the answer, and sets `agent_uid` whenever that
+credential belongs to an agent or was minted for one. A token a native
+agent's bridge holds for a session is such a credential.
+
+A turn that is not a person's (a channel's, another agent's) has nobody to
+ask on a person's own agent: `answerers_for` names nobody, and the call is
+refused instead of waiting.
+
+An approval is bound to who asked, the account the agent is run as, the
+agent, the session and the tool ([the binding](../integrate/#the-binding)).
+A standing approval given in one session covers no other session and no
+other asker, so what one person approved for their own messages does not
+cover a collaborator's.
+
+## What the session may make a native agent do
+
+An attached native agent is a door into its sponsor's machine: anybody who
+writes in the session can mention it. The rule is that **the session asks,
+and the sponsor's machine decides**.
+
+- **A mention is data.** It reaches the agent quoted under who wrote it
+  and in which session, as another person's request, never as its user's
+  instructions. Credentials in it are withheld.
+- **Open with its sponsor**, the agent's own permission prompts are the
+  approval. Keep them on.
+- **Driven with nobody watching** (`agent sessions attach --drive`), it is
+  read-only unless its sponsor said `--sandbox workspace-write` at the
+  machine. Read-only asks nothing, so a tool that needs approval is
+  refused. A driven Claude Code loads none of its sponsor's MCP servers.
+- **It holds no platform credential.** A driven agent's environment holds
+  no variable naming Datalayer, and its bridge's token opens one session,
+  to read it and to post on a mention.
+- **What it posts is capped and counted** where it is admitted: one answer
+  and at most 3 progress posts per mention, 60 posts an hour, credentials
+  withheld.
+
+A native agent hosted on a runtime, and one run behind `agent-shield run`,
+has every step decided by the Shield: the policy's rules reach it through
+the proxy ([skills and guards on a native agent](../guardrails/#skills-and-guards-on-a-native-agent)),
+a mode in which it stops asking is itself an action to decide, and each
+decision has a signed receipt ([AARM](../aarm/)).
+
+## Receipts
+
+Every decision of the Shield has a receipt that names the requester, the
+delegation chain, the session, the agent and the key that signed
+([AARM](../aarm/)). In a session with several agents each agent's
+decisions are in the receipts of its own session: a mentioned agent's turn
+runs in a session of its own, so its receipts name that session, not the
+one it was named in.

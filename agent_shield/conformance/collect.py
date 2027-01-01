@@ -11,11 +11,11 @@ name, for each ``None``, what is missing.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from agent_shield.conformance import Document, DrillResult, Evidence, Inputs, ThirdPartyReport
-from agent_shield.policy import SCOPES_STRICTEST_FIRST, Policy
+from agent_shield.policy import SCOPES_STRICTEST_FIRST, PlatformDefault, Policy, credentials_rule
 from agent_shield.policy.levels import widening
 
 #: The behaviours the record writes for a decision (agent-runtimes' words).
@@ -49,7 +49,7 @@ def policy_in_force(inputs: Inputs, item: str | None = None) -> Evidence | None:
     words = ", ".join(f"{p.scope} v{p.version}" for p in scopes)
     return Evidence(
         kind="config",
-        what=f"The Shield policy in force: {words}; the strictest scope decides first and a lower one never loosens it.",
+        what=f"The Shield policy in force: {words}; each is read alone, the strictest answer stands, and none loosens another.",
         collected_at=_at(inputs),
         link=_link(inputs, "policies"),
         item=item,
@@ -129,12 +129,12 @@ def outside_workspace_held(inputs: Inputs, item: str | None = None) -> Evidence 
 
 
 def limits_set(inputs: Inputs, names: Sequence[str], item: str | None = None) -> Evidence | None:
-    """The limits set in any scope, soft then hard."""
+    """The limits set, soft then hard: of several documents that set one, the lowest hard limit, which stops it first."""
     found: dict[str, dict[str, Any]] = {}
     for policy in inputs.policies:
         for name in names:
             threshold = getattr(policy.limits, name, None)
-            if threshold is not None and name not in found:
+            if threshold is not None and (name not in found or threshold.hard < found[name]["hard"]):
                 found[name] = {"scope": policy.scope, "soft": threshold.soft, "hard": threshold.hard}
     if not found:
         return None
@@ -149,60 +149,74 @@ def limits_set(inputs: Inputs, names: Sequence[str], item: str | None = None) ->
     )
 
 
+def _listing(inputs: Inputs, listed: Callable[[Policy], Sequence[str]]) -> list[tuple[Policy, list[str]]]:
+    """The documents that list something, strictest scope first: each list holds, whatever the others say.
+
+    The platform's default is read only when no level lists any.
+    """
+    ordered = sorted(inputs.policies, key=lambda p: SCOPES_STRICTEST_FIRST.index(p.scope))
+    found = [(policy, list(listed(policy))) for policy in ordered if listed(policy)]
+    return [row for row in found if not isinstance(row[0], PlatformDefault)] or found
+
+
+def _each(rows: Sequence[tuple[Policy, list[str]]]) -> str:
+    return "; and ".join(f"{', '.join(names)} ({policy.scope})" for policy, names in rows)
+
+
 def network_allowlist(inputs: Inputs, item: str | None = None) -> Evidence | None:
-    """What a fetch may reach: the allow-list of the strictest scope that says."""
-    for policy in sorted(inputs.policies, key=lambda p: SCOPES_STRICTEST_FIRST.index(p.scope)):
-        hosts = policy.network.fetch
-        return Evidence(
-            kind="config",
-            what=(
-                "A fetch reaches only " + ", ".join(hosts)
-                if hosts
-                else "Every fetch is refused: the allow-list is empty"
-            )
-            + f" ({policy.scope}).",
-            collected_at=_at(inputs),
-            link=_link(inputs, "policies"),
-            item=item,
-            detail={"scope": policy.scope, "fetch": list(hosts)},
-        )
-    return None
+    """What a fetch may reach: a host every policy that lists any lists."""
+    if not inputs.policies:
+        return None
+    rows = _listing(inputs, lambda policy: policy.network.fetch)
+    return Evidence(
+        kind="config",
+        what=f"A fetch reaches only {_each(rows)}."
+        if rows
+        else "Every fetch no rule allows is refused: no policy lists a host.",
+        collected_at=_at(inputs),
+        link=_link(inputs, "policies"),
+        item=item,
+        detail={"fetch": [{"scope": policy.scope, "hosts": hosts} for policy, hosts in rows]},
+    )
 
 
 def mcp_allowlist(inputs: Inputs, item: str | None = None) -> Evidence | None:
-    for policy in sorted(inputs.policies, key=lambda p: SCOPES_STRICTEST_FIRST.index(p.scope)):
-        return Evidence(
-            kind="config",
-            what=(
-                "The connections lent: " + ", ".join(policy.mcp.allow)
-                if policy.mcp.allow
-                else "No connection is lent beyond what the application names"
-            )
-            + f" ({policy.scope}); everything else is cut from the session.",
-            collected_at=_at(inputs),
-            link=_link(inputs, "policies"),
-            item=item,
-            detail={"scope": policy.scope, "allow": list(policy.mcp.allow)},
+    """The MCP servers lent: those every policy that lists any lists."""
+    if not inputs.policies:
+        return None
+    rows = _listing(inputs, lambda policy: policy.mcp.allow)
+    return Evidence(
+        kind="config",
+        what=(
+            f"The connections lent: {_each(rows)}"
+            if rows
+            else "No connection is lent beyond what the application names"
         )
-    return None
+        + "; everything else is cut from the session.",
+        collected_at=_at(inputs),
+        link=_link(inputs, "policies"),
+        item=item,
+        detail={"allow": [{"scope": policy.scope, "servers": servers} for policy, servers in rows]},
+    )
 
 
 def harness_admission(inputs: Inputs, item: str | None = None) -> Evidence | None:
-    for policy in sorted(inputs.policies, key=lambda p: SCOPES_STRICTEST_FIRST.index(p.scope)):
-        if policy.harnesses.admit or policy.scope == "organization":
-            return Evidence(
-                kind="config",
-                what=f"Native agents admitted: {', '.join(policy.harnesses.admit) or 'every registered one'}, on {policy.harnesses.credentials} credentials ({policy.scope}).",
-                collected_at=_at(inputs),
-                link=_link(inputs, "policies"),
-                item=item,
-                detail={
-                    "scope": policy.scope,
-                    "admit": list(policy.harnesses.admit),
-                    "credentials": policy.harnesses.credentials,
-                },
-            )
-    return None
+    """The native agents admitted: those every policy that lists any lists; and whose key runs them."""
+    rows = _listing(inputs, lambda policy: policy.harnesses.admit)
+    if not rows and not organization_scope_present(inputs):
+        return None
+    credentials = credentials_rule(inputs.policies)
+    return Evidence(
+        kind="config",
+        what=f"Native agents admitted: {_each(rows) or 'every registered one'}, on {credentials} credentials.",
+        collected_at=_at(inputs),
+        link=_link(inputs, "policies"),
+        item=item,
+        detail={
+            "admit": [{"scope": policy.scope, "harnesses": names} for policy, names in rows],
+            "credentials": credentials,
+        },
+    )
 
 
 def policy_weakened(inputs: Inputs) -> list[str]:
@@ -210,7 +224,7 @@ def policy_weakened(inputs: Inputs) -> list[str]:
 
     The session document is the platform's default, the same everywhere, and a
     rule a person adds to a session can only tighten (a wider one is refused
-    at the route); the engine decides strictest scope first in any case. What
+    at the route); the engine lets the strictest answer stand in any case. What
     can be *written* wider than the organization's is the application's Rules,
     read into the team scope — and that is what this names.
     """

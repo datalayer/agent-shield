@@ -26,8 +26,8 @@ the proxy enforces.
   the spec names and no level turns off becomes Shield rules where the guard
   has a form the Shield can enforce on a harness's steps
   (:data:`GUARD_RULES`, :data:`GUARD_DOCUMENTS`): the required ones in the
-  ``organization`` document, the spec's own in a ``team`` one, each before
-  the other documents of its scope, so a deny decides first. A required
+  ``organization`` document, the spec's own in a ``team`` one, each read
+  alone beside the others, so a deny stands whatever they allow. A required
   guard with no such form refuses the harness (fail closed); one the spec
   names without it is said, never passed in silence.
 - **A withheld skill's folder already in the workspace** (``.claude/skills``,
@@ -71,7 +71,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_shield.aarm.receipts import shield_home
-from agent_shield.policy.model import Harnesses, Policy, Rule
+from agent_shield.policy.model import Policy, Rule
 from agent_shield.saas.permissions import EffectivePermissions, skill_id
 
 logger = logging.getLogger(__name__)
@@ -556,25 +556,22 @@ class HarnessPermissions:
     #: The withheld skills' folders set aside out of the workspace (a managed runtime).
     set_aside: tuple[SetAside, ...] = ()
 
-    def documents(self, credentials: str = "account") -> list[Policy]:
-        """The documents the proxy enforces before the others of their scope.
+    def documents(self) -> list[Policy]:
+        """The documents the proxy enforces beside the others, each read alone.
 
-        ``credentials`` is what the other documents say of whose key runs a
-        harness: the first document of the strictest scope says it, so these
-        say the same.
+        Of what they do not rule on — whose key runs a harness, the hosts, the
+        limits — they say nothing, and the others are read.
         """
-        said = Harnesses(credentials=credentials)
         documents: list[Policy] = []
         if self.required_rules:
             documents.append(
                 Policy(
                     scope="organization",
                     rules=list(self.required_rules),
-                    harnesses=said,
                 )
             )
         if self.spec_rules:
-            documents.append(Policy(scope="team", rules=list(self.spec_rules), harnesses=said))
+            documents.append(Policy(scope="team", rules=list(self.spec_rules)))
         documents.extend(self.guard_documents)
         return documents
 

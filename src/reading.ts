@@ -600,6 +600,9 @@ function findReads(words: Word[]): boolean {
   return true;
 }
 
+/** The programs of the list with an option that writes, deletes or runs: a file's own name may be one. */
+const ACTING_BY_OPTION = new Set(['find', 'tree', 'file']);
+
 /** Whether a command line only reads the workspace (see the module): every word understood, or false. */
 export function readsOnly(command: string | null | undefined): boolean {
   if (typeof command !== 'string') {
@@ -611,6 +614,10 @@ export function readsOnly(command: string | null | undefined): boolean {
   }
   const name = words[0] as Word;
   if (name.quoted || name.wild !== null) {
+    return false;
+  }
+  // `find ?delete` is also the file named `-delete`; `./*` is no option.
+  if (ACTING_BY_OPTION.has(name.text) && words.some(word => word.wild !== null && word.wild[0] === 0)) {
     return false;
   }
   if (name.text === 'find') {

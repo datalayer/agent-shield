@@ -60,10 +60,18 @@ The order:
 5. the **mediator** (:mod:`agent_shield.aarm`) puts the result beside the
    documents in force — the organization's, the teams' — and what the
    session accumulated, **once for each class the call does**: the strictest
-   stands, and it writes the signed, chained receipt. What the agent's
-   Rules, a switch or a session rule ask is a floor no document lifts. What
-   a document asks is asked for that call alone, whether or not the agent's
-   own Rules ask as well.
+   stands, and it writes the signed, chained receipt. Every document is
+   read alone, and what the agent's own layers say is one of them: no
+   document lifts what another asks or refuses. What a document asks is
+   asked for that call alone, whether or not the agent's own Rules ask as
+   well.
+
+**Limits.** A document's soft limit asks until a person said yes to it, and
+no longer once they did. A hard limit is read when the call is decided and
+**again when it stops waiting** (:meth:`Shield.settle`), before it is
+counted and with nothing awaited between the two: of two calls approved
+together, the second reads what the first took. A yes never lifts a hard
+limit.
 
 **Fail closed.** Any error on the way — a rule that cannot be read, a
 snapshot that is missing, a mediator that cannot sign, an audit record that
@@ -135,7 +143,7 @@ from agent_shield.policy.authorize import (
     Subject,
 )
 from agent_shield.policy.cedar import call_from_request
-from agent_shield.policy.decide import WORKSPACE_CLASSES, Context, LimitState, request_for
+from agent_shield.policy.decide import WORKSPACE_CLASSES, Context, LimitState, host_asked_about, request_for
 from agent_shield.policy.model import Action, Policy, Rule
 from agent_shield.policy.temporal import EVENTS_HELD, EventLog
 from agent_shield.rules.advance import AdvanceApproval, covering
@@ -194,6 +202,10 @@ class SessionEnded(ShieldError):
     """The session a decision was made in ended, or was replaced by another of its name: nothing of it is settled."""
 
 
+class AlreadySettled(ShieldError):
+    """The decision was settled before: a refusal holds, and a yes is for one call."""
+
+
 class CallRefused(PermissionError):
     """A call that is not made, with the decision that says why."""
 
@@ -223,9 +235,16 @@ class ToolCall:
     classes: Sequence[str] | None = None
     """What the call does, when the host knows better than the tables (a tool met at run time that says it)."""
 
+    besides: Sequence[str] = ()
+    """What the arguments of this call make the tool do more than ``classes``, which are then given: decided by
+    its class even under a rule that names the tool."""
+
     runs_code: bool = False
     resource: str | None = None
     """What an authorizer is asked about, as ``type:id``, when it is not the tool."""
+
+    opens: str | None = None
+    """The address the call opens, when the host knows it: held to the hosts the documents list."""
 
     approval_scope: str = TOOL
     """What approving it covers when the Rules ask: ``tool`` (the tool, for the rest of the session) or
@@ -351,6 +370,10 @@ class _Held:
     digest: str = ""
     """The digest of those arguments, for a decision that waits: they are the same when it is settled."""
 
+    ruled: RuleDecision | None = None
+    """What the agent's Rules said of the call."""
+
+    call: ToolCall | None = None
     settled: bool = False
 
     @property
@@ -542,11 +565,20 @@ def _held_key(
     differed would find nothing held, and the class would be asked again or refused: never let through."""
     if call.resource:
         kind, _, ident = call.resource.partition(":")
+    elif call.opens:
+        kind, ident = "host", host_asked_about(call.opens)
     elif action_class in WORKSPACE_CLASSES:
         kind, ident = "workspace", session.workspace.strip("/") or "-"
     else:
         kind, ident = "session", session.uid or "-"
     return (principal.kind, principal.uid, run_as, agent, RELATIONS.get(action_class, action_class), kind, ident)
+
+
+def _ruled(agent: AgentSnapshot, call: ToolCall, arguments: Mapping[str, Any]) -> RuleDecision:
+    """What the agent's Rules say of a call."""
+    return decision_for(
+        agent.spec, call.ref, tables=agent.tables, arguments=arguments, classes=call.classes, besides=call.besides
+    )
 
 
 def _action(call: ToolCall, action_class: str, arguments: dict[str, Any]) -> Action:
@@ -558,6 +590,8 @@ def _action(call: ToolCall, action_class: str, arguments: dict[str, Any]) -> Act
         tool=f"{call.server}___{call.name}" if call.server else call.name,
         input=arguments,
         resource=call.resource,
+        server=call.server or None,
+        opens=call.opens,
     )
 
 
@@ -752,7 +786,7 @@ class Shield:
         sent = {item for policy in session.documents for item in policy.authorize}
         if not sent:
             return []
-        ruled = decision_for(agent.spec, call.ref, tables=agent.tables, arguments=call.arguments, classes=call.classes)
+        ruled = _ruled(agent, call, call.arguments)
         classes = [item for item in call_classes(ruled.classes, runs_code=call.runs_code) if item in sent]
         if not classes:
             return []
@@ -831,10 +865,7 @@ class Shield:
     def _counted(self, decision: Decision) -> None:
         """The decision in the session's own state: its event, and the call counted when it goes on."""
         held: _Held = decision._held
-        base, state = held.outcome.base, held.state
-        if base.decided_by == "limit" and base.verdict == "ask" and base.scope and base.rule:
-            # A soft limit asks once: the session then runs on to the hard one.
-            state.limits.soft_asked.add((base.scope, base.rule))
+        state = held.state
         action = held.outcome.action
         state.history.decided(
             held.key,
@@ -843,7 +874,7 @@ class Shield:
             at=held.context.now or self._clock(),
         )
         if decision.verdict == ALLOW:
-            state.limits.count(action, base)
+            state.limits.went_on(action, held.outcome.classes)
 
     @staticmethod
     def _said(principal: Any, run_as: Any, agent: Any, session: Any, call: Any) -> dict[str, Any]:
@@ -901,22 +932,10 @@ class Shield:
         now = self._clock()
 
         # 1. The agent's Rules.
-        ruled = decision_for(agent.spec, call.ref, tables=agent.tables, arguments=arguments, classes=call.classes)
-        behaviour, by, rule, reason = ruled.behaviour, RULES, ruled.rule, ruled.sentence
-        forced = False
+        ruled = _ruled(agent, call, arguments)
 
         # 2. What the conversation switched, then the session's rules: they only tighten.
-        if call.server and switched_off(session.switches, call.server, call.name):
-            behaviour, by = LEAVE_TO_ME, SWITCH
-            reason = f"`{call.ref}` is switched off in this conversation."
-        elif call.server and must_ask(session.switches, call.server, call.name) and behaviour != LEAVE_TO_ME:
-            # Whatever the agent's rule says short of a refusal, and whatever was approved before: it asks.
-            behaviour, by, forced = ASK_FIRST, SWITCH, True
-            reason = f"You said `{call.ref}` asks first in this conversation."
-        tighter, session_rule = tightened(session.rules, ruled.classes, behaviour)
-        if session_rule is not None:
-            behaviour, by, rule = tighter, SESSION_RULE, session_rule
-            reason = replace(ruled, behaviour=behaviour, because=SESSION_RULE, rule=session_rule).sentence
+        behaviour, by, rule, reason, forced = self._in_session(session, call, ruled)
 
         # 3. Who the turn is for.
         if behaviour != LEAVE_TO_ME:
@@ -965,7 +984,7 @@ class Shield:
             session_id=session.uid,
             state=state.limits,
             subject=subject,
-            authorize=self._authorizer(reason if final else None, by, run_as, agent.uid, now),
+            authorize=self._authorizer(reason if final else None, by, run_as, agent.uid),
             history=state.history,
             now=now,
         )
@@ -974,20 +993,19 @@ class Shield:
         mediator.delegation = ({"type": "account", "id": run_as, "relation": "run_as"},)
         if session.intent:
             mediator.state_intent(session.intent)
-        # Every class the call does is put to the documents; what the agent's own layers ask is a floor.
+        # Every class the call does is put to every document, the agent's own layers' among them.
         outcome = mediator.evaluate(
             action,
             context,
             policies,
             annotations=call.annotations,
             classes=classes,
-            floor="step_up" if verdict == ASK else None,
         )
         if outcome.receipt is None:
             raise ShieldError("the decision could not be receipted")
         # What runs, and what a person is asked about: the copy, as a document modified it.
         effective: dict[str, Any] = plain(outcome.action.input or {}) if outcome.modifications else arguments
-        held = _Held(state, outcome, context, policies, said, str(said["id"]), effective)
+        held = _Held(state, outcome, context, policies, said, str(said["id"]), effective, ruled=ruled, call=call)
         said.update(classes=list(ruled.classes), action_class=classes[0], because=ruled.because)
 
         if outcome.goes_on:
@@ -1003,7 +1021,7 @@ class Shield:
                     context,
                     [*session.documents, _call_document(ALLOW, classes, named, False)],
                     classes=classes,
-                    drift=outcome.drift,
+                    drifts=outcome.drifts,
                 )
                 documents_ask = alone.answer != "allow"
                 if documents_ask:
@@ -1054,6 +1072,28 @@ class Shield:
         return self._decision(DENY, reason, rule, by, {}, held, ruled)
 
     @staticmethod
+    def _in_session(session: SessionSnapshot, call: ToolCall, ruled: RuleDecision) -> tuple[str, str, str, str, bool]:
+        """The agent's Rules on a call, tightened by the conversation's switches and the session's rules.
+
+        The behaviour, which layer said it, its rule and its sentence, and
+        whether a switch has it asked whatever was approved before.
+        """
+        behaviour, by, rule, reason = ruled.behaviour, RULES, ruled.rule, ruled.sentence
+        forced = False
+        if call.server and switched_off(session.switches, call.server, call.name):
+            behaviour, by = LEAVE_TO_ME, SWITCH
+            reason = f"`{call.ref}` is switched off in this conversation."
+        elif call.server and must_ask(session.switches, call.server, call.name) and behaviour != LEAVE_TO_ME:
+            # Whatever the agent's rule says short of a refusal, and whatever was approved before: it asks.
+            behaviour, by, forced = ASK_FIRST, SWITCH, True
+            reason = f"You said `{call.ref}` asks first in this conversation."
+        tighter, session_rule = tightened(session.rules, ruled.classes, behaviour)
+        if session_rule is not None:
+            behaviour, by, rule = tighter, SESSION_RULE, session_rule
+            reason = replace(ruled, behaviour=behaviour, because=SESSION_RULE, rule=session_rule).sentence
+        return behaviour, by, rule, reason, forced
+
+    @staticmethod
     def _nobody_to_ask(
         principal: Principal, session: SessionSnapshot, call: ToolCall, ruled: RuleDecision, behaviour: str
     ) -> str:
@@ -1073,9 +1113,10 @@ class Shield:
             return f"Nobody is there, and no rule of the agent's own says `{call.ref}` may {does}: it did nothing."
         return ""
 
-    def _authorizer(self, refusal: str | None, by: str, run_as: str, agent: str, now: datetime) -> AuthorizeHook:
+    def _authorizer(self, refusal: str | None, by: str, run_as: str, agent: str) -> AuthorizeHook:
         """The authorize hook of one call: the Shield's final refusal first, then what is held of the
-        host's authorizer. It asks nobody: an answer that is not held is a refusal."""
+        host's authorizer, and has not ended when it is read: a call that waited reads it again. It asks
+        nobody: an answer that is not held is a refusal."""
         configured = self._authorize is not None
         held = self.authorizations
 
@@ -1084,7 +1125,7 @@ class Shield:
                 return Authorization(verdict="deny", reason=refusal, authorizer=f"{SHIELD_AUTHORIZER}:{by}")
             if not configured:
                 return Authorization(verdict="deny", reason="no authorizer is configured", authorizer=SHIELD_AUTHORIZER)
-            answer = held.get(_key(request, run_as, agent), now)
+            answer = held.get(_key(request, run_as, agent), self._clock())
             if answer is None:
                 return Authorization(
                     verdict="deny",
@@ -1209,7 +1250,13 @@ class Shield:
 
     # -- settling ------------------------------------------------------------
 
-    async def settle(self, decision: Decision, answer: Answer | Mapping[str, Any] | None) -> Decision:
+    async def settle(
+        self,
+        decision: Decision,
+        answer: Answer | Mapping[str, Any] | None,
+        *,
+        session: SessionSnapshot | None = None,
+    ) -> Decision:
         """The decision once what it waited for came: a person's answer, a deferral's resolution, or nothing.
 
         For ``ask``, ``answer`` is an :class:`Answer` — or ``None`` when
@@ -1221,17 +1268,35 @@ class Shield:
         For ``defer``, ``answer`` is the resolved deferral (the mediator's
         store's row), or ``None``.
 
+        The authorizer is asked again, on a worker thread, where its answer
+        ended while the call waited.
+
+        ``session`` is the session as the host holds it now: what its
+        documents, its rules or its switches refuse by now, no answer lets
+        through. Unsaid, the one the decision was made on is read.
+
+        A decision is settled once: settled again, it is a ``deny``, whatever
+        the answer, and nothing is counted or noted.
+
         Anything else that fails is a ``deny``.
         """
         held: _Held | None = decision._held
         if held is None or not decision.waits:
             raise ShieldError("only a decision that waits is settled")
+        stopped: str | None = None
         try:
-            self._live(held)
-            settled = self._settle(decision, held, answer)
+            self._waiting(held)
+            if session is not None:
+                stopped = self._read_again(held, session)
+            if answer is not None or decision.verdict == DEFERRED:
+                # A deferral's answer is in the store, said here or not.
+                await self._ask_again(held)
+                # The session may have ended while the authorizer was asked, or another answer settled it.
+                self._waiting(held)
+            settled = self._settle(decision, held, answer, stopped)
         except AnswerRefused:
             raise
-        except SessionEnded as error:
+        except (SessionEnded, AlreadySettled) as error:
             settled = self._unsettled(decision, held, str(error))
         except Exception as error:
             settled = self._unsettled(
@@ -1239,25 +1304,62 @@ class Shield:
             )
         return self._recorded(settled)
 
+    def _waiting(self, held: _Held) -> None:
+        """Refuse what no longer waits: settled since, or of a session that ended."""
+        self._live(held)
+        if held.settled:
+            raise AlreadySettled("its answer was already used, and a decision is settled once")
+
+    def _read_again(self, held: _Held, session: SessionSnapshot) -> str | None:
+        """Take the session as it is now; why its rules or its switches refuse a call that waited, or ``None``."""
+        if session.uid != held.said.get("session"):
+            raise ShieldError("the session handed in is not the one the decision was made in")
+        if session.documents is None:
+            raise ShieldError("the policies in force could not be read")
+        # The last is the call's own: what its agent's Rules said of it.
+        held.policies = [*session.documents, held.policies[-1]]
+        if held.call is None or held.ruled is None:
+            return None
+        behaviour, _, _, reason, _ = self._in_session(session, held.call, held.ruled)
+        return reason if behaviour == LEAVE_TO_ME else None
+
+    async def _ask_again(self, held: _Held) -> None:
+        """Ask the authorizer what a call that waited needs and is no longer held: an allow lasts seconds."""
+        if self._authorize is None:
+            return
+        sent = {item for policy in held.policies for item in policy.authorize}
+        now, run_as, agent = self._clock(), str(held.said.get("run_as")), str(held.said.get("agent"))
+        asked = {}
+        for item in held.outcome.classes:
+            if item in sent:
+                request = request_for(held.outcome.action.model_copy(update={"action_class": item}), held.context)
+                key = _key(request, run_as, agent)
+                if not self.authorizations.allowed(key, now):
+                    asked[key] = request
+        await asyncio.gather(*(self._ask(key, request) for key, request in asked.items()))
+
     def _live(self, held: _Held) -> None:
         """Refuse what waited in a session that ended since, or that another of its name replaced."""
         if not self.mediators.holds(str(held.said.get("agent")), str(held.said.get("session")), held.state):
             raise SessionEnded("its session ended: nothing that waited in it is settled")
 
-    def _closed(self, held: _Held, goes_on: bool, outcome: Outcome) -> None:
+    def _closed(self, decision: Decision, held: _Held, goes_on: bool, outcome: Outcome) -> None:
         """What became of a decision that waited, in the session's state, once: counted, or refused."""
         if held.settled:
             return
         held.settled = True
         if goes_on:
-            held.state.limits.count(outcome.action, outcome.base)
+            held.state.limits.went_on(outcome.action, outcome.classes)
+            if outcome.soft_limits and decision.verdict == ASK:
+                # A person's yes to the call is a yes to the soft limits the question named.
+                held.state.limits.said_yes(outcome.soft_limits)
         else:
             held.state.history.refused(held.key, self._clock())
 
     def _unsettled(self, decision: Decision, held: _Held, why: str) -> Decision:
         """The refusal of a decision that waited and could not be settled, with its receipt."""
         refused = held.mediator.refused(held.outcome.original, why, held.policies)
-        self._closed(held, False, refused)
+        self._closed(decision, held, False, refused)
         return self._decision(
             DENY,
             f"`{held.said.get('tool')}` was not made: {why}.",
@@ -1269,7 +1371,7 @@ class Shield:
         )
 
     def _settle(  # noqa: C901
-        self, decision: Decision, held: _Held, answer: Answer | Mapping[str, Any] | None
+        self, decision: Decision, held: _Held, answer: Answer | Mapping[str, Any] | None, stopped: str | None = None
     ) -> Decision:
         mediator, context, policies = held.mediator, held.context, held.policies
         said = {**held.said, "settles": decision.record.get("id"), "id": uuid.uuid4().hex}
@@ -1280,7 +1382,7 @@ class Shield:
         def done(outcome: Outcome, by: str, reason: str | None = None) -> Decision:
             now_held = replace(held, outcome=outcome, said=said)
             ruled = RuleDecision(decision.behaviour, str(said.get("tool")), classes, "")
-            self._closed(held, outcome.goes_on, outcome)
+            self._closed(decision, held, outcome.goes_on, outcome)
             if not outcome.goes_on:
                 return self._decision(DENY, reason or outcome.sentence, decision.rule, by, {}, now_held, ruled)
             # What runs is what was decided and shown: the copy taken then, as a document modified it.
@@ -1293,7 +1395,12 @@ class Shield:
                 raise ShieldError("a deferral is settled by its resolution")
             # The resolution is the one this session's store keeps for this deferral: what is handed in
             # only names it.
-            return done(mediator.deferral_resolved(held.outcome, answer, context=context, policies=policies), POLICY)
+            return done(
+                mediator.deferral_resolved(
+                    held.outcome, answer, context=context, policies=policies, key=held.key, stopped=stopped
+                ),
+                POLICY,
+            )
 
         request = decision.approval
         if request is None:
@@ -1331,8 +1438,17 @@ class Shield:
         if record.status == REJECTED or not answer.approved:
             approved = False
         outcome = mediator.step_up_resolved(
-            held.outcome, approved, by=f"{answer.by.kind}:{answer.by.uid}", context=context, policies=policies
+            held.outcome,
+            approved,
+            by=f"{answer.by.kind}:{answer.by.uid}",
+            context=context,
+            policies=policies,
+            key=held.key,
+            stopped=stopped,
         )
+        if approved and not outcome.goes_on:
+            # The yes came, and a hard limit was reached, or a document refuses it, while it was waited for.
+            return done(outcome, POLICY)
         reason = None
         if approved and record.request.scope == TOOL:
             reason = f"{answer.by.uid} approved {record.request.covers}."
@@ -1386,7 +1502,8 @@ class Shield:
             raise ShieldError("only a call that was allowed completes")
         self._live(held)
         held.state.history.ended(held.key, self._clock(), ok=ok, output=result)
-        return held.mediator.completed(held.outcome, result) if ok else frozenset()
+        # What a call that failed gave back was read all the same.
+        return held.mediator.completed(held.outcome, result) if ok or result is not None else frozenset()
 
     def end_session(self, agent: str, session: str) -> None:
         """Gone with the session: its mediator, its counters and history, its pending and standing approvals.
@@ -1468,6 +1585,7 @@ __all__ = [
     "VERDICTS",
     "WHO",
     "AgentSnapshot",
+    "AlreadySettled",
     "CallRefused",
     "Decision",
     "SessionEnded",

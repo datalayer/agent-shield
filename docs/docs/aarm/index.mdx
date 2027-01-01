@@ -103,7 +103,7 @@ aarm:
   resolvers: [security@example.org]
 ```
 
-The [policy reference](../policy/reference) lists every field. A looser document may tighten a stricter one's decision and never lift it; modifications of every document apply.
+The [policy reference](../policy/reference) lists every field. Each document's context rules speak for that document, in place of its rules; the strictest of the documents stands, and no context rule lifts another document's answer or a limit. The shortest timeout holds, the strictest drift thresholds hold, and a resolver has to be one every document that names some names. Modifications of every document apply.
 
 ## Commands
 

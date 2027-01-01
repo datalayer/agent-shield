@@ -2,7 +2,7 @@
 #
 # BSD 3-Clause License
 
-"""The default policy of as a session document.
+"""The platform's default: what holds of a call when no level says anything of it.
 
 Read and search inside the workspace — do it; edit and move inside it — do
 it, shown as diffs; delete, execute, and any path outside the workspace —
@@ -11,6 +11,10 @@ the network, or ``git push`` — ask me first with the command shown; fetch —
 through the allow-list, which is empty, so refused; send and buy — ask me
 first. The limits: 100 then 200 tool calls, 4 then 8 terminals, 5 then 20
 MiB written.
+
+It is a :class:`PlatformDefault`, the one document a level may loosen: its
+rules and its lists are read only when no other document says anything of the
+call. Its limits, its authorizer's classes and its Dogwood set always hold.
 """
 
 from __future__ import annotations
@@ -21,13 +25,22 @@ from .model import Limits, Mcp, Network, Policy, Rule, Threshold
 MIB = 1024 * 1024
 
 
-def default_policy() -> Policy:
-    """The document ``agent-shield setup`` writes beside a project."""
+class PlatformDefault(Policy):
+    """The platform's default, the one document every level may loosen.
+
+    Known by what made it, which a copy keeps, and never by what it says: a
+    document read from IAM or from a file is a :class:`Policy`, whatever the
+    names of its rules, and only tightens.
+    """
+
+
+def default_policy() -> PlatformDefault:
+    """The platform's default; ``agent-shield setup`` writes what it says beside a project."""
     flagged = [
         Rule(name=name, decision="ask", classes=["execute"], commands=[pattern], reason="the command is shown")
         for name, pattern in FLAGGED_COMMANDS.items()
     ]
-    return Policy(
+    return PlatformDefault(
         scope="session",
         rules=[
             Rule(name="read inside the workspace", decision="allow", classes=["read"], where="inside"),
@@ -54,4 +67,4 @@ def default_policy() -> Policy:
     )
 
 
-__all__ = ["MIB", "default_policy"]
+__all__ = ["MIB", "PlatformDefault", "default_policy"]

@@ -131,14 +131,14 @@ export type Ingress = (string[] | null) & string[];
  */
 export type Admit = string[];
 /**
- * Whose key runs a harness: the account's own declared secret, the platform's, or either.
+ * Whose key runs a harness: the account's own declared secret, the platform's, or either. Unset says nothing; when no document says, the account's.
  */
-export type Credentials = 'account' | 'platform' | 'either';
+export type Credentials = ('account' | 'platform' | 'either') | null;
 export type Hard1 = number;
 export type Soft1 = number;
 export type Allow = string[];
 /**
- * Hosts a fetch may reach (exact host, or *.example.com); empty refuses every fetch.
+ * Hosts a fetch may reach (exact host, or *.example.com). A fetch reaches only what every document listing any lists; with no list anywhere, a fetch no rule allows is refused.
  */
 export type Fetch = string[];
 /**
@@ -393,14 +393,14 @@ export interface Limits {
   tool_calls?: Threshold | null;
 }
 /**
- * A soft threshold asks once; a hard one refuses each call that would cross it.
+ * A soft threshold asks until a person said yes; a hard one refuses each call that would cross it.
  */
 export interface Threshold {
   hard: Hard1;
   soft: Soft1;
 }
 /**
- * The MCP servers the agent is lent, by name; everything else is cut from session/new.
+ * The MCP servers the agent is lent, by name or pattern, whatever the case; a list leaves every other out.
  */
 export interface Mcp {
   allow?: Allow;

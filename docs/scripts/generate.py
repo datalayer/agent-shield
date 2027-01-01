@@ -102,9 +102,10 @@ def policy_reference() -> str:
     out.append("")
     out.append("## Soft and hard limits")
     out.append("")
-    out.append("A `Threshold` has a `soft` count, where the next call asks the person once, and a `hard` count, where "
+    out.append("A `Threshold` has a `soft` count, where the next call asks until the person said yes, and a `hard` count, where "
                "each further call is refused and the sentence says what would let the session go on. The limits are "
-               "stateful per session; the strictest scope's decides first.")
+               "stateful per session; every document's own hold, and a yes never lifts a hard one. "
+               "[Policy levels](./levels) says how the documents combine.")
     out.append("")
     return "\n".join(out)
 

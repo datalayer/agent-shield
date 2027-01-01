@@ -23,7 +23,10 @@ The decision, in order:
 4. a tool nobody classed is left to the person;
 5. otherwise each of its classes is decided by the rule on that class — the
    first written, of several — or, with no rule, reading is done and anything
-   that acts waits for a person — and the most restricted wins.
+   that acts waits for a person — and the most restricted wins;
+6. a tool of the host's own that its catalogue marks to ask first
+   (:attr:`ActionTables.asks_first`) asks first where step 5 would do it:
+   only a rule that names it lets it go unasked.
 
 Before any call, the first two steps decide what the agent is *given*
 (:func:`gives`): a connection's level maps to its tools by their classes, so
@@ -41,7 +44,7 @@ on. A rule that cannot be read (an unknown behaviour) raises
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -155,8 +158,11 @@ READ = "read"
 #: needs no rule; anything that acts waits for a person: never `do_it`.
 DEFAULT_BEHAVIOURS: dict[str, str] = {item: DO_IT if item == READ else ASK_FIRST for item in ACTION_CLASSES}
 
-#: `server.tool`, the server with or without its version.
-_SERVER_TOOL = re.compile(r"^(?P<server>[A-Za-z0-9_-]+)(?::\d+(?:\.\d+)*)?\.(?P<tool>[A-Za-z_][A-Za-z0-9_-]*)$")
+_SERVER = re.compile(r"[A-Za-z0-9_-]+")
+#: What stands between a server's id and the dot before its tool, after the `:`.
+_NUMBERS = re.compile(r"\d+(?:\.\d+)*")
+#: A version at the end of a reference.
+_VERSION = re.compile(r":\d+(?:\.\d+)*\Z")
 
 
 def _id_of(ref: str) -> str:
@@ -166,11 +172,29 @@ def _id_of(ref: str) -> str:
 
 
 def split_ref(ref: str) -> tuple[str | None, str]:
-    """A tool reference as (server, tool): `tavily.tavily_search`, or a tool id alone."""
-    matched = _SERVER_TOOL.match(str(ref))
-    if matched is not None:
-        return matched.group("server"), matched.group("tool")
+    """A tool reference as (server, tool): `tavily.tavily_search`, or a tool id alone.
+
+    The server, with or without its version, ends at the first dot, or at the
+    one after its version; what follows is the tool, whatever it is written with.
+    """
+    text = str(ref)
+    server = _SERVER.match(text)
+    if server is not None:
+        dot = server.end()
+        version = _NUMBERS.match(text, dot + 1) if text.startswith(":", dot) else None
+        if version is not None:
+            dot = version.end()
+            if dot < len(text) and text[dot] != ".":
+                # `mail:1.2.3x`: the last number is the start of the tool's name.
+                dot = text.rfind(".", version.start(), dot)
+        if 0 <= dot < len(text) - 1 and text[dot] == ".":
+            return server.group(), text[dot + 1 :]
     return None, _id_of(str(ref))
+
+
+def _of_no_server(ref: str) -> bool:
+    """Whether a reference that reads as no `server.tool` is written as one: its server cannot be checked."""
+    return "." in _VERSION.sub("", str(ref))
 
 
 def is_pattern(name: str) -> bool:
@@ -274,6 +298,9 @@ class ActionTables:
     forwarding: Mapping[tuple[str, str], Forwarding] = field(default_factory=dict)
     """The tools that forward a message, by (server, tool)."""
 
+    asks_first: Container[str] = frozenset()
+    """The tools of the host's own catalogue marked to ask first, by id."""
+
 
 def addresses(value: Any) -> list[str]:
     """The mail addresses an argument holds — one, several separated by commas, or a list — in lower case."""
@@ -282,6 +309,39 @@ def addresses(value: Any) -> list[str]:
     items = value if isinstance(value, (list, tuple)) else [value]
     words = [str(item) for item in items if isinstance(item, str) and item.strip()]
     return [address.strip().lower() for _, address in getaddresses(words) if "@" in address]
+
+
+_AN_ADDRESS = r"[^\s<>,;:\"()\[\]\\@]+@[^\s<>,;:\"()\[\]\\@]+"
+#: One recipient, up to the next: an address, or a name and its address in angle brackets.
+_RECIPIENT = re.compile(
+    r"[ \t\r\n]*(?:(?:"
+    rf"(?:\"[^\"\\]*\"[ \t\r\n]*|[^\"@<>,;()\\ \t\r\n][^\"@<>,;()\\]*)?<(?P<named>{_AN_ADDRESS})>"
+    rf"|(?P<alone>{_AN_ADDRESS}))"
+    r"[ \t\r\n]*)?(?:[,;]|\Z)"
+)
+
+
+def _all_inside(value: Any, home: str) -> bool:
+    """Whether every recipient an argument holds is of the domain `home`.
+
+    False for anything not read for sure: programs read a comment, a bracket
+    left open or two addresses side by side each their own way.
+    """
+    if not value:
+        return True
+    for item in value if isinstance(value, (list, tuple)) else [value]:
+        if not isinstance(item, str):
+            return False
+        at = 0
+        while at < len(item):
+            read = _RECIPIENT.match(item, at)
+            if read is None:
+                return False
+            address = read.group("named") or read.group("alone")
+            if address is not None and domain_of(address) != home:
+                return False
+            at = read.end()
+    return True
 
 
 def domain_of(address: str) -> str:
@@ -293,8 +353,8 @@ def forwards_outside(server: str, tool_name: str, arguments: Mapping[str, Any], 
     """Whether a call forwards a message to somebody outside the organization.
 
     The organization is the domain of the mailbox the call sends from. Fails
-    closed: a forward that does not say its mailbox is outside. A reply is
-    not a forward.
+    closed: a forward that does not say its mailbox is outside, and so is one
+    to recipients that cannot be read for sure. A reply is not a forward.
     """
     forwarding = tables.forwarding.get((server, tool_name))
     if forwarding is None or not str(arguments.get(forwarding.message) or "").strip():
@@ -302,8 +362,8 @@ def forwards_outside(server: str, tool_name: str, arguments: Mapping[str, Any], 
     home = addresses(arguments.get(forwarding.mailbox))
     if not home:
         return True
-    recipients = [address for name in forwarding.recipients for address in addresses(arguments.get(name))]
-    return any(domain_of(address) != domain_of(home[0]) for address in recipients)
+    domain = domain_of(home[0])
+    return not all(_all_inside(arguments.get(name), domain) for name in forwarding.recipients)
 
 
 def classes_of(ref: str, arguments: Mapping[str, Any] | None = None, *, tables: ActionTables) -> list[str]:
@@ -434,6 +494,8 @@ RULE_ON_TOOL = "rule_on_tool"
 UNCLASSED = "unclassed"
 RULE_ON_CLASS = "rule_on_class"
 BY_DEFAULT = "default"
+#: The host's catalogue marks the tool to ask first, and no rule names it.
+MARKED = "marked"
 #: A rule a person added to the running session tightened it.
 SESSION_RULE = "session_rule"
 
@@ -471,6 +533,8 @@ class RuleDecision:
             return f"`{self.tool}` can {does}, and the connection only reads."
         if self.because == UNCLASSED:
             return f"Nobody has said what `{self.tool}` does, so it is left to you."
+        if self.because == MARKED:
+            return f"`{self.tool}` is marked to ask first, and no rule names it: ask you first."
         said = _SAYS[self.behaviour]
         if self.because == SESSION_RULE and self.rule:
             return f"Your rule for this session “{self.rule}”: {said}."
@@ -528,6 +592,7 @@ def decision_for(  # noqa: C901
     tables: ActionTables,
     arguments: Mapping[str, Any] | None = None,
     classes: Sequence[str] | None = None,
+    besides: Sequence[str] = (),
 ) -> RuleDecision:
     """What an agent does when it calls a tool, and why.
 
@@ -540,6 +605,10 @@ def decision_for(  # noqa: C901
     Pass the `arguments` of the call: the decision is then for that call.
     Without them it is for the worst the tool can do.
 
+    With `classes` given, `besides` is what the arguments of this call make
+    the tool do more than its own (a post that notifies everyone publishes):
+    decided by its class even under a rule that names the tool.
+
     Raises
     ------
     RuleError
@@ -548,12 +617,13 @@ def decision_for(  # noqa: C901
     """
     server, name = split_ref(tool)
     wanted = f"{server}.{name}" if server is not None else name
-    own_tool = spec.tool(name) if server is None and classes is None else None
-    if own_tool is not None:
+    own_tool = spec.tool(name) if server is None else None
+    if own_tool is not None and classes is None:
         classes = list(own_tool.does)
-    besides: list[str]
     if classes is not None:
-        own, besides, possible = list(classes), [], list(classes)
+        own = list(classes)
+        besides = [item for item in besides if item not in own]
+        possible = [*own, *besides]
     else:
         possible = classes_of(tool, tables=tables)
         own = classes_of(tool, {}, tables=tables)
@@ -574,6 +644,9 @@ def decision_for(  # noqa: C901
             # A tool nobody classed is taken to write, as `gives` takes it: no rule names it past the ceiling.
             acting = tuple(item for item in possible if item != READ)
             return RuleDecision(LEAVE_TO_ME, wanted, acting, READ_ONLY)
+    elif own_tool is None and name not in tables.backend and _of_no_server(tool):
+        # It names a server no connection can be looked for.
+        return RuleDecision(LEAVE_TO_ME, str(tool), doing, NOT_CONNECTED)
 
     def decided(items: Sequence[str]) -> list[tuple[str, str]]:
         """The behaviour for each class, with the rule that says it."""
@@ -592,7 +665,22 @@ def decision_for(  # noqa: C901
     if not doing:
         return RuleDecision(LEAVE_TO_ME, wanted, (), UNCLASSED)
     behaviour, by = max(decided(doing), key=_weight)
+    if behaviour == DO_IT and server is None and own_tool is None and name in tables.asks_first:
+        return RuleDecision(ASK_FIRST, wanted, doing, MARKED)
     return RuleDecision(behaviour, wanted, doing, RULE_ON_CLASS if by else BY_DEFAULT, by)
+
+
+def rule_on_tool(spec: RulesSpec, tool: str) -> tuple[str, str] | None:
+    """The behaviour of the first rule that names a tool, with the rule's own words; ``None`` when none names it.
+
+    `tool` is `server.tool` or a tool id, whatever the version said with the server.
+    """
+    wanted = _normal(tool)
+    for rule in spec.rules:
+        for target in rule.applies_to:
+            if target not in DEFAULT_BEHAVIOURS and _normal(target) == wanted:
+                return rule.behaviour, rule.action
+    return None
 
 
 def behaviour_for(
@@ -602,9 +690,10 @@ def behaviour_for(
     tables: ActionTables,
     arguments: Mapping[str, Any] | None = None,
     classes: Sequence[str] | None = None,
+    besides: Sequence[str] = (),
 ) -> str:
     """What an agent does when it calls a tool: see `decision_for`."""
-    return decision_for(spec, tool, tables=tables, arguments=arguments, classes=classes).behaviour
+    return decision_for(spec, tool, tables=tables, arguments=arguments, classes=classes, besides=besides).behaviour
 
 
 def tool_behaviours(spec: RulesSpec, *, tables: ActionTables) -> dict[str, str]:
@@ -666,6 +755,7 @@ __all__ = [
     "IF_ASKED",
     "LEAVE_TO_ME",
     "LEFT_OUT",
+    "MARKED",
     "NOT_CONNECTED",
     "READ",
     "READ_ONLY",
@@ -699,6 +789,7 @@ __all__ = [
     "is_pattern",
     "is_read_only",
     "matches",
+    "rule_on_tool",
     "signs_of",
     "split_ref",
     "strictest",

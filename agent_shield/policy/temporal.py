@@ -325,6 +325,13 @@ class EventLog:
         """Whether every event from ``moment`` on is still held."""
         return self.lost is None or self.lost < moment
 
+    def without(self, key: str) -> EventLog:
+        """What the session did beside one call: to read the rules in time again for a call that waited."""
+        beside = EventLog(self.horizon, self.limit, arguments=self.arguments, value=self.value)
+        beside.events = deque(each for each in self.events if each.key != key)
+        beside.lost = self.lost
+        return beside
+
     def _moment(self, at: datetime) -> datetime:
         if self.events and at <= self.events[-1].at:
             return self.events[-1].at + timedelta(microseconds=1)
@@ -337,7 +344,7 @@ class EventLog:
         cut = event.at - self.horizon
         while len(events) > self.limit or events[0].at < cut:
             gone = events.popleft()
-            self.lost = gone.at
+            self.lost = gone.at if self.lost is None else max(self.lost, gone.at)
             decisions = self._decisions.get(gone.key)
             if decisions is not None:
                 kept = [each for each in decisions if each is not gone]

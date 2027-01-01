@@ -24,6 +24,7 @@ The section is pure data: :mod:`agent_shield.aarm` reads it.
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -36,7 +37,6 @@ AARM_DECISIONS: tuple[str, ...] = ("ALLOW", "DENY", "MODIFY", "STEP_UP", "DEFER"
 
 #: What a context rule may decide.
 ContextDecision = Literal["allow", "step_up", "defer", "deny"]
-
 
 
 class _Strict(BaseModel):
@@ -86,6 +86,13 @@ class Modify(_Strict):
         if both:
             raise ValueError(f"the modification {self.name!r} both sets and removes {', '.join(both)}")
         return self
+
+
+def names_call(row: ContextRule | Modify, action_class: str | None, tool: str) -> bool:
+    """Whether a context rule or a modification names a call: its class, and its tool by glob."""
+    if row.classes and action_class not in row.classes:
+        return False
+    return not row.tools or any(fnmatchcase(tool, pattern) for pattern in row.tools)
 
 
 class Drift(_Strict):
