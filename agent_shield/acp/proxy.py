@@ -191,7 +191,8 @@ class SessionState:
     #: added from a panel while it runs): read at every decision.
     rules_from: Callable[[], Sequence[Rule]] | None = None
     #: What a host keeps of what this session did (``SessionUses.of``), when it
-    #: outlives the harness's own session: ``state`` and ``history`` are then
+    #: outlives the harness's own session: ``state``, ``history`` and the
+    #: mediator's labels are then
     #: that one's, taken again at every decision and every end, so that none is
     #: made on a log that was let go.
     use_from: Callable[[], SessionUse] | None = None
@@ -228,6 +229,8 @@ class SessionState:
         if self.use_from is not None:
             use = self.use_from()
             self.state, self.history = use.limits, use.history
+            if self.mediator is not None:
+                use.share(self.mediator.context)
         return self
 
     @property

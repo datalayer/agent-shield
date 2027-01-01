@@ -129,6 +129,8 @@ def test_no_import_brings_a_yes() -> None:
             "last_tokens": "40",
             "asked": [["team:5:9", "tool_calls"]],
             "labels": ["confirmed:ticket", "sensitive", "did:send", "tool:mail___send", 7, "mine"],
+            "claimed": ["external", "confirmed:other"],
+            "usd_pending": 0.4,
             "unpriced": "x",
             "until": NOW.isoformat(),
         },
@@ -137,14 +139,25 @@ def test_no_import_brings_a_yes() -> None:
     }
     found = counted_by(written)
     # No yes to a limit, and no label that could stand for one.
-    did = ["did:send", "sensitive", "tool:mail___send"]
-    assert found == {"": {"tool_calls": 7, "spend": 3, "labels": did, "until": NOW.isoformat()}}
+    did = ["did:send", "external", "sensitive", "tool:mail___send"]
+    assert found == {"": {"tool_calls": 7, "spend": 3, "claimed": did, "usd_pending": 0.4, "until": NOW.isoformat()}}
     assert counted_by(None) == counted_by([1]) == {}
     uses = SessionUses()
     uses.restore("s", "a", found)
     use = uses.of("s", "a")
     assert use.limits.tool_calls == 7 and use.history.lost == NOW
-    assert use.limits.soft_asked == set() and use.labels == set(did)
+    assert use.limits.soft_asked == set() and use.labels == set()
+    # What it says it did is carried on as said, through a pause and another import.
+    assert use.claimed == set(did) and use.model.usd_pending == 0.4
+    use.labels.add("sensitive")
+    paused = uses.carried("s", "a")
+    assert paused[""]["claimed"] == [label for label in did if label != "sensitive"]
+    assert counted_by(paused)[""]["claimed"] == did
+
+
+@pytest.mark.parametrize("pending", [float("nan"), float("inf"), -1, True, "0.4", None])
+def test_an_amount_that_is_none_is_not_taken(pending: object) -> None:
+    assert counted_by({"": {"usd_pending": pending}}) == {}
 
 
 def test_finding_a_session_costs_the_same_however_many_are_kept() -> None:

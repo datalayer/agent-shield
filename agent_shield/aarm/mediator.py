@@ -51,7 +51,7 @@ from __future__ import annotations
 
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
@@ -330,6 +330,10 @@ class Mediator:
         """Labels a host gives the session (``confirmed:ticket``): what a context rule may wait for."""
         self.context.carry(labels)
 
+    def claim(self, *labels: str) -> None:
+        """Labels an imported session is said to have: a context rule reads them only where that is stricter."""
+        self.context.claim(labels)
+
     def completed(self, outcome: Outcome, result: Any = None) -> frozenset[str]:
         """An action that executed: what its result adds to the session's labels."""
         found = result_labels(result)
@@ -389,7 +393,12 @@ class Mediator:
         )
 
     def _static(
-        self, action: Action, context: Context, policies: Sequence[Policy], sections: Sequence[tuple[Policy, Aarm]]
+        self,
+        action: Action,
+        context: Context,
+        policies: Sequence[Policy],
+        sections: Sequence[tuple[Policy, Aarm]],
+        labels: Set[str],
     ) -> _Answer:
         """What the documents answer for an action of one class: its Rules, then the context rules. Nothing is noted."""
         base = decide(action, context, policies)
@@ -399,7 +408,7 @@ class Mediator:
 
         # The context rules: each speaks for its own document, and the strictest of every document stands.
         if not (base.verdict == "deny" and base.decided_by in _FINAL):
-            speaking = self._contexts(action, sections)
+            speaking = self._contexts(action, sections, labels)
             if speaking:
                 levels = [said for said in speaking if not isinstance(said.policy, PlatformDefault)]
                 chosen = levels or speaking
@@ -426,13 +435,13 @@ class Mediator:
             )
         return _Answer(answer, sentence, base, context_rule, reason, soft_limits)
 
-    def _contexts(self, action: Action, sections: Sequence[tuple[Policy, Aarm]]) -> list[_ContextSays]:
-        """What the context rules that match say, one answer a document; its rules that disagree defer."""
+    def _contexts(
+        self, action: Action, sections: Sequence[tuple[Policy, Aarm]], labels: Set[str]
+    ) -> list[_ContextSays]:
+        """What the context rules that match say after these labels, one answer a document; disagreeing, they defer."""
         found: list[_ContextSays] = []
         for policy, section in sections:
-            matching = [
-                rule for rule in section.context if set(rule.after) <= self.context.labels and _matches(rule, action)
-            ]
+            matching = [rule for rule in section.context if labels.issuperset(rule.after) and _matches(rule, action)]
             if not matching:
                 continue
             names = ", ".join(repr(rule.name) for rule in matching)
@@ -450,11 +459,36 @@ class Mediator:
     def _answered(
         self, variants: Sequence[Action], context: Context, policies: Sequence[Policy], sections: Sequence[Any]
     ) -> _Answer:
+        """What the documents answer after what the session did, or after what it is said to have done, if stricter.
+
+        A label claimed (:attr:`SessionContext.claimed`) is no proof: a
+        context rule that allows something after it opens nothing, and one
+        that asks or refuses after it does. The documents are asked a second
+        time only where a context rule waits for a label claimed.
+        """
+        labels = self.context.labels
+        proven = self._answered_after(labels, variants, context, policies, sections)
+        unproven = self.context.claimed and self.context.unproven()
+        if not unproven or not any(
+            not unproven.isdisjoint(rule.after) for _, section in sections for rule in section.context
+        ):
+            return proven
+        said = self._answered_after(labels | unproven, variants, context, policies, sections)
+        return said if _STRICTNESS[said.answer] > _STRICTNESS[proven.answer] else proven
+
+    def _answered_after(
+        self,
+        labels: Set[str],
+        variants: Sequence[Action],
+        context: Context,
+        policies: Sequence[Policy],
+        sections: Sequence[Any],
+    ) -> _Answer:
         """The strictest of what the documents answer for each class the action does; of two as strict, its own."""
-        found = self._static(variants[0], context, policies, sections)
+        found = self._static(variants[0], context, policies, sections, labels)
         crossed = {each.key: each for each in found.soft_limits}
         for variant in variants[1:]:
-            other = self._static(variant, context, policies, sections)
+            other = self._static(variant, context, policies, sections, labels)
             crossed.update((each.key, each) for each in other.soft_limits)
             if _STRICTNESS[other.answer] > _STRICTNESS[found.answer]:
                 found = other

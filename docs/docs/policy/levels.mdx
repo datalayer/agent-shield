@@ -175,8 +175,11 @@ use = uses.of(session_uid, agent_uid)          # its counters, its yeses, its la
 carried = uses.carried(session_uid, agent_uid) # what goes with a session that is paused
 uses.restore(session_uid, agent_uid, carried)  # and comes back with it
 uses.restore(session_uid, agent_uid, counted_by(imported))   # from a file: its counts, and never a yes
+use.share(mediator.context)                   # a host's own mediator reads and keeps its labels
 uses.forget(session_uid)                       # when it ended
 ```
+
+A file is no proof of what it says. The labels of an imported session (`did:test`, `sensitive`) are kept apart, as `claimed`: a context rule that asks or refuses after one does so, and a context rule that allows something after one does not, until the session does it here. The receipt lists them under `claimed`.
 
 The counters stay until `forget`, since letting them go would start the limits again. The events are those of the latest 1,024 sessions; a rule in time that reads back to events let go refuses, and says so.
 

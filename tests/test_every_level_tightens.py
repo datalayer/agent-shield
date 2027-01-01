@@ -28,7 +28,7 @@ from agent_shield.acp.workspace import Workspace
 from agent_shield.approvals import Answer, definition_hash
 from agent_shield.audit import AuditLog
 from agent_shield.decision import AgentSnapshot, Decision, SessionSnapshot, Shield, ToolCall
-from agent_shield.guardrails.session_use import SessionUses
+from agent_shield.guardrails.session_use import SessionUses, counted_by
 from agent_shield.policy import (
     Action,
     Authorization,
@@ -468,6 +468,58 @@ def test_a_native_agent_is_decided_on_the_events_its_host_still_holds(tmp_path):
     proxy.ended(session, "2", ok=True)
     assert read[1] is use.history and read[1] is not read[0]
     assert session.history is use.history and len(use.history.events) == 2
+
+
+# --- what an import says its session did ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("rules", "says", "before", "claimed", "done"),
+    [
+        # It opens nothing until it is done here.
+        ("deny", "allow", "DENY", "DENY", "ALLOW"),
+        ("ask", "allow", "STEP_UP", "STEP_UP", "ALLOW"),
+        # It closes at once.
+        ("allow", "deny", "ALLOW", "DENY", "DENY"),
+        ("allow", "ask", "ALLOW", "STEP_UP", "STEP_UP"),
+        ("allow", "defer", "ALLOW", "DEFER", "DEFER"),
+    ],
+)
+def test_what_an_import_claims_makes_a_decision_stricter_never_looser(rules, says, before, claimed, done):
+    after = ContextRule(name="after it", decision="step_up" if says == "ask" else says, after=["did:send"])
+    documents = [anything("organization", rules, aarm=Aarm(context=[after]))]
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    words = {"ALLOW": "allow", "DENY": "deny", "STEP_UP": "step_up", "DEFER": "defer"}
+
+    def decided() -> Any:
+        said = mediator.would(READS, Context(workspace="/w"), documents)
+        outcome = mediator.evaluate(READS, Context(workspace="/w"), documents)
+        assert words[outcome.decision] == said.answer
+        return outcome
+
+    assert decided().decision == before
+    mediator.claim("did:send")
+    outcome = decided()
+    assert outcome.decision == claimed and "did:send" not in mediator.context.labels
+    assert outcome.receipt["context"]["claimed"] == ["did:send"]
+    mediator.carry("did:send")
+    outcome = decided()
+    assert outcome.decision == done and "claimed" not in outcome.receipt["context"]
+
+
+def test_a_native_agent_is_held_to_what_its_imported_session_claims(tmp_path):
+    after = Aarm(context=[ContextRule(name="closed", decision="deny", after=["sensitive"])])
+    proxy = proxied(tmp_path, Person(), anything("organization", "allow", aarm=after))
+    session, uses = proxy.sessions["s1"], SessionUses()
+    session.use_from = lambda: uses.of("of the host", "a")
+    session.mediator.carry("confirmed:here")
+    assert proxy.decide(session, READS, key="1").verdict == "allow"
+    use = uses.of("of the host", "a")
+    # The labels are the session's: what the mediator had, and what the call did.
+    assert {"confirmed:here", "did:read"} <= use.labels
+    uses.restore("of the host", "a", counted_by({"": {"labels": ["sensitive"]}}))
+    assert proxy.decide(session, READS, key="2").verdict == "deny"
+    assert "sensitive" not in use.labels
 
 
 # --- a person's own rules for a session -----------------------------------------------------

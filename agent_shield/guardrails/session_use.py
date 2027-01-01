@@ -28,13 +28,14 @@ Finding a session's costs the same however many are kept, and asks nothing.
 
 from __future__ import annotations
 
+import math
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from agent_shield.aarm.context import BUILT_IN_LABELS
+from agent_shield.aarm.context import BUILT_IN_LABELS, SessionContext
 from agent_shield.guardrails.budget import BudgetState
 from agent_shield.policy.decide import LimitState
 from agent_shield.policy.temporal import EventLog
@@ -60,6 +61,10 @@ class SessionUse:
 
     history: EventLog = field(default_factory=EventLog)
     labels: set[str] = field(default_factory=set)
+    claimed: set[str] = field(default_factory=set)
+    """The labels an imported file says it has: they make a decision stricter,
+    never looser (:attr:`~agent_shield.aarm.context.SessionContext.claimed`)."""
+
     model: BudgetState = field(init=False)
     mediator: tuple[Any, Any] | None = None
     """The session's mediator, and who made it: the host's to keep here, let go with the events."""
@@ -67,6 +72,15 @@ class SessionUse:
     def __post_init__(self) -> None:
         """Count the model's requests in the same counters."""
         self.model = BudgetState(limits=self.limits)
+
+    def share(self, context: SessionContext) -> None:
+        """Have a mediator's context read and keep this session's labels, done and claimed."""
+        if context.labels is not self.labels:
+            self.labels.update(context.labels)
+            context.labels = self.labels
+        if context.claimed is not self.claimed:
+            self.claimed.update(context.claimed)
+            context.claimed = self.claimed
 
     def until(self) -> datetime | None:
         """The moment of its latest event, held or let go; ``None`` while it did nothing."""
@@ -86,6 +100,7 @@ class SessionUse:
             **{name: getattr(self.limits, name) for name in _COUNTERS},
             "asked": sorted(list(each) for each in self.limits.soft_asked),
             "labels": sorted(self.labels),
+            "claimed": sorted(self.claimed - self.labels),
             "last_tokens": self.model.last_tokens,
             "last_credits": self.model.last_credits,
             "usd_pending": self.model.usd_pending,
@@ -101,6 +116,7 @@ class SessionUse:
             setattr(self.limits, name, max(known, int(value.get(name) or 0)))
         self.limits.soft_asked.update((str(document), str(name)) for document, name in value.get("asked") or ())
         self.labels.update(str(label) for label in value.get("labels") or ())
+        self.claimed.update(str(label) for label in value.get("claimed") or ())
         model = self.model
         model.last_tokens = max(model.last_tokens, int(value.get("last_tokens") or 0))
         model.last_credits = max(model.last_credits, int(value.get("last_credits") or 0))
@@ -169,13 +185,18 @@ def _counted(value: Any) -> dict[str, Any]:
         for name in (*_COUNTERS, "last_tokens", "last_credits")
         if type(value.get(name)) is int and value[name] > 0
     }
-    labels = value.get("labels")
-    if isinstance(labels, (list, tuple)):
-        did = {
-            label for label in labels if isinstance(label, str) and (label in BUILT_IN_LABELS or label.startswith(_DID))
-        }
-        if did:
-            found["labels"] = sorted(did)
+    pending = value.get("usd_pending")
+    if type(pending) in (int, float) and math.isfinite(pending) and pending > 0:
+        found["usd_pending"] = pending
+    did = {
+        label
+        for name in ("labels", "claimed")
+        if isinstance(value.get(name), (list, tuple))
+        for label in value[name]
+        if isinstance(label, str) and (label in BUILT_IN_LABELS or label.startswith(_DID))
+    }
+    if did:
+        found["claimed"] = sorted(did)
     try:
         until = datetime.fromisoformat(str(value.get("until") or ""))
     except ValueError:
@@ -186,13 +207,13 @@ def _counted(value: Any) -> dict[str, Any]:
 
 
 def counted_by(carried: Any) -> dict[str, Any]:
-    """What a session carried, of an export: its counts and what it did, never a yes.
+    """What a session carried, of an export: its counts and what it says it did, never a yes.
 
     The one rule for every import. An export is a file its person can write,
     and the credential a whole host's sessions are imported with may be one
-    the agent's own code can read. The counters, the moment of the latest
-    event and the labels of what the session did are taken: they only hold it
-    to more. A yes to a soft limit, and a host's own label, which can stand
+    the agent's own code can read. The counters and the moment of the latest
+    event are taken: they only hold it to more. The labels of what the session
+    did are taken as said, not as done (:attr:`SessionUse.claimed`). A yes to a soft limit, and a host's own label, which can stand
     for one (``confirmed:<what>``), are not: the person is asked again.
     """
     if not isinstance(carried, Mapping):

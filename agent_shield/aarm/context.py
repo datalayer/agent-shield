@@ -200,6 +200,9 @@ class SessionContext:
     labels: set[str] = field(default_factory=set)
     entries: deque[Entry] = field(default_factory=deque)
     distances: deque[float] = field(default_factory=lambda: deque(maxlen=DISTANCES_HELD))
+    #: The labels a file the session was imported from says it has: no proof that
+    #: it did it, so they make a decision stricter and never looser.
+    claimed: set[str] = field(default_factory=set)
     limit: int = ENTRIES_HELD
     #: How many entries are no longer held, and the hash of the last that left.
     lost: int = 0
@@ -290,6 +293,14 @@ class SessionContext:
         """Labels the session keeps from now on."""
         self.labels.update(labels)
 
+    def claim(self, labels: Iterable[str]) -> None:
+        """Labels the session is said to have, with no proof of it (``claimed``)."""
+        self.claimed.update(labels)
+
+    def unproven(self) -> set[str]:
+        """The labels claimed that nothing done here gave."""
+        return self.claimed - self.labels
+
     def verify(self) -> list[str]:
         """What is wrong with the chain; empty when no entry was changed, removed or reordered."""
         problems: list[str] = []
@@ -313,6 +324,8 @@ class SessionContext:
         }
         if self.lost:
             found["lost"] = self.lost
+        if self.unproven():
+            found["claimed"] = sorted(self.unproven())
         return found
 
     def view(self) -> dict[str, Any]:
@@ -332,6 +345,8 @@ class SessionContext:
         if self.lost:
             found["lost"] = self.lost
             found["anchor"] = self.anchor
+        if self.unproven():
+            found["claimed"] = sorted(self.unproven())
         return found
 
 
