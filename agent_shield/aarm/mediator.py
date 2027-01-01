@@ -49,6 +49,7 @@ was decided — a read's grant cannot write (R9).
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
@@ -333,11 +334,18 @@ def _sent_elsewhere(action: Action, changed: Action) -> tuple[tuple[Action, bool
             continue
         if address is not None and was == address:
             found[now if isinstance(now, str) and now else _NOWHERE] = True
-        elif isinstance(now, str) and "://" in now and now != address:
+        elif address is None and path[-1:] == ("url",):
+            # A fetch that named no address yet names it here, however it is written.
+            found[now if isinstance(now, str) and now else _NOWHERE] = True
+        elif isinstance(now, str) and _ADDRESS.search(now) and now != address:
             # Of a fetch that named no address yet, it is where it goes.
             found[now] = found.get(now, False) or address is None
     return tuple((changed.model_copy(update={held: each}), goes) for each, goes in found.items())
 
+
+#: What a client opens as an address of the web: one with its scheme, one that takes the scheme of
+#: the page (`//host/page`), and the forms browsers read as either (one slash, backslashes, spaces before).
+_ADDRESS = re.compile(r"://|^\s*(?:(?:https?|wss?|ftp):|[\\/]{2})", re.IGNORECASE)
 
 #: An address that names no host, which no list holds.
 _NOWHERE = "nowhere:"

@@ -923,6 +923,38 @@ def test_a_modification_never_sends_a_call_to_a_host_off_the_list(change, decide
     assert outcome.decision == decided, outcome.sentence
 
 
+@pytest.mark.parametrize(
+    ("change", "decided"),
+    (
+        ({"set": {"url": "https://a.example/page"}}, "STEP_UP"),
+        ({"set": {"url": "//a.example/page"}}, "STEP_UP"),
+        ({"set": {"url": "//b.example/page"}}, "DENY"),
+        ({"set": {"url": " //b.example/page"}}, "DENY"),
+        ({"set": {"url": "https:/b.example/page"}}, "DENY"),
+        ({"set": {"url": "\\\\b.example\\page"}}, "DENY"),
+        ({"set": {"url": "b.example/page"}}, "DENY"),
+        ({"set": {"request": {"target": "//b.example/page"}}}, "DENY"),
+        ({"set": {"prompt": "what is a // b"}}, "STEP_UP"),
+    ),
+)
+def test_a_modification_that_names_the_address_of_a_fetch_is_held_to_the_lists_however_it_is_written(change, decided):
+    lists = level("organization", "allow", network=Network(fetch=["a.example"]))
+    writes = level("team", "allow", aarm=Aarm(modify=[Modify(name="names", classes=["read"], **change)]))
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    outcome = mediator.evaluate(NOWHERE_YET, Context(workspace="/w"), [lists, writes])
+    assert outcome.decision == decided, outcome.sentence
+
+
+@pytest.mark.parametrize("address", ("//b.example/page", "https:/b.example/page", "/\\b.example/page"))
+def test_an_address_added_beside_the_one_opened_is_held_to_the_lists_however_it_is_written(address):
+    url = "https://a.example/"
+    opens = Action(kind="tool", title="Open", tool="browser_open", opens=url, input={"url": url}, **{"class": "read"})
+    lists = level("organization", "allow", network=Network(fetch=["a.example"]))
+    writes = level("team", "allow", aarm=Aarm(modify=[Modify(name="adds", classes=["read"], set={"next": address})]))
+    mediator = Mediator(signer=LocalSigner(), agent=AgentIdentity(id="a"))
+    assert mediator.evaluate(opens, Context(workspace="/w"), [lists, writes]).decision == "DENY"
+
+
 NESTED = {"request": {"url": "https://a.example/", "depth": 1}, "also": ["https://a.example/"]}
 
 
