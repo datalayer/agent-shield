@@ -810,6 +810,7 @@ What a connection works on, pinned at layers: one company per team.
 - `soft_limit_document` — How a document is known to the yeses of a session: its scope and the two thresholds of the limit.
 - `told_of_limits` — What a person is asked, naming every soft limit their yes is a yes to.
 - `hard_limit_reached` — The refusal of a call a hard limit no longer has room for, whichever document sets it, or ``None``.
+- `soft_limits_crossed` — The soft limits a call that waited crosses now and nobody said yes to, whichever documents set them.
 - `lends` — Whether a document that lists MCP servers lists one: a name or a pattern, whatever the case.
 - `levels_say` — The strictest of what every document, alone, says of an action (the module's four steps).
 - `levels_said` — :func:`levels_say`, after whether a level said it: when none did, the platform's default is read.
