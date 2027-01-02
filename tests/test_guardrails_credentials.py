@@ -11,6 +11,8 @@ its shape when it looks like one.
 
 from __future__ import annotations
 
+import base64
+import itertools
 import os
 import time
 import uuid
@@ -195,6 +197,162 @@ def test_what_looks_like_a_credential_is_redacted_whole_and_named(text: str, kin
     assert redact(f"before {text} after", environment={}) == f"before {REDACTED} after"
     assert credentials_in(f"before {text} after") == [kind]
     assert credentials_in({"nested": [text]}) == [kind]
+
+
+_LONG = "0123456789abcdefghijklmnopqrstuvwxyzABCD"
+_SIGNED = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "AKIAIOSFODNN7EXAMPLE",
+        SHAPED,
+        "xoxb-1234567890-abcdefghij",
+        "sk-ant-api03-" + _LONG,
+        "sk-proj-" + _LONG,
+        _SIGNED,
+    ],
+)
+@pytest.mark.parametrize("before", ["backup-", "key_", "key"])
+@pytest.mark.parametrize("precise", [False, True])
+def test_a_credential_is_one_after_a_hyphen_and_inside_a_word(text: str, before: str, precise: bool) -> None:
+    assert redact(f"a {before}{text} b", environment={}, precise=precise) == f"a {before}{REDACTED} b"
+    assert len(credentials_in(f"{before}{text}", environment={}, precise=precise)) == 1
+
+
+@pytest.mark.parametrize("before", ["", "backup-", "key", "a.", "keyeyJ-", "-" * 600])
+def test_a_signed_token_is_one_whatever_the_length_of_its_header(before: str) -> None:
+    signed = "eyJ" + "a" * 9_000 + _SIGNED[20:]
+    kept = before.replace("eyJ-", "")
+    assert redact(f"a {before}{signed} b {signed}", environment={}) == f"a {kept}{REDACTED} b {REDACTED}"
+    assert credentials_in(before + signed, environment={}) == ["a signed token"]
+
+
+@pytest.mark.parametrize("space", ["", " ", "\n", "\r\n", "\t", "\n  "])
+@pytest.mark.parametrize("name", ["sub", "1", "é"])
+@pytest.mark.parametrize("before", ["", "backup-", "key"])
+def test_a_signed_token_is_one_however_its_json_is_spaced(space: str, name: str, before: str) -> None:
+    def part(said: str) -> str:
+        return base64.urlsafe_b64encode(said.encode()).decode().rstrip("=")
+
+    says = part(f'{{{space}"{name}": "1234567890"}}')
+    for header in (part('{"alg": "HS256"}'), part(f'{{{space}"alg": "HS256"}}')):
+        signed = f"{header}.{says}.abcdefghijklmnop"
+        assert redact(f"a {before}{signed} b", environment={}) == f"a {before}{REDACTED} b"
+        assert credentials_in(before + signed, environment={}) == ["a signed token"]
+
+
+def test_a_signed_token_is_one_whatever_blanks_come_before_its_json() -> None:
+    def part(said: str) -> str:
+        return base64.urlsafe_b64encode(said.encode()).decode().rstrip("=")
+
+    blanks = ["".join(each) for many in range(4) for each in itertools.product(" \t\r\n", repeat=many)]
+    for before, after in itertools.product(blanks, ["", " ", "\t", "\r", "\n"]):
+        start = before + "{" + after
+        signed = ".".join((part('{"alg": "HS256"}'), part(start + '"sub": "1234567890"}'), "abcdefghijklmnop"))
+        spaced = ".".join((part(start + '"alg": "HS256"}'), part('{"sub": "1234567890"}'), "abcdefghijklmnop"))
+        for token, word in itertools.product((signed, spaced), ("", "backup-", "key")):
+            # The end of a word may start one with what follows it: it goes with the token, which is whole.
+            kept = ("", "k") if word == "key" else ()
+            said = redact(f"a {word}{token} b", environment={})
+            assert said in [f"a {left}{REDACTED} b" for left in (word, *kept)]
+
+
+def test_the_header_of_a_signed_token_is_found_wherever_it_starts() -> None:
+    def part(said: str) -> str:
+        return base64.urlsafe_b64encode(said.encode()).decode().rstrip("=")
+
+    says = part('{"sub": "1234567890"}')
+    for blank, many in itertools.product(" \t\r\n", (0, 1, 2, 3, 300, 5_000)):
+        for said in (blank * many + '{"alg": "HS256"}', "{" + blank * many + '"alg": "HS256"}'):
+            token = f"{part(said)}.{says}.abcdefghijklmnop"
+            for word in ("", "I", "C", "D", "e", "ey", "IC", "key", "backup-", "x" * 300):
+                redacted_text = redact(f"a {word}{token} b", environment={})
+                # What is before a token may be read with it, never the token without its start.
+                assert redacted_text.endswith(f"{REDACTED} b"), (said[:8], many, word)
+                assert f"a {word}".startswith(redacted_text[: -len(f"{REDACTED} b")])
+
+
+def test_signed_tokens_that_run_over_each_other_are_redacted_as_one() -> None:
+    for before, kept in (
+        ("keyeyJaaaaaaaaaaa.", "key"),
+        ("eyJaaaaaaaaaaa.", ""),
+        ("some-component.", "some-component."),
+    ):
+        for precise in (False, True):
+            said = redact(f"a {before}{_SIGNED} b", environment={}, precise=precise)
+            assert said == f"a {kept}{REDACTED} b"
+    assert redact(f"{_SIGNED}.{_SIGNED}", environment={}) == REDACTED
+    assert redact(f"{_SIGNED} {_SIGNED}", environment={}) == f"{REDACTED} {REDACTED}"
+
+
+def test_a_credential_that_holds_the_letters_of_another_is_redacted_whole() -> None:
+    key = "AKIAIOSFODNN7EXAMPLE"
+    for text in (f"{_SIGNED}x{key}", f"xoxb-1234567890-{key}", f"ghp_{_LONG[:16]}{key}", f"sk-ant-api03-{_LONG}{key}"):
+        assert redact(f"a {text} b", environment={}) == f"a {REDACTED} b"
+    # The kinds are said in the order they were.
+    assert credentials_in(f"{_SIGNED}x{key}", environment={}) == ["an AWS access key", "a signed token"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "framework-components.eyewitness-reports.example-domain",
+        "ewolds-framework.components-long.example-long",
+        "https://framework-components.eworks-platform.example-domain/page",
+        "hotkeyJumpHandler.addEventListener.withOptions",
+    ],
+)
+def test_a_name_with_dots_is_no_signed_token(text: str) -> None:
+    assert redact(text, environment={}) == text
+
+
+def test_a_key_is_one_after_a_hyphen_and_a_word_that_ends_as_its_prefix_is_not() -> None:
+    assert redact(f"old-sk-{_LONG}", environment={}) == f"old-{REDACTED}"
+    google = "AIza" + "b" * 35
+    for text, expected in (
+        (f"{google}-old", f"{REDACTED}-old"),
+        (f"old-{google}", f"old-{REDACTED}"),
+        # Four letters that a picture in base64 holds now and then.
+        (f"x{google}", f"x{google}"),
+        (f"task-{_LONG}", f"task-{_LONG}"),
+        ("task-proj-0123456789abcdefghij", "task-proj-0123456789abcdefghij"),
+        ("op-sk-0123456789abcdefghij", "op-sk-0123456789abcdefghij"),
+        ("highs_of0123456789abcdefgh", "highs_of0123456789abcdefgh"),
+    ):
+        assert redact(text, environment={}) == expected
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "eyJ",
+        "-eyJ",
+        "eyJ.",
+        "sk-",
+        "-sk-ant-",
+        "gho_",
+        "AKIA",
+        "AIza-",
+        "xoxb-",
+        ".eyJ-eyJ",
+        "a",
+        "aeyJ",
+        "ewo",
+        ".ewo-",
+        "eyA.ew0",
+        "ICAg",
+        "eyJhbGciOiJI.",
+        "aaaaaaaaaaaa.",
+        "eyJaaaaaaaaaaa.eyJaaaaaaa.",
+    ],
+)
+def test_a_text_made_of_prefixes_costs_no_more(unit: str) -> None:
+    text = unit * (100_000 // len(unit))
+    started = time.perf_counter()
+    redact(text, environment={})
+    assert time.perf_counter() - started < 2
 
 
 def test_a_private_key_cut_short_is_redacted_to_the_end() -> None:

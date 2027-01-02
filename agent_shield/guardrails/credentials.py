@@ -28,7 +28,8 @@ import json
 import os
 import re
 import threading
-from collections.abc import Mapping
+from base64 import urlsafe_b64decode
+from collections.abc import Callable, Iterator, Mapping
 from functools import lru_cache
 from typing import Any, NamedTuple
 
@@ -42,10 +43,94 @@ HELD = "a stored secret"
 #: them would redact every word that matches.
 MIN_SECRET_LENGTH = 8
 
-#: A credential's prefix starts a token, never the middle of an identifier: a
-#: random id such as a PAP operation's (``…-sk-…``) is not a key, and redacting
-#: it lost the operation from the record now and then.
-_START = r"(?<![A-Za-z0-9_\-])"
+#: Most prefixes are a credential's own wherever they are written: after a
+#: hyphen (``backup-AKIA…``), or inside a word (``keyAKIA…``). ``sk-`` is not:
+#: a random id such as a PAP operation's (``…-sk-…``) or a ``task-…`` holds it,
+#: and redacting it lost the operation from the record now and then. There, and
+#: for a token shorter than its service makes, the prefix has to start a token.
+#:
+#: An API key: starting one, any length a test key has; after a hyphen or an
+#: underscore, the length keys have; inside a word, what only a key holds.
+_API_KEY = (
+    r"sk-(?:"
+    r"(?<![A-Za-z0-9_\-]sk-)(?:ant-[A-Za-z0-9_\-]{8,}|[A-Za-z0-9_\-]{16,})"
+    r"|(?<![A-Za-z0-9]sk-)(?:(?:ant|proj)-[A-Za-z0-9_\-]{20,}|[A-Za-z0-9_\-]{32,})"
+    r"|ant-[a-z]{3,8}[0-9]{2}-[A-Za-z0-9_\-]{20,}"
+    r"|proj-[A-Za-z0-9_\-]{40,}"
+    r")"
+)
+#: What may be a signed token: three texts or more with a dot between them. A try starts where a text does, so
+#: that a long one is read once.
+_DOTTED = re.compile(r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{10,}(?:\.[A-Za-z0-9_\-]{10,}){2,}")
+_BLANKS = b" \t\r\n"
+#: A JSON object from its brace to its first name.
+_OBJECT = re.compile(rb"\{[ \t\r\n]*\"")
+#: How short a token's header may be.
+_HEADER = 13
+
+
+def _decoded(text: str, at: int = 0) -> bytes:
+    """What a text in base64 says from a place on."""
+    return urlsafe_b64decode(text[at : len(text) - (len(text) - at) % 4])
+
+
+def _is_json(text: str) -> bool:
+    """Whether a text in base64 starts as a JSON object does."""
+    return _OBJECT.match(_decoded(text).lstrip(_BLANKS)) is not None
+
+
+def _header_in(text: str) -> int | None:
+    """Where the first JSON header starts in a text that may have a word before it.
+
+    The text is decoded from each of its first four places, which is all the
+    ways it can be read, and its objects looked for there: one starts at its
+    brace or at a blank before it, where three bytes are four letters.
+    """
+    found: list[int] = []
+    for at in range(4):
+        said = _decoded(text, at)
+        for match in _OBJECT.finditer(said):
+            brace = match.start()
+            first = brace
+            while first and said[first - 1] in _BLANKS:
+                first -= 1
+            start = at + (first + 2) // 3 * 4
+            if (first + 2) // 3 * 3 <= brace and len(text) - start >= _HEADER:
+                found.append(start)
+                break
+    return min(found, default=None)
+
+
+def _signed_in(text: str) -> Iterator[tuple[int, int]]:
+    """Where the signed tokens of a text are.
+
+    One whose header starts as they do (``eyJ``) is one by its shape. Any
+    other, and one written inside a word, is one when its header and what it
+    says both are JSON: a host's name has three parts too. Two that run over
+    each other are said as one, to the end of the last.
+    """
+    for run in _DOTTED.finditer(text):
+        parts = run.group().split(".")
+        offset, start, end = run.start(), -1, -1
+        for index, part in enumerate(parts[:-2]):
+            at: int | None = None
+            if part.startswith("eyJ") and len(part) >= _HEADER:
+                at = 0
+            elif _is_json(parts[index + 1]):
+                at = _header_in(part)
+            if at is not None:
+                if offset + at >= end:
+                    if end >= 0:
+                        yield start, end
+                    start = offset + at
+                end = offset + len(part) + len(parts[index + 1]) + len(parts[index + 2]) + 2
+            offset += len(part) + 1
+        if end >= 0:
+            yield start, end
+
+
+def _kept_then_redacted(match: re.Match[str]) -> str:
+    return match.group(1) + REDACTED
 
 
 class Shape(NamedTuple):
@@ -61,6 +146,22 @@ class Shape(NamedTuple):
     #: Whether the shape is a credential's own (a key's prefix, a key block). The two that are not read
     #: what follows a word — ``Bearer …``, ``token = …`` — which source code and documentation say too.
     precise: bool = True
+    #: What says where the shape is, for one its pattern only tells where to look for.
+    spans: Callable[[str], Iterator[tuple[int, int]]] | None = None
+
+    def is_in(self, text: str) -> bool:
+        if self.spans is not None:
+            return next(self.spans(text), None) is not None
+        return self.pattern.search(text) is not None
+
+    def redacted_in(self, text: str) -> str:
+        if self.spans is None:
+            return self.pattern.sub(_kept_then_redacted if self.pattern.groups else REDACTED, text)
+        said, at = [], 0
+        for start, end in self.spans(text):
+            said += [text[at:start], REDACTED]
+            at = end
+        return "".join((*said, text[at:])) if said else text
 
 
 #: What a credential looks like, by kind, in the order the patterns are put to a text. Precise patterns
@@ -73,21 +174,17 @@ SHAPES: tuple[Shape, ...] = (
         ),
         ("PRIVATE KEY-----",),
     ),
-    Shape("an API key", re.compile(_START + r"sk-ant-[A-Za-z0-9_\-]{8,}"), ("sk-ant-",)),
-    Shape("an API key", re.compile(_START + r"sk-[A-Za-z0-9_\-]{16,}"), ("sk-",)),
-    Shape("an AWS access key", re.compile(_START + r"(?:AKIA|ASIA)[0-9A-Z]{16}\b"), ("AKIA", "ASIA")),
+    Shape("an API key", re.compile(_API_KEY), ("sk-",)),
+    Shape("an AWS access key", re.compile(r"A(?:KI|SI)A[0-9A-Z]{16}"), ("AKIA", "ASIA")),
     Shape(
         "a GitHub token",
-        re.compile(_START + r"gh[pousr]_[A-Za-z0-9]{16,}\b"),
+        re.compile(r"gh[pousr]_(?:[A-Za-z0-9]{36,}|(?<![A-Za-z0-9_\-]gh[pousr]_)[A-Za-z0-9]{16,}\b)"),
         ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
     ),
-    Shape("a Slack token", re.compile(_START + r"xox[abposr]-[A-Za-z0-9\-]{10,}"), ("xox",)),
-    Shape("a Google API key", re.compile(_START + r"AIza[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_\-])"), ("AIza",)),
-    Shape(
-        "a signed token",
-        re.compile(_START + r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
-        ("eyJ",),
-    ),
+    Shape("a Slack token", re.compile(r"xox[abposr]-[A-Za-z0-9\-]{10,}"), ("xox",)),
+    # Not inside a word: four letters that a picture in base64 holds now and then.
+    Shape("a Google API key", re.compile(r"AIza(?<![A-Za-z0-9_]AIza)[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_])"), ("AIza",)),
+    Shape("a signed token", _DOTTED, (".",), spans=_signed_in),
     Shape("a bearer token", re.compile(r"(?i)(bearer\s+)[A-Za-z0-9_\-\.=]{8,}"), (), ("bearer",), False),
     Shape(
         "a secret said by its name",
@@ -99,6 +196,12 @@ SHAPES: tuple[Shape, ...] = (
         False,
     ),
 )
+
+#: The order a text is redacted in, which is not the one the kinds are said in: what holds another goes
+#: first. A key's letters may be anywhere in a signature, and redacted alone they would leave the rest of
+#: the token to be read.
+_RANK = {"a private key": 0, "a signed token": 1, "an AWS access key": 3}
+_TO_REDACT = tuple(sorted(SHAPES, key=lambda shape: _RANK.get(shape.kind, 2) if shape.precise else 4))
 
 #: The words of a variable's name that make it a secret, as a part of the name
 #: (``EARTHDATA_TOKEN``, ``DATALAYER_AGENT_USER_SECRET_<UID>``, ``GH_PAT``)…
@@ -315,10 +418,6 @@ def _may_hold(shape: Shape, text: str, lowered: str | None) -> bool:
     return any(need in lowered for need in shape.any_case)
 
 
-def _kept_then_redacted(match: re.Match[str]) -> str:
-    return match.group(1) + REDACTED
-
-
 def redact(text: str, *, environment: Mapping[str, Any] | None = None, precise: bool = False) -> str:
     """The text with every credential in it replaced by ``[redacted]``.
 
@@ -345,14 +444,13 @@ def redact(text: str, *, environment: Mapping[str, Any] | None = None, precise: 
         if value in text:
             text = text.replace(value, REDACTED)
     lowered: str | None = None
-    for shape in SHAPES:
+    for shape in _TO_REDACT:
         if precise and not shape.precise:
             continue
         if lowered is None and shape.any_case:
             lowered = _lowered(text)
         if _may_hold(shape, text, lowered):
-            pattern = shape.pattern
-            said = pattern.sub(_kept_then_redacted if pattern.groups else REDACTED, text)
+            said = shape.redacted_in(text)
             if said is not text:
                 text, lowered = said, None
     return text
@@ -401,7 +499,7 @@ def credentials_in(value: Any, *, environment: Mapping[str, Any] | None = None, 
     for shape in SHAPES:
         if precise and not shape.precise:
             continue
-        if shape.kind not in found and _may_hold(shape, text, lowered) and shape.pattern.search(text):
+        if shape.kind not in found and _may_hold(shape, text, lowered) and shape.is_in(text):
             found.append(shape.kind)
     return found
 

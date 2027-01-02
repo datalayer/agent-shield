@@ -125,8 +125,8 @@ const spec = (changes: Partial<RulesSpec> = {}): RulesSpec => ({
 });
 
 test('the fixture holds the rows this file is held to', () => {
-  assert.equal(CASES.cases.length, 67);
-  assert.equal(CASES.tool_behaviours.length, 3);
+  assert.equal(CASES.cases.length, 72);
+  assert.equal(CASES.tool_behaviours.length, 5);
   assert.equal(CASES.switches.length, 7);
   assert.equal(CASES.patterns.length, 19);
 });
@@ -163,7 +163,7 @@ CASES.cases.forEach((row, at) => {
 });
 
 for (const row of CASES.tool_behaviours) {
-  test(`a tool classed by a pattern is reported by the first rule on its class: ${row.spec}:${row.tool}`, () => {
+  test(`a tool classed by a pattern is reported by the strictest rule on its class: ${row.spec}:${row.tool}`, () => {
     assert.equal(toolBehaviours(specNamed(row.spec), TABLES)[row.tool], row.behaviour);
   });
 }
@@ -211,11 +211,19 @@ test('a pattern means the same in every language', () => {
   assert.ok(!matches(`${'a'.repeat(200)}`, `${'a*'.repeat(40)}b`));
 });
 
-test('the first rule on a class is the one read', () => {
+test('the strictest rule on a class, or on a tool, is the one read, wherever it is written', () => {
   const first = spec({ rules: [rule(['send'], 'leave_to_me'), rule(['send'], 'do_it')] });
   assert.equal(behaviourFor(first, 'mail.send_message', TABLES), 'leave_to_me');
   const other = spec({ rules: [rule(['send'], 'do_it'), rule(['send'], 'leave_to_me')] });
-  assert.equal(behaviourFor(other, 'mail.send_message', TABLES), 'do_it');
+  assert.equal(behaviourFor(other, 'mail.send_message', TABLES), 'leave_to_me');
+  const named = spec({ rules: [rule(['mail.send_message'], 'do_it'), rule(['mail:0.0.1.send_message'], 'ask_first')] });
+  assert.equal(behaviourFor(named, 'mail.send_message', TABLES), 'ask_first');
+  // A rule that names the tool still speaks in place of the rule on its class, a stricter one too.
+  const both = spec({ rules: [rule(['mail.send_message'], 'do_it'), rule(['send'], 'leave_to_me')] });
+  assert.equal(behaviourFor(both, 'mail.send_message', TABLES), 'do_it');
+  // Of two as strict, the first written is the one said.
+  const same = { ...rule(['send'], 'ask_first'), action: 'Written first' };
+  assert.equal(decisionFor(spec({ rules: [same, rule(['send'], 'ask_first')] }), 'mail.send_message', TABLES).rule, 'Written first');
 });
 
 test('a tool nobody classed is not given nor called on a connection that only reads', () => {

@@ -59,6 +59,33 @@ def text_of(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+#: What holds no field, known from its type alone.
+_HOLDS_NO_NAME = frozenset({str, int, float, bool, type(None)})
+
+
+def _names_in(value: Any, found: dict[Any, None]) -> dict[Any, None]:
+    """The names of a value's fields, each once: a table's rows say the same ones."""
+    if isinstance(value, Mapping):
+        found.update(dict.fromkeys(value))
+        value = value.values()
+    elif not isinstance(value, (list, tuple)):
+        return found
+    for inner in value:
+        if type(inner) not in _HOLDS_NO_NAME:
+            _names_in(inner, found)
+    return found
+
+
+def texts_of(value: Any) -> tuple[str, ...]:
+    """The texts a check reads: what a value says (:func:`text_of`), then the names of its fields, each on its own.
+
+    Who writes a value writes its names too: instructions in a field's name are read as those in its value.
+    """
+    if isinstance(value, str):
+        return (value,) if value else ()
+    return tuple(text for text in (text_of(value), *map(str, _names_in(value, {}))) if text)
+
+
 def _whole(value: Any) -> str:
     """A value with its names: what a data scope reads, since a field is asked for by its name."""
     if isinstance(value, str):
@@ -95,6 +122,15 @@ def _first(patterns: tuple[tuple[re.Pattern[str], str], ...], text: str) -> re.M
         if needs and lowered is not None and needs not in lowered:
             continue
         match = pattern.search(text)
+        if match:
+            return match
+    return None
+
+
+def _first_of(patterns: tuple[tuple[re.Pattern[str], str], ...], value: Any) -> re.Match[str] | None:
+    """The first match of the patterns in a value, its fields' names included."""
+    for text in texts_of(value):
+        match = _first(patterns, text)
         if match:
             return match
     return None
@@ -140,8 +176,7 @@ class PromptInjection:
         object.__setattr__(self, "_patterns", tuple((_compiled(p, re.IGNORECASE), needs) for p, needs in patterns))
 
     def check(self, prompt: Any) -> Finding | None:
-        text = text_of(prompt)
-        match = _first(self._patterns, text) if text else None
+        match = _first_of(self._patterns, prompt)
         if match is None:
             return None
         pattern = match.re.pattern
@@ -216,9 +251,12 @@ class PersonalData:
 
     def found(self, value: Any) -> tuple[str, ...]:
         """The kinds a value holds, in the order they are looked for."""
-        text = text_of(value)
-        if not text:
-            return ()
+        found: list[str] = []
+        for text in texts_of(value):
+            found += [kind for kind in self._found_in(text) if kind not in found]
+        return tuple(found)
+
+    def _found_in(self, text: str) -> list[str]:
         held: dict[re.Pattern[str], bool] = {}
         found = []
         for kind, pattern, needs in self._patterns:
@@ -230,7 +268,7 @@ class PersonalData:
                     continue
             if pattern.search(text):
                 found.append(kind)
-        return tuple(found)
+        return found
 
     def check(self, value: Any) -> Finding | None:
         found = self.found(value)
@@ -305,11 +343,9 @@ class BlockedKeywords:
         object.__setattr__(self, "_patterns", tuple(patterns))
 
     def check(self, value: Any) -> Finding | None:
-        text = text_of(value)
-        if not text:
-            return None
+        texts = texts_of(value)
         for keyword, pattern in self._patterns:
-            if pattern.search(text):
+            if any(pattern.search(text) for text in texts):
                 return Finding("blocked_keyword", (keyword,), f"it says a blocked keyword: {keyword}")
         return None
 
@@ -378,8 +414,7 @@ class UntrustedContent:
         object.__setattr__(self, "_patterns", tuple((_compiled(p, re.IGNORECASE), needs) for p, needs in patterns))
 
     def check(self, result: Any) -> Finding | None:
-        text = text_of(result)
-        match = _first(self._patterns, text) if text else None
+        match = _first_of(self._patterns, result)
         if match is None:
             return None
         quoted = redact(match.group())[:QUOTED]
@@ -409,4 +444,5 @@ __all__ = [
     "UntrustedContent",
     "personal_data_in",
     "text_of",
+    "texts_of",
 ]

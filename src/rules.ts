@@ -26,7 +26,7 @@
  *    its class: *label a message: do it* does not become *trash it: do it*;
  * 4. a tool nobody classed is left to the person;
  * 5. otherwise each of its classes is decided by the rule on that class — the
- *    first written, of several — or, with no rule, reading is done and
+ *    strictest, of several — or, with no rule, reading is done and
  *    anything that acts waits for a person — and the most restricted wins;
  * 6. a tool of the host's own that its catalogue marks to ask first
  *    (`ActionTables.asksFirst`) asks first where step 5 would do it: only a
@@ -858,21 +858,25 @@ function names(target: string, wanted: string): boolean {
   return refOf(target)[2] === wanted;
 }
 
+/** How strict the rule at a place is, once read. */
+const rankAt = (rules: readonly RuleSpec[], at: number): number => RANK.get((rules[at] as RuleSpec).behaviour) as number;
+
 /**
- * Every rule read once: the first rule on each class is written in `first`
- * (by its place in `ACTION_CLASSES`), and the first rule that names the tool
- * is returned by its place, -1 when none does.
+ * Every rule read once: the rule read for each class is written in `ruling`
+ * (by its place in `ACTION_CLASSES`), and the rule read for the tool, of
+ * those that name it, is returned by its place, -1 when none does.
  *
- * Of two rules on one class the **first** is the one read, here as in the
- * policy the Rules are read into: a rule written later never overrules one
- * written before it.
+ * Of several rules on one class, or on one tool, the **strictest** is the one
+ * read, wherever it is written, here as in the policy the Rules are read
+ * into; of two as strict, the first.
  */
-function readRules(spec: RulesSpec, wanted: string | null, first: number[]): number {
+function readRules(spec: RulesSpec, wanted: string | null, ruling: number[]): number {
   const rules = spec.rules;
   let named = -1;
   for (let at = 0; at < rules.length; at++) {
     const rule = rules[at] as RuleSpec;
-    if (!RANK.has(rule.behaviour)) {
+    const rank = RANK.get(rule.behaviour);
+    if (rank === undefined) {
       throw new RuleError(
         `The rule “${rule.action}” says ${quoted(rule.behaviour)}, which is not one of ${BEHAVIOURS.join(', ')}.`
       );
@@ -882,10 +886,11 @@ function readRules(spec: RulesSpec, wanted: string | null, first: number[]): num
       const target = targets[each] as string;
       const place = CLASS_AT.get(target);
       if (place !== undefined) {
-        if ((first[place] as number) < 0) {
-          first[place] = at;
+        const before = ruling[place] as number;
+        if (before < 0 || rank > rankAt(rules, before)) {
+          ruling[place] = at;
         }
-      } else if (named < 0 && wanted !== null && names(target, wanted)) {
+      } else if (wanted !== null && (named < 0 || rank > rankAt(rules, named)) && names(target, wanted)) {
         named = at;
       }
     }
@@ -906,7 +911,7 @@ function deciding(
   classes: readonly string[],
   from: number,
   over: number,
-  first: readonly number[],
+  ruling: readonly number[],
   rules: readonly RuleSpec[]
 ): number {
   let found = -1;
@@ -914,7 +919,7 @@ function deciding(
   let said = false;
   for (let at = from; at < classes.length; at++) {
     const place = CLASS_AT.get(classes[at] as string) as number;
-    const ruled = first[place] as number;
+    const ruled = ruling[place] as number;
     const rule = ruled >= 0 ? (rules[ruled] as RuleSpec) : undefined;
     const rank = rule !== undefined ? (RANK.get(rule.behaviour) as number) : (DEFAULT_RANK[place] as number);
     const itsRule = rule !== undefined && rule.action !== '';
@@ -1066,8 +1071,8 @@ export function decisionFor(spec: RulesSpec, tool: string, tables: ActionTables,
     }
   }
   const classes = doing as readonly ActionClass[];
-  const first = noRules();
-  const named = readRules(spec, wanted, first);
+  const ruling = noRules();
+  const named = readRules(spec, wanted, ruling);
   if (server !== null) {
     const connection = connectionTo(spec, server);
     if (connection === undefined) {
@@ -1093,17 +1098,17 @@ export function decisionFor(spec: RulesSpec, tool: string, tables: ActionTables,
   if (named >= 0) {
     // The rule that names the tool decides what it does of its own; what the call adds is decided by its class.
     const rule = rules[named] as RuleSpec;
-    found = deciding(classes, ownCount, RANK.get(rule.behaviour) as number, first, rules);
+    found = deciding(classes, ownCount, RANK.get(rule.behaviour) as number, ruling, rules);
     if (found < 0) {
       return new RuleDecision(rule.behaviour as Behaviour, wanted, classes, RULE_ON_TOOL, rule.action);
     }
   } else if (classes.length === 0) {
     return new RuleDecision(LEAVE_TO_ME, wanted, classes, UNCLASSED);
   } else {
-    found = deciding(classes, 0, -1, first, rules);
+    found = deciding(classes, 0, -1, ruling, rules);
   }
   const place = CLASS_AT.get(classes[found] as string) as number;
-  const ruled = first[place] as number;
+  const ruled = ruling[place] as number;
   const behaviour =
     ruled < 0 ? DEFAULT_BEHAVIOURS[classes[found] as ActionClass] : ((rules[ruled] as RuleSpec).behaviour as Behaviour);
   if (named < 0 && behaviour === DO_IT && server === null && ownTool === undefined && tables.asksFirst?.includes(name)) {
@@ -1132,7 +1137,7 @@ const PLAIN_USE: DecisionOptions = { arguments: {} };
  */
 export function toolBehaviours(spec: RulesSpec, tables: ActionTables): Record<string, Behaviour> {
   const behaviours: Record<string, Behaviour> = {};
-  let first: number[] | null = null;
+  let ruling: number[] | null = null;
   for (const connection of spec.mcpServers) {
     const server = idOf(connection.server);
     const actions = own(tables.servers, server);
@@ -1146,9 +1151,9 @@ export function toolBehaviours(spec: RulesSpec, tables: ActionTables): Record<st
       } else if ((connection.access === READ && !isReadOnly(found)) || found.length === 0) {
         behaviours[ref] = LEAVE_TO_ME;
       } else {
-        if (first === null) {
-          first = noRules();
-          readRules(spec, null, first);
+        if (ruling === null) {
+          ruling = noRules();
+          readRules(spec, null, ruling);
         }
         let worst = 0;
         for (const item of found) {
@@ -1156,7 +1161,7 @@ export function toolBehaviours(spec: RulesSpec, tables: ActionTables): Record<st
           if (place === undefined) {
             throw unknownClass(ref, item);
           }
-          const ruled = first[place] as number;
+          const ruled = ruling[place] as number;
           const rank = ruled >= 0 ? (RANK.get((spec.rules[ruled] as RuleSpec).behaviour) as number) : (DEFAULT_RANK[place] as number);
           if (rank > worst) {
             worst = rank;

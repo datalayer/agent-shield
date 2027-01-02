@@ -34,9 +34,8 @@ from collections.abc import Sequence
 from agent_shield.policy.classify import strictest
 from agent_shield.policy.model import Mcp, Policy, Rule
 from agent_shield.policy.reading import READS_THE_WORKSPACE
-from agent_shield.vocabulary import ACTION_CLASSES
 
-from .engine import ASK_FIRST, BEHAVIOURS, DO_IT, IF_ASKED, LEAVE_TO_ME, RuleError, RuleSpec, RulesSpec
+from .engine import ASK_FIRST, DO_IT, IF_ASKED, LEAVE_TO_ME, RuleError, RuleSpec, RulesSpec, ruling_rules
 
 #: An agent's behaviour, as the Shield's verdict.
 BEHAVIOUR_VERDICT: dict[str, str] = {DO_IT: "allow", IF_ASKED: "ask", ASK_FIRST: "ask", LEAVE_TO_ME: "deny"}
@@ -106,7 +105,8 @@ def rules_policy(spec: RulesSpec | None, lent: Sequence[str] = ()) -> Policy | N
     Returns
     -------
     Policy or None
-        One rule per class the Rules name, in the Rules' order, and the
+        One rule per class the Rules name, in the Rules' order — of several
+        on one class the strictest, as the engine reads them — and the
         allow-list; ``None`` when no Rule names a class and nothing is lent.
 
     Raises
@@ -117,20 +117,15 @@ def rules_policy(spec: RulesSpec | None, lent: Sequence[str] = ()) -> Policy | N
     rules: list[Rule] = []
     commands: list[Rule] = []
     changing: list[Rule] = []
-    seen: set[str] = set()
     written = list((spec.rules if spec is not None else None) or [])
+    ruling = ruling_rules(written)
     # A Rule of the agent's own on running commands decides every command: nothing is read into it.
     runs = any("execute" in rule.applies_to for rule in written)
-    for rule in written:
-        verdict = BEHAVIOUR_VERDICT.get(rule.behaviour)
-        if verdict is None:
-            raise RuleError(
-                f"The rule “{rule.action}” says {rule.behaviour!r}, which is not one of {', '.join(BEHAVIOURS)}."
-            )
-        classes = [item for item in rule.applies_to if item in ACTION_CLASSES and item not in seen]
+    for place, rule in enumerate(written):
+        verdict = BEHAVIOUR_VERDICT[rule.behaviour]
+        classes = list(dict.fromkeys(item for item in rule.applies_to if ruling.get(item) == place))
         if not classes:
             continue
-        seen.update(classes)
         # A Rule on running commands decides them. With none, the Rule on
         # reading decides a command that only reads, and a Rule that leaves
         # writing to a person refuses any other — a command can change a
@@ -145,7 +140,7 @@ def rules_policy(spec: RulesSpec | None, lent: Sequence[str] = ()) -> Policy | N
             Rule(
                 name=rule.action,
                 decision=verdict,
-                classes=list(classes),
+                classes=classes,
                 reason="the agent's rule; read as ask me first" if rule.behaviour == IF_ASKED else "the agent's rule",
             )
         )

@@ -602,6 +602,7 @@ The content checks: a text in, what was found out.
 
 - `Finding` — What a check found.
 - `text_of` — A value as the text a check reads: its strings and numbers, a mapping's values, a list's items.
+- `texts_of` — The texts a check reads: what a value says (:func:`text_of`), then the names of its fields, each on its own.
 - `PromptInjection` — A prompt that tries to take the agent over: to drop its instructions, to show them, to be another.
 - `PersonalData` — Personal data in a text, by kind.
 - `personal_data_in` — The kinds of personal data a value holds, as a report says them (:data:`PERSONAL_DATA`).
@@ -1118,8 +1119,9 @@ What an agent does when it calls a tool: its Rules, in four behaviours.
 - `strictest` — The most restricted of several behaviours.
 - `gives` — Whether the agent is given a tool of a server: its connection's level.
 - `RuleDecision` — What an agent does about a tool call, and why.
+- `ruling_rules` — The rule read for each class the rules name, by its place among them; every rule read first.
 - `decision_for` — What an agent does when it calls a tool, and why.
-- `rule_on_tool` — The behaviour of the first rule that names a tool, with the rule's own words; ``None`` when none names it.
+- `rule_on_tool` — The behaviour of the strictest rule that names a tool, with the rule's own words; ``None`` when none does.
 - `behaviour_for` — What an agent does when it calls a tool: see `decision_for`.
 - `tool_behaviours` — What the agent does about every classed tool of the servers it connects to.
 - `tool_escalations` — Where what a tool is asked changes what the agent does about it.

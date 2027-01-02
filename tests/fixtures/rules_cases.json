@@ -53,6 +53,19 @@
       ],
       "tools": {"file_ticket": ["write"], "look_up": ["read"]}
     },
+    "strictest_last": {
+      "mcp_servers": [{"server": "mail", "access": "write", "only": []}],
+      "rules": [
+        {"action": "Read anything", "applies_to": ["read"], "behaviour": "do_it"},
+        {"action": "Send or buy", "applies_to": ["send", "buy"], "behaviour": "do_it"},
+        {"action": "Label it", "applies_to": ["mail.label_message"], "behaviour": "do_it"},
+        {"action": "Ask before reading", "applies_to": ["read"], "behaviour": "ask_first"},
+        {"action": "Ask before labelling", "applies_to": ["mail:0.0.1.label_message"], "behaviour": "ask_first"},
+        {"action": "Ask again", "applies_to": ["read", "mail.label_message"], "behaviour": "ask_first"},
+        {"action": "Never send", "applies_to": ["send"], "behaviour": "leave_to_me"}
+      ],
+      "tools": {}
+    },
     "ordered": {
       "mcp_servers": [{"server": "mail", "access": "write", "only": []}],
       "rules": [
@@ -171,21 +184,31 @@
     {"spec": "reader", "tool": "evil.files/read", "given_classes": ["read"], "behaviour": "leave_to_me", "because": "not_connected", "rule": "", "classes": ["read"]},
     {"spec": "reader", "tool": "my server.read", "given_classes": ["read"], "behaviour": "leave_to_me", "because": "not_connected", "rule": "", "classes": ["read"]},
     {"spec": "reader", "tool": "evil:1..read", "given_classes": ["read"], "behaviour": "leave_to_me", "because": "not_connected", "rule": "", "classes": ["read"]},
-    {"spec": "reader", "tool": "mail.read.all", "given_classes": ["read"], "behaviour": "do_it", "because": "default", "rule": "", "classes": ["read"]}
+    {"spec": "reader", "tool": "mail.read.all", "given_classes": ["read"], "behaviour": "do_it", "because": "default", "rule": "", "classes": ["read"]},
+    {"spec": "strictest_last", "tool": "mail.search_messages", "behaviour": "ask_first", "because": "rule_on_class", "rule": "Ask before reading", "classes": ["read"]},
+    {"spec": "strictest_last", "tool": "mail.send_message", "arguments": {}, "behaviour": "leave_to_me", "because": "rule_on_class", "rule": "Never send", "classes": ["send"]},
+    {"spec": "strictest_last", "tool": "anything", "given_classes": ["buy"], "behaviour": "do_it", "because": "rule_on_class", "rule": "Send or buy", "classes": ["buy"]},
+    {"spec": "strictest_last", "tool": "mail.label_message", "arguments": {}, "behaviour": "ask_first", "because": "rule_on_tool", "rule": "Ask before labelling", "classes": ["write"]},
+    {"spec": "strictest_last", "tool": "mail.label_message", "given_classes": ["write"], "besides": ["send"], "behaviour": "leave_to_me", "because": "rule_on_class", "rule": "Never send", "classes": ["write", "send"]}
   ],
-  "about_tool_behaviours": "What tool_behaviours reports for a tool classed by a pattern: the first rule on a class is the one read, as for a call.",
+  "about_tool_behaviours": "What tool_behaviours reports for a tool classed by a pattern: the strictest rule on a class is the one read, as for a call.",
   "tool_behaviours": [
     {"spec": "ordered", "tool": "mail.get_*", "behaviour": "ask_first"},
     {"spec": "ordered", "tool": "mail.send_message", "behaviour": "leave_to_me"},
-    {"spec": "triage", "tool": "mail.get_*", "behaviour": "do_it"}
+    {"spec": "triage", "tool": "mail.get_*", "behaviour": "do_it"},
+    {"spec": "strictest_last", "tool": "mail.get_*", "behaviour": "ask_first"},
+    {"spec": "strictest_last", "tool": "mail.label_message", "behaviour": "ask_first"}
   ],
-  "about_bridge": "The Rules on classes read as a policy (rules_policy) decide a class as the engine does: the first rule on a class is the one read. `verdict` is what the policy says of an action of that class; `behaviour` what the engine says of a tool of that class alone.",
+  "about_bridge": "The Rules on classes read as a policy (rules_policy) decide a class as the engine does: the strictest rule on a class is the one read. `verdict` is what the policy says of an action of that class; `behaviour` what the engine says of a tool of that class alone.",
   "bridge": [
     {"spec": "ordered", "class": "send", "behaviour": "leave_to_me", "verdict": "deny", "rule": "Never send"},
     {"spec": "ordered", "class": "buy", "behaviour": "do_it", "verdict": "allow", "rule": "Send anything"},
     {"spec": "ordered", "class": "read", "behaviour": "ask_first", "verdict": "ask", "rule": "Ask before reading"},
     {"spec": "triage", "class": "send", "behaviour": "ask_first", "verdict": "ask", "rule": "Send a message"},
-    {"spec": "triage", "class": "delete", "behaviour": "leave_to_me", "verdict": "deny", "rule": "Delete anything"}
+    {"spec": "triage", "class": "delete", "behaviour": "leave_to_me", "verdict": "deny", "rule": "Delete anything"},
+    {"spec": "strictest_last", "class": "send", "behaviour": "leave_to_me", "verdict": "deny", "rule": "Never send"},
+    {"spec": "strictest_last", "class": "buy", "behaviour": "do_it", "verdict": "allow", "rule": "Send or buy"},
+    {"spec": "strictest_last", "class": "read", "behaviour": "ask_first", "verdict": "ask", "rule": "Ask before reading"}
   ],
   "about_commands": "Whether a command line only reads the workspace (reads_only): one program of a short list, every option one the list knows, every path inside the workspace, nothing a shell would expand, chain or redirect. Anything not understood is not a reading command. git is none, whatever follows it: it runs what the repository's configuration names.",
   "commands": [

@@ -6,6 +6,14 @@
 
 # Changelog
 
+## 0.2.45
+
+Three places where a host had to be stricter than the Shield, and no longer has to.
+
+- **Of several rules on one class, or on one tool, the strictest is the one read**, wherever it is written: in `decision_for`, `behaviour_for`, `tool_behaviours`, `tool_escalations`, `rule_on_tool`, in the policy `rules_policy` builds, and in TypeScript, on the same cases. It was the first written, so *ask me before it sends* below *do it* was not read. Of two as strict, the first. A rule that names a tool still speaks in place of the rule on its class. `ruling_rules` says which rule is read for each class.
+- **A credential is one after a hyphen and inside a word**: `backup-AKIA…`, `keyghp_…`, a signed token, and a Google key that a hyphen follows were not redacted. `sk-` alone is still read there only at the length keys have, and inside a word only where the rest is a key's own: a random id or a `task-…` is kept whole. A signed token inside a word is one when its header and what it says both decode to JSON, so a host's name is not. One redaction of a long text costs about an eighth of what it did.
+- **The names of fields are read by the content checks** (`PromptInjection`, `UntrustedContent`, `PersonalData`, `BlockedKeywords`): instructions in a field's name were not found. Each name is read on its own (`texts_of`).
+
 ## 0.2.44
 
 **Every level of the policy is read alone, and the strictest answer wins.** Until now the strictest scope that spoke decided first, so an organization's *allow* could lift what a team or an agent's owner asked about or refused. No document lifts another's answer any more, in `decide`, the mediator, `Shield.decide` and the proxy in front of a native agent. The docs' [Policy levels](docs/docs/policy/levels.mdx) says it from the start, with an example, and says what is not enforced by every host.
